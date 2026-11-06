@@ -2,7 +2,7 @@
   "goal": "Build FDE SDLC Harness MVP with Cordis plugins, DSH profiles, and mock client validation",
   "max_retries": 3,
   "created_at": "2026-11-06T10:17:17.482223",
-  "updated_at": "2026-11-06T10:18:40.598952",
+  "updated_at": "2026-11-06T10:19:18.182092",
   "status": "running",
   "tasks": [
     {
@@ -26,7 +26,7 @@
     {
       "id": "profiles-and-templates",
       "title": "Create DSH profile configuration and client injection template",
-      "status": "pending",
+      "status": "done",
       "deps": [
         "monorepo-scaffold"
       ],
@@ -37,10 +37,10 @@
       "subagent": "direct",
       "retries": 0,
       "created_at": "2026-11-06T10:17:39.913813",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-11-06T10:18:50.136881",
+      "completed_at": "2026-11-06T10:19:18.182066",
       "error": null,
-      "notes": null
+      "notes": "profiles/fde-ts.yaml and templates/AGENTS.md created and validated"
     },
     {
       "id": "fde-guard",
@@ -174,6 +174,12 @@
       "action": "completed",
       "timestamp": "2026-11-06T10:18:40.598902",
       "notes": "Root package.json, pnpm-workspace, strict tsconfig, and vitest config created and installed"
+    },
+    {
+      "task_id": "profiles-and-templates",
+      "action": "completed",
+      "timestamp": "2026-11-06T10:19:18.182071",
+      "notes": "profiles/fde-ts.yaml and templates/AGENTS.md created and validated"
     }
   ]
 }
