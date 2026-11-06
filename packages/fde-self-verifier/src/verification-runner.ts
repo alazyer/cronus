@@ -1,5 +1,7 @@
 import { exec } from 'node:child_process'
 import { promisify } from 'node:util'
+import fs from 'node:fs'
+import path from 'node:path'
 import { DiagnosticParser, TsDiagnostic, TestFailure } from './diagnostic-parser.js'
 
 const execAsync = promisify(exec)
@@ -86,14 +88,25 @@ export class VerificationRunner {
     let combinedTsDiagnostics: TsDiagnostic[] = []
     let combinedTestFailures: TestFailure[] = []
 
+    let packageScripts: Record<string, string> = {}
+    try {
+      const pkgPath = path.join(cwd, 'package.json')
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'))
+        packageScripts = pkg.scripts ?? {}
+      }
+    } catch {
+      // ignore parsing error, fallback to defaults
+    }
+
     for (const stage of stagesToRun) {
       let cmd = ''
       if (stage === 'typecheck') {
-        cmd = this.config.typecheckCmd ?? 'pnpm tsc --noEmit'
+        cmd = this.config.typecheckCmd ?? (packageScripts.typecheck ? 'pnpm run typecheck' : 'pnpm tsc --noEmit')
       } else if (stage === 'lint') {
-        cmd = this.config.lintCmd ?? 'pnpm lint'
+        cmd = this.config.lintCmd ?? (packageScripts.lint ? 'pnpm run lint' : 'pnpm lint')
       } else if (stage === 'test') {
-        cmd = this.config.testCmd ?? 'pnpm test'
+        cmd = this.config.testCmd ?? (packageScripts.test ? 'pnpm test' : 'pnpm test')
       }
 
       const res = await this.runStage(stage, cmd, cwd)

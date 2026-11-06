@@ -20,6 +20,15 @@
     "noUncheckedIndexedAccess": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true
-  }
+    "forceConsistentCasingInFileNames": true,
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@fde/*": ["packages/*/src"]
+    }
+  },
+  "exclude": [
+    "**/dist",
+    "**/node_modules"
+  ]
 }
