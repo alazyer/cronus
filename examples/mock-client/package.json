@@ -1,0 +1,21 @@
+{
+  "name": "@example/mock-client",
+  "version": "1.0.0",
+  "description": "Mock Full-Stack TypeScript Client (React + Fastify) for FDE Harness Verification",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "fastify": "^5.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.9",
+    "@types/react": "^19.0.10",
+    "react": "^19.0.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}
