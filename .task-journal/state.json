@@ -2,7 +2,7 @@
   "goal": "Build FDE SDLC Harness MVP with Cordis plugins, DSH profiles, and mock client validation",
   "max_retries": 3,
   "created_at": "2026-11-06T10:17:17.482223",
-  "updated_at": "2026-11-06T10:26:49.829126",
+  "updated_at": "2026-11-06T10:28:48.654321",
   "status": "running",
   "tasks": [
     {
@@ -126,7 +126,7 @@
     {
       "id": "harness-core",
       "title": "Build harness core orchestrator and CLI entrypoint",
-      "status": "pending",
+      "status": "done",
       "deps": [
         "profiles-and-templates",
         "fde-guard",
@@ -142,10 +142,10 @@
       "subagent": "direct",
       "retries": 0,
       "created_at": "2026-11-06T10:17:39.913821",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-11-06T10:26:59.231026",
+      "completed_at": "2026-11-06T10:28:48.654270",
       "error": null,
-      "notes": null
+      "notes": "Built @fde/harness-core with Cordis kernel, 4-gate DeliveryPipeline, CLI binary, and 6 passing tests"
     },
     {
       "id": "mock-client-validation",
@@ -204,6 +204,12 @@
       "action": "completed",
       "timestamp": "2026-11-06T10:26:49.829077",
       "notes": "Built @fde/evidence with GitDiffCollector, SignoffGenerator, Cordis Service, and 4 passing tests"
+    },
+    {
+      "task_id": "harness-core",
+      "action": "completed",
+      "timestamp": "2026-11-06T10:28:48.654277",
+      "notes": "Built @fde/harness-core with Cordis kernel, 4-gate DeliveryPipeline, CLI binary, and 6 passing tests"
     }
   ]
 }
