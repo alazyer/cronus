@@ -1,0 +1,98 @@
+{
+  "tasks": [
+    {
+      "id": "monorepo-scaffold",
+      "title": "Scaffold pnpm monorepo with strict TypeScript defaults",
+      "deps": [],
+      "acceptance_criteria": [
+        "Root package.json and pnpm-workspace.yaml configured",
+        "Base tsconfig.json with strict typechecking",
+        "Vitest and typescript dev tools configured"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "profiles-and-templates",
+      "title": "Create DSH profile configuration and client injection template",
+      "deps": ["monorepo-scaffold"],
+      "acceptance_criteria": [
+        "profiles/fde-ts.yaml scaffolded with DeepSeek model routing & Cordis plugin config",
+        "templates/AGENTS.md created defining standardized client-repo injection contract"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "fde-guard",
+      "title": "Build fde-guard plugin for secret redaction & destructive command gating",
+      "deps": ["monorepo-scaffold"],
+      "acceptance_criteria": [
+        "Secret redaction for credentials, API keys, .env*, .npmrc, private keys",
+        "Destructive command interceptor (rm -rf, git reset, drop db, etc.)",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "fde-self-verifier",
+      "title": "Build fde-self-verifier plugin for automated type & test feedback loops",
+      "deps": ["monorepo-scaffold"],
+      "acceptance_criteria": [
+        "Verification runner executing tsc, lint, vitest/jest",
+        "Structured diagnostic parser formatting actionable agent feedback",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "fde-repo-intel",
+      "title": "Build fde-repo-intel plugin for TypeScript AST & project map extraction",
+      "deps": ["monorepo-scaffold"],
+      "acceptance_criteria": [
+        "TypeScript compiler API scanner for AST analysis",
+        "Route, component, schema, and exported type extraction",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "fde-evidence",
+      "title": "Build fde-evidence plugin for git diff & client signoff packager",
+      "deps": ["monorepo-scaffold"],
+      "acceptance_criteria": [
+        "Git diff and modified files collector",
+        "Verification test log aggregator",
+        "Markdown audit signoff package generator",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "harness-core",
+      "title": "Build harness core orchestrator and CLI entrypoint",
+      "deps": [
+        "profiles-and-templates",
+        "fde-guard",
+        "fde-self-verifier",
+        "fde-repo-intel",
+        "fde-evidence"
+      ],
+      "acceptance_criteria": [
+        "Core Cordis application kernel wiring all plugins",
+        "Runner coordinating the 4 SDLC delivery gates",
+        "Executable CLI interface and integration tests passing"
+      ],
+      "subagent": "direct"
+    },
+    {
+      "id": "mock-client-validation",
+      "title": "End-to-end delivery validation on mock full-stack TS client app",
+      "deps": ["harness-core"],
+      "acceptance_criteria": [
+        "Mock client project with React frontend & Fastify backend patterns",
+        "Full 4-gate SDLC execution passes (intel -> plan -> verify -> evidence)",
+        "100% green tests across harness and client verification"
+      ],
+      "subagent": "direct"
+    }
+  ]
+}

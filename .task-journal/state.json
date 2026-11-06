@@ -1,0 +1,179 @@
+{
+  "goal": "Build FDE SDLC Harness MVP with Cordis plugins, DSH profiles, and mock client validation",
+  "max_retries": 3,
+  "created_at": "2026-11-06T10:17:17.482223",
+  "updated_at": "2026-11-06T10:18:40.598952",
+  "status": "running",
+  "tasks": [
+    {
+      "id": "monorepo-scaffold",
+      "title": "Scaffold pnpm monorepo with strict TypeScript defaults",
+      "status": "done",
+      "deps": [],
+      "acceptance_criteria": [
+        "Root package.json and pnpm-workspace.yaml configured",
+        "Base tsconfig.json with strict typechecking",
+        "Vitest and typescript dev tools configured"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913805",
+      "started_at": "2026-11-06T10:17:48.464443",
+      "completed_at": "2026-11-06T10:18:40.598896",
+      "error": null,
+      "notes": "Root package.json, pnpm-workspace, strict tsconfig, and vitest config created and installed"
+    },
+    {
+      "id": "profiles-and-templates",
+      "title": "Create DSH profile configuration and client injection template",
+      "status": "pending",
+      "deps": [
+        "monorepo-scaffold"
+      ],
+      "acceptance_criteria": [
+        "profiles/fde-ts.yaml scaffolded with DeepSeek model routing & Cordis plugin config",
+        "templates/AGENTS.md created defining standardized client-repo injection contract"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913813",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    },
+    {
+      "id": "fde-guard",
+      "title": "Build fde-guard plugin for secret redaction & destructive command gating",
+      "status": "pending",
+      "deps": [
+        "monorepo-scaffold"
+      ],
+      "acceptance_criteria": [
+        "Secret redaction for credentials, API keys, .env*, .npmrc, private keys",
+        "Destructive command interceptor (rm -rf, git reset, drop db, etc.)",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913816",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    },
+    {
+      "id": "fde-self-verifier",
+      "title": "Build fde-self-verifier plugin for automated type & test feedback loops",
+      "status": "pending",
+      "deps": [
+        "monorepo-scaffold"
+      ],
+      "acceptance_criteria": [
+        "Verification runner executing tsc, lint, vitest/jest",
+        "Structured diagnostic parser formatting actionable agent feedback",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913817",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    },
+    {
+      "id": "fde-repo-intel",
+      "title": "Build fde-repo-intel plugin for TypeScript AST & project map extraction",
+      "status": "pending",
+      "deps": [
+        "monorepo-scaffold"
+      ],
+      "acceptance_criteria": [
+        "TypeScript compiler API scanner for AST analysis",
+        "Route, component, schema, and exported type extraction",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913818",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    },
+    {
+      "id": "fde-evidence",
+      "title": "Build fde-evidence plugin for git diff & client signoff packager",
+      "status": "pending",
+      "deps": [
+        "monorepo-scaffold"
+      ],
+      "acceptance_criteria": [
+        "Git diff and modified files collector",
+        "Verification test log aggregator",
+        "Markdown audit signoff package generator",
+        "Cordis plugin integration and unit tests passing"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913820",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    },
+    {
+      "id": "harness-core",
+      "title": "Build harness core orchestrator and CLI entrypoint",
+      "status": "pending",
+      "deps": [
+        "profiles-and-templates",
+        "fde-guard",
+        "fde-self-verifier",
+        "fde-repo-intel",
+        "fde-evidence"
+      ],
+      "acceptance_criteria": [
+        "Core Cordis application kernel wiring all plugins",
+        "Runner coordinating the 4 SDLC delivery gates",
+        "Executable CLI interface and integration tests passing"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913821",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    },
+    {
+      "id": "mock-client-validation",
+      "title": "End-to-end delivery validation on mock full-stack TS client app",
+      "status": "pending",
+      "deps": [
+        "harness-core"
+      ],
+      "acceptance_criteria": [
+        "Mock client project with React frontend & Fastify backend patterns",
+        "Full 4-gate SDLC execution passes (intel -> plan -> verify -> evidence)",
+        "100% green tests across harness and client verification"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-06T10:17:39.913822",
+      "started_at": null,
+      "completed_at": null,
+      "error": null,
+      "notes": null
+    }
+  ],
+  "history": [
+    {
+      "task_id": "monorepo-scaffold",
+      "action": "completed",
+      "timestamp": "2026-11-06T10:18:40.598902",
+      "notes": "Root package.json, pnpm-workspace, strict tsconfig, and vitest config created and installed"
+    }
+  ]
+}
