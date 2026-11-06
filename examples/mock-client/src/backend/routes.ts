@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { User, UserPreferences, Role } from '../types/user.js'
+import { User, UserPreferences, Role, CreateUserInput } from '../types/user.js'
 
 const inMemoryUsers: Map<string, User> = new Map([
   [
@@ -96,6 +96,63 @@ export async function registerUserRoutes(fastify: FastifyInstance): Promise<void
         emailNotifications: emailNotifications ?? user.preferences?.emailNotifications ?? true
       }
       return reply.status(200).send(user)
+    }
+  )
+
+  // POST /api/users
+  fastify.post(
+    '/api/users',
+    async (
+      req: FastifyRequest<{ Body: CreateUserInput }>,
+      reply: FastifyReply
+    ) => {
+      const { name, email, role = 'developer', preferences } = req.body ?? {}
+
+      if (!name || typeof name !== 'string' || name.trim().length === 0) {
+        return reply.status(400).send({ error: 'Name is required' })
+      }
+
+      if (!email || typeof email !== 'string' || !email.includes('@') || !email.includes('.')) {
+        return reply.status(400).send({ error: 'Valid email is required' })
+      }
+
+      if (!VALID_ROLES.includes(role)) {
+        return reply.status(400).send({
+          error: `Invalid role. Allowed values: ${VALID_ROLES.join(', ')}`
+        })
+      }
+
+      const id = `u-${Date.now()}`
+      const newUser: User = {
+        id,
+        name: name.trim(),
+        email: email.trim(),
+        role,
+        preferences: {
+          theme: preferences?.theme ?? 'system',
+          emailNotifications: preferences?.emailNotifications ?? true
+        }
+      }
+
+      inMemoryUsers.set(id, newUser)
+      return reply.status(201).send(newUser)
+    }
+  )
+
+  // DELETE /api/users/:id
+  fastify.delete(
+    '/api/users/:id',
+    async (
+      req: FastifyRequest<{ Params: { id: string } }>,
+      reply: FastifyReply
+    ) => {
+      const { id } = req.params
+      if (!inMemoryUsers.has(id)) {
+        return reply.status(404).send({ error: 'User not found' })
+      }
+
+      inMemoryUsers.delete(id)
+      return reply.status(200).send({ success: true, id })
     }
   )
 }

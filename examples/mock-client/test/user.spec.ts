@@ -112,4 +112,68 @@ describe('Mock Client Fastify API Integration', () => {
     const data = JSON.parse(res.payload)
     expect(data.error).toContain('emailNotifications must be a boolean')
   })
+
+  it('creates new user via POST /api/users', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      payload: {
+        name: 'Charlie Designer',
+        email: 'charlie@client.com',
+        role: 'viewer',
+        preferences: { theme: 'dark', emailNotifications: true }
+      }
+    })
+
+    expect(res.statusCode).toBe(201)
+    const created = JSON.parse(res.payload) as User
+    expect(created.id).toMatch(/^u-\d+$/)
+    expect(created.name).toBe('Charlie Designer')
+    expect(created.role).toBe('viewer')
+  })
+
+  it('rejects POST /api/users without valid email or name', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const missingName = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      payload: { email: 'bad@client.com' }
+    })
+    expect(missingName.statusCode).toBe(400)
+
+    const badEmail = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      payload: { name: 'Dan', email: 'invalid-email-format' }
+    })
+    expect(badEmail.statusCode).toBe(400)
+  })
+
+  it('deletes user via DELETE /api/users/:id and handles 404', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const deleteRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/users/u-2'
+    })
+    expect(deleteRes.statusCode).toBe(200)
+
+    const getRes = await app.inject({
+      method: 'GET',
+      url: '/api/users/u-2'
+    })
+    expect(getRes.statusCode).toBe(404)
+
+    const deleteNonexistent = await app.inject({
+      method: 'DELETE',
+      url: '/api/users/u-nonexistent'
+    })
+    expect(deleteNonexistent.statusCode).toBe(404)
+  })
 })

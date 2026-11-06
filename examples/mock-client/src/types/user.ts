@@ -12,3 +12,10 @@ export interface User {
   role: Role
   preferences?: UserPreferences
 }
+
+export interface CreateUserInput {
+  name: string
+  email: string
+  role?: Role
+  preferences?: Partial<UserPreferences>
+}
