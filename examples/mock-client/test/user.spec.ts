@@ -52,4 +52,64 @@ describe('Mock Client Fastify API Integration', () => {
 
     expect(res.statusCode).toBe(404)
   })
+
+  it('updates role via PATCH /api/users/:id/role', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/users/u-1/role',
+      payload: { role: 'admin' }
+    })
+
+    expect(res.statusCode).toBe(200)
+    const updated = JSON.parse(res.payload) as User
+    expect(updated.role).toBe('admin')
+  })
+
+  it('rejects invalid role with 400 Bad Request', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/users/u-1/role',
+      payload: { role: 'super-admin' }
+    })
+
+    expect(res.statusCode).toBe(400)
+    const data = JSON.parse(res.payload)
+    expect(data.error).toContain('Invalid role')
+  })
+
+  it('rejects invalid theme in preferences with 400 Bad Request', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/users/u-1/preferences',
+      payload: { theme: 'neon-cyber' }
+    })
+
+    expect(res.statusCode).toBe(400)
+    const data = JSON.parse(res.payload)
+    expect(data.error).toContain('Invalid theme')
+  })
+
+  it('rejects non-boolean emailNotifications with 400 Bad Request', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/users/u-1/preferences',
+      payload: { emailNotifications: 'yes' }
+    })
+
+    expect(res.statusCode).toBe(400)
+    const data = JSON.parse(res.payload)
+    expect(data.error).toContain('emailNotifications must be a boolean')
+  })
 })
