@@ -2,7 +2,7 @@
   "goal": "Build FDE SDLC Harness MVP with Cordis plugins, DSH profiles, and mock client validation",
   "max_retries": 3,
   "created_at": "2026-11-06T10:17:17.482223",
-  "updated_at": "2026-11-06T10:25:15.762854",
+  "updated_at": "2026-11-06T10:26:49.829126",
   "status": "running",
   "tasks": [
     {
@@ -105,7 +105,7 @@
     {
       "id": "fde-evidence",
       "title": "Build fde-evidence plugin for git diff & client signoff packager",
-      "status": "pending",
+      "status": "done",
       "deps": [
         "monorepo-scaffold"
       ],
@@ -118,10 +118,10 @@
       "subagent": "direct",
       "retries": 0,
       "created_at": "2026-11-06T10:17:39.913820",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-11-06T10:25:25.674666",
+      "completed_at": "2026-11-06T10:26:49.829071",
       "error": null,
-      "notes": null
+      "notes": "Built @fde/evidence with GitDiffCollector, SignoffGenerator, Cordis Service, and 4 passing tests"
     },
     {
       "id": "harness-core",
@@ -198,6 +198,12 @@
       "action": "completed",
       "timestamp": "2026-11-06T10:25:15.762735",
       "notes": "Built @fde/repo-intel with TypeExtractor, RouteExtractor, ComponentExtractor, AstScanner, Cordis Service, and 5 passing tests"
+    },
+    {
+      "task_id": "fde-evidence",
+      "action": "completed",
+      "timestamp": "2026-11-06T10:26:49.829077",
+      "notes": "Built @fde/evidence with GitDiffCollector, SignoffGenerator, Cordis Service, and 4 passing tests"
     }
   ]
 }
