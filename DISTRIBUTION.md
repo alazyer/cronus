@@ -37,15 +37,19 @@ chmod +x /usr/local/bin/fde
 fde ground ./my-client-repo
 ```
 
-### Option B: Tarball Global Install (`npm install -g`)
-Distribute the generated `@fde/harness-core` npm tarball:
+### Option B: Zero-Registry Standalone Tarball (`npm install -g`)
+Distribute `dist/packages/fde-0.1.0.tgz`. This tarball embeds all `@fde/*` modules and Cordis services directly into the CLI binary, so it installs globally without requiring private npm registries or external module resolution:
 
 ```bash
-npm install -g dist/packages/fde-harness-core-0.1.0.tgz
+# Global installation from tarball
+npm install -g dist/packages/fde-0.1.0.tgz
 
-# Run CLI
+# Or with pnpm:
+pnpm add -g dist/packages/fde-0.1.0.tgz
+
+# Verify installed CLI
 fde help
-fde ground ./client-project
+fde ground ./my-client-repo
 ```
 
 ---
