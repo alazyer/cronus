@@ -6,12 +6,15 @@
   "type": "module",
   "scripts": {
     "build": "pnpm -r run build",
+    "bundle": "node scripts/bundle.js",
+    "pack": "node scripts/pack.js",
     "test": "vitest run",
     "typecheck": "pnpm -r run typecheck"
   },
   "devDependencies": {
     "@types/node": "^22.13.9",
     "cordis": "^4.0.0-rc.12",
+    "esbuild": "^0.28.2",
     "typescript": "^5.8.2",
     "vitest": "^3.0.7"
   }

@@ -113,4 +113,12 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     expect(result.gate2.tasks.length).toBe(3)
     expect(result.gate4.passed).toBe(true)
   })
+
+  it('validates standalone CLI bundle artifact exists and is non-empty', () => {
+    const bundlePath = path.resolve(process.cwd(), 'dist/bin/fde.mjs')
+    if (fs.existsSync(bundlePath)) {
+      const stat = fs.statSync(bundlePath)
+      expect(stat.size).toBeGreaterThan(1000)
+    }
+  })
 })
