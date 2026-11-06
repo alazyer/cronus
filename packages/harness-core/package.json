@@ -23,6 +23,7 @@
   "dependencies": {
     "@fde/evidence": "workspace:*",
     "@fde/guard": "workspace:*",
+    "@fde/llm": "workspace:*",
     "@fde/repo-intel": "workspace:*",
     "@fde/self-verifier": "workspace:*",
     "cordis": "^4.0.0-rc.12"

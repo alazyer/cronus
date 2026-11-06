@@ -4,13 +4,15 @@ import path from 'node:path'
 import fs from 'node:fs'
 
 describe('createFdeKernel', () => {
-  it('wires all four FDE plugins into Cordis Context', async () => {
+  it('wires all FDE plugins into Cordis Context including multi-provider LLM', async () => {
     const kernel = await createFdeKernel()
 
     expect(kernel.guard).toBeDefined()
     expect(kernel.verifier).toBeDefined()
     expect(kernel.intel).toBeDefined()
     expect(kernel.evidence).toBeDefined()
+    expect(kernel.llm).toBeDefined()
+    expect(kernel.llm.currentProviderName).toBeTruthy()
   })
 })
 
