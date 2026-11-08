@@ -8,6 +8,7 @@
     "build": "pnpm -r run build",
     "bundle": "node scripts/bundle.js",
     "pack": "node scripts/pack.js",
+    "evolve": "node scripts/self-evolve.js",
     "test": "vitest run",
     "typecheck": "pnpm -r run typecheck"
   },
