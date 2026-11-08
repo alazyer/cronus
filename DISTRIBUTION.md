@@ -76,6 +76,15 @@ fde ground /path/to/client-app
 # Gate 4: Run typecheck and automated test suite verification
 fde verify /path/to/client-app
 
+# Autonomous Auto-Repair: iterate compile and test fixes via LLM
+fde fix /path/to/client-app 3
+
+# Visual Delivery Dashboard: inspect AST, routes, types, signoff in browser
+fde dashboard /path/to/client-app 3030
+
+# Git Quality Gate Hook: install pre-push or pre-commit verification hook
+fde hook install pre-push /path/to/client-app
+
 # Gate 4: Generate client-facing evidence signoff report
 fde signoff "Implement Payment Webhook Idempotency" /path/to/client-app
 

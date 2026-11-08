@@ -3,6 +3,9 @@
 import path from 'node:path'
 import { createFdeKernel } from '../dist/kernel.js'
 import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
+import { AutoRepairEngine } from '../dist/auto-repair.js'
+import { FdeDashboardServer } from '../dist/dashboard.js'
+import { GitHookManager } from '../dist/git-hook.js'
 
 async function main() {
   const args = process.argv.slice(2)
@@ -30,6 +33,56 @@ async function main() {
       } else {
         console.error(`\n❌ ${res.summary}`)
         console.error(res.feedbackPrompt)
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'fix': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const maxRetries = parseInt(args[2] || '3', 10)
+      console.log(`🔧 [Auto-Repair Engine] Starting autonomous repair loop for: ${targetDir}`)
+      const engine = new AutoRepairEngine(kernel)
+      const res = await engine.repair({
+        targetDir,
+        maxRetries,
+        onIteration: (iter, msg) => console.log(`  [Iteration ${iter}] ${msg}`)
+      })
+      console.log(`\n--- Auto-Repair Summary ---`)
+      console.log(`Status: ${res.fixed ? 'FIXED ✅' : 'FAILED ❌'}`)
+      console.log(`Summary: ${res.summary}`)
+      if (res.repairedFiles.length > 0) {
+        console.log(`Repaired Files: ${res.repairedFiles.join(', ')}`)
+      }
+      process.exit(res.fixed ? 0 : 1)
+      break
+    }
+
+    case 'dashboard': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const port = parseInt(args[2] || '3030', 10)
+      const server = new FdeDashboardServer(kernel, targetDir)
+      const running = await server.start(port)
+      console.log(`\n==================================================`)
+      console.log(`🚀 FDE Dashboard active at: ${running.url}`)
+      console.log(`📁 Inspecting project: ${targetDir}`)
+      console.log(`⌨️  Press Ctrl+C to stop dashboard`)
+      console.log(`==================================================\n`)
+      break
+    }
+
+    case 'hook': {
+      const subAction = args[1] || 'install'
+      const hookType = args[2] === 'pre-commit' ? 'pre-commit' : 'pre-push'
+      const targetDir = path.resolve(process.cwd(), args[3] || '.')
+      if (subAction === 'install') {
+        const res = GitHookManager.installHook(targetDir, hookType)
+        console.log(`✅ ${res.message}`)
+      } else if (subAction === 'uninstall') {
+        const res = GitHookManager.uninstallHook(targetDir, hookType)
+        console.log(`🗑️  ${res.message}`)
+      } else {
+        console.error(`Unknown hook action "${subAction}". Use "install" or "uninstall".`)
         process.exit(1)
       }
       break
@@ -67,10 +120,13 @@ async function main() {
 FDE SDLC Harness CLI (Cordis Micro-Kernel)
 
 Usage:
-  fde ground [targetDir]           Execute Gate 1: AST scan & architecture topology
-  fde verify [targetDir]           Execute Gate 4: tsc, lint & test verification
-  fde signoff <goal> [targetDir]   Execute Gate 4 & generate DELIVERY_SIGNOFF.md
-  fde run <goal> [targetDir]       Execute complete 4-gate SDLC delivery loop
+  fde ground [targetDir]              Execute Gate 1: AST scan & architecture topology
+  fde verify [targetDir]              Execute Gate 4: tsc, lint & test verification
+  fde fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop
+  fde dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
+  fde hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
+  fde signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
+  fde run <goal> [targetDir]          Execute complete 4-gate SDLC delivery loop
 `)
       break
   }

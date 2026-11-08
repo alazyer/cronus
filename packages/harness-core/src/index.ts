@@ -1,2 +1,5 @@
 export * from './kernel.js'
 export * from './delivery-pipeline.js'
+export * from './auto-repair.js'
+export * from './dashboard.js'
+export * from './git-hook.js'
