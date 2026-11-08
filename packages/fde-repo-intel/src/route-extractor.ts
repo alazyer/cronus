@@ -51,7 +51,7 @@ export class RouteExtractor {
               routePath = firstArg.text
             }
 
-            if (routePath) {
+            if (routePath && (routePath.startsWith('/') || routePath === '*')) {
               const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
               const caller = expr.expression.getText(sourceFile)
               const framework = caller.includes('fastify') ? 'fastify' : 'express'
