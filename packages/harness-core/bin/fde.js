@@ -15,11 +15,55 @@ async function main() {
   const pipeline = new DeliveryPipeline(kernel)
 
   switch (command) {
+    case 'init': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`⚡ [FDE Project Init] Initializing in: ${targetDir}`)
+      const res = pipeline.initProject(targetDir)
+      console.log(`✅ ${res.message}`)
+      break
+    }
+
+    case 'diff': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🔍 [Semantic AST Diff] Inspecting changes against AST in: ${targetDir}`)
+      const res = await pipeline.executeDiff(targetDir)
+      console.log(res.summaryMarkdown)
+      break
+    }
+
     case 'ground': {
       const targetDir = path.resolve(process.cwd(), args[1] || '.')
       console.log(`🔍 [Gate 1: Ingest & Ground] Scanning target: ${targetDir}`)
       const res = await pipeline.executeGate1(targetDir)
       console.log(res.topologyMarkdown)
+      break
+    }
+
+    case 'plan': {
+      const goal = args[1] || 'Autonomous Feature Delivery'
+      const targetDir = path.resolve(process.cwd(), args[2] || '.')
+      console.log(`📋 [Gate 2: Plan & ADR] Decomposing goal: "${goal}"`)
+      const res = await pipeline.executeGate2(goal, { targetDir })
+      console.log(`\n${res.adrContent}\n`)
+      console.log(res.roadmapMarkdown)
+      break
+    }
+
+    case 'audit': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🛡️  [Gate 3: Pre-flight Audit] Checking uncommitted changes in: ${targetDir}`)
+      const res = await pipeline.executeAudit(targetDir)
+      console.log(`\n--- Audit Summary ---`)
+      console.log(`Changed Files (${res.changedFiles.length}): ${res.changedFiles.join(', ') || 'None'}`)
+      if (res.safe) {
+        console.log(`Status: CLEAN ✅ No secrets or protected path violations.`)
+      } else {
+        console.error(`Status: BLOCKED ❌`)
+        for (const issue of res.issues) {
+          console.error(`  - ${issue}`)
+        }
+        process.exit(1)
+      }
       break
     }
 
@@ -120,7 +164,11 @@ async function main() {
 FDE SDLC Harness CLI (Cordis Micro-Kernel)
 
 Usage:
+  fde init [targetDir]                Initialize FDE config (fde.config.json) & git hook
   fde ground [targetDir]              Execute Gate 1: AST scan & architecture topology
+  fde diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
+  fde plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
+  fde audit [targetDir]               Execute Gate 3: Pre-flight secret & protected path audit
   fde verify [targetDir]              Execute Gate 4: tsc, lint & test verification
   fde fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop
   fde dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)

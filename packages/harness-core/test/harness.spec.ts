@@ -64,6 +64,41 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     expect(dangerousExecuted).toBe(false)
   })
 
+  it('executes Gate 3 pre-flight audit for uncommitted changes', async () => {
+    const kernel = await createFdeKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const auditRes = await pipeline.executeAudit(process.cwd())
+    expect(auditRes).toBeDefined()
+    expect(typeof auditRes.safe).toBe('boolean')
+    expect(Array.isArray(auditRes.issues)).toBe(true)
+    expect(Array.isArray(auditRes.changedFiles)).toBe(true)
+  })
+
+  it('executes Semantic AST diff mapping changes to topology', async () => {
+    const kernel = await createFdeKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const diffRes = await pipeline.executeDiff(process.cwd())
+    expect(diffRes).toBeDefined()
+    expect(diffRes.snapshot).toBeDefined()
+    expect(diffRes.summaryMarkdown).toContain('# Semantic AST Diff Analysis')
+  })
+
+  it('initializes project config with fde init', () => {
+    const kernel = { } as any
+    const pipeline = new DeliveryPipeline(kernel)
+    const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.fde-init-test-'))
+
+    try {
+      const res = pipeline.initProject(tempDir)
+      expect(res.configPath).toContain('fde.config.json')
+      expect(fs.existsSync(res.configPath)).toBe(true)
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
   it('executes Gate 4 (Verification & Signoff Packaging)', async () => {
     const kernel = await createFdeKernel({
       verifier: {

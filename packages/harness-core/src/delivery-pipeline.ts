@@ -4,6 +4,7 @@ import { FdeHarnessContext } from './kernel.js'
 import { ProjectIntelReport } from '@fde/repo-intel'
 import { VerificationReport } from '@fde/self-verifier'
 import { GitDiffSnapshot } from '@fde/evidence'
+import { GitHookManager } from './git-hook.js'
 
 export interface Gate1Result {
   report: ProjectIntelReport
@@ -28,6 +29,26 @@ export interface Gate3Result {
   safe: boolean
   issues: string[]
   applied: boolean
+}
+
+export interface AuditResult {
+  safe: boolean
+  issues: string[]
+  changedFiles: string[]
+  secretsCount: number
+}
+
+export interface SemanticDiffResult {
+  snapshot: GitDiffSnapshot
+  affectedRoutes: { method: string; path: string; file: string }[]
+  affectedTypes: string[]
+  summaryMarkdown: string
+}
+
+export interface InitProjectResult {
+  configPath: string
+  hookInstalled: boolean
+  message: string
 }
 
 export interface Gate4Result {
@@ -153,6 +174,108 @@ export class DeliveryPipeline {
       safe: true,
       issues: [],
       applied: true
+    }
+  }
+
+  /**
+   * Pre-flight Audit: Checks uncommitted git changes for protected files and leaked secrets.
+   */
+  async executeAudit(targetDir: string = process.cwd()): Promise<AuditResult> {
+    const diff = await this.ctx.evidence.captureSnapshot(targetDir)
+    const changedPaths = diff.files.map(f => f.path)
+    const pathCheck = this.ctx.guard.filterFiles(changedPaths)
+    const issues: string[] = []
+
+    for (const b of pathCheck.blocked) {
+      issues.push(`Access to protected path detected in changed files: ${b}`)
+    }
+
+    let secretsCount = 0
+    if (diff.rawDiff) {
+      const red = this.ctx.guard.redact(diff.rawDiff)
+      if (red.redactedCount > 0) {
+        secretsCount = red.redactedCount
+        issues.push(`Secrets detected in uncommitted diff (${red.redactedCount} occurrence(s))`)
+      }
+    }
+
+    return {
+      safe: issues.length === 0,
+      issues,
+      changedFiles: changedPaths,
+      secretsCount
+    }
+  }
+
+  /**
+   * Semantic Diff: Analyzes git diff against AST topology to identify affected routes and types.
+   */
+  async executeDiff(targetDir: string = process.cwd()): Promise<SemanticDiffResult> {
+    const snapshot = await this.ctx.evidence.captureSnapshot(targetDir)
+    const intel = this.ctx.intel.scanDirectory(targetDir)
+
+    const changedPaths = new Set(snapshot.files.map(f => path.resolve(targetDir, f.path)))
+
+    const affectedRoutes = intel.routes.filter(r => changedPaths.has(path.resolve(r.file)))
+    const affectedTypes = intel.types.filter(t => changedPaths.has(path.resolve(t.file))).map(t => t.name)
+
+    const summaryMarkdown = [
+      `# Semantic AST Diff Analysis`,
+      `\n**Changed Files (${snapshot.files.length}):**`,
+      ...snapshot.files.map(f => `- \`${f.path}\` (${f.status}, +${f.insertions}/-${f.deletions})`),
+      `\n**Impacted API Endpoints (${affectedRoutes.length}):**`,
+      ...(affectedRoutes.length > 0
+        ? affectedRoutes.map(r => `- \`${r.method}\` \`${r.path}\` in \`${path.relative(targetDir, r.file)}\``)
+        : ['- _No API endpoints directly impacted._']),
+      `\n**Impacted Domain Types (${affectedTypes.length}):**`,
+      ...(affectedTypes.length > 0
+        ? affectedTypes.map(t => `- \`${t}\``)
+        : ['- _No domain types directly impacted._'])
+    ].join('\n')
+
+    return {
+      snapshot,
+      affectedRoutes: affectedRoutes.map(r => ({ method: r.method, path: r.path, file: r.file })),
+      affectedTypes,
+      summaryMarkdown
+    }
+  }
+
+  /**
+   * Initializes FDE project configuration and quality gate hook.
+   */
+  initProject(targetDir: string = process.cwd()): InitProjectResult {
+    const configPath = path.join(targetDir, 'fde.config.json')
+    if (!fs.existsSync(configPath)) {
+      const defaultConfig = {
+        name: path.basename(targetDir),
+        version: "1.0",
+        stages: ["typecheck", "test"],
+        evidenceDir: ".fde-evidence"
+      }
+      fs.writeFileSync(configPath, JSON.stringify(defaultConfig, null, 2) + '\n', 'utf-8')
+    }
+
+    const evidenceDir = path.join(targetDir, '.fde-evidence')
+    if (!fs.existsSync(evidenceDir)) {
+      fs.mkdirSync(evidenceDir, { recursive: true })
+    }
+
+    let hookInstalled = false
+    try {
+      const gitDir = path.join(targetDir, '.git')
+      if (fs.existsSync(gitDir)) {
+        const hookRes = GitHookManager.installHook(targetDir, 'pre-push')
+        hookInstalled = hookRes.success
+      }
+    } catch {
+      // ignore
+    }
+
+    return {
+      configPath,
+      hookInstalled,
+      message: `Initialized FDE project in ${targetDir}. Config: ${path.basename(configPath)}, Hook: ${hookInstalled ? 'Installed' : 'Skipped (no .git)'}`
     }
   }
 
