@@ -6,6 +6,9 @@ import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
 import { AutoRepairEngine } from '../dist/auto-repair.js'
 import { FdeDashboardServer } from '../dist/dashboard.js'
 import { GitHookManager } from '../dist/git-hook.js'
+import { loadFdeConfig, formatConfig } from '../dist/config.js'
+import { FdeDoctor } from '../dist/doctor.js'
+import { WorkspaceStatusInspector } from '../dist/status.js'
 
 async function main() {
   const args = process.argv.slice(2)
@@ -145,16 +148,52 @@ async function main() {
     case 'run': {
       const goal = args[1] || 'Autonomous Feature Delivery'
       const targetDir = path.resolve(process.cwd(), args[2] || '.')
-      console.log(`🚀 [Full-Chain SDLC Loop] Starting 4-gate delivery for: "${goal}"`)
-      const result = await pipeline.runFullDeliveryLoop({ goal, targetDir })
+      const autoRepair = args.includes('--fix')
+      console.log(`🚀 [Full-Chain SDLC Loop] Starting 4-gate delivery for: "${goal}"${autoRepair ? ' (with auto-repair)' : ''}`)
+      const result = await pipeline.runFullDeliveryLoop({
+        goal,
+        targetDir,
+        autoRepair,
+        onRepairIteration: (iter, msg) => console.log(`  [Auto-Repair ${iter}] ${msg}`)
+      })
       console.log(`\n--- Delivery Results ---`)
       console.log(`Gate 1 Grounding: ${result.gate1.report.scannedFilesCount} files analyzed`)
       console.log(`Gate 2 Tasks Planned: ${result.gate2.tasks.length} tasks`)
+      if (result.autoRepaired) {
+        console.log(`Auto-Repair: ACTIVATED & RESOLVED 🔧`)
+      }
       console.log(`Gate 4 Verification: ${result.gate4.passed ? 'PASSED ✅' : 'FAILED ❌'}`)
       console.log(`Signoff Report: ${result.gate4.reportPath}`)
       if (!result.success) {
         process.exit(1)
       }
+      break
+    }
+
+    case 'doctor': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🩺 [FDE Doctor] Running environment and toolchain diagnosis in: ${targetDir}`)
+      const doctor = new FdeDoctor(kernel)
+      const report = await doctor.diagnose(targetDir)
+      console.log(doctor.formatReport(report))
+      if (report.failCount > 0) {
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'status': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const inspector = new WorkspaceStatusInspector(kernel)
+      const status = await inspector.inspect(targetDir)
+      console.log(inspector.formatStatus(status))
+      break
+    }
+
+    case 'config': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const loaded = loadFdeConfig(targetDir)
+      console.log(formatConfig(loaded))
       break
     }
 
@@ -165,6 +204,9 @@ FDE SDLC Harness CLI (Cordis Micro-Kernel)
 
 Usage:
   fde init [targetDir]                Initialize FDE config (fde.config.json) & git hook
+  fde doctor [targetDir]              Diagnose environment, runtime, VCS, and LLM readiness
+  fde status [targetDir]              Inspect project overview, routes, audit & signoff status
+  fde config [targetDir]              View active FDE configuration and settings
   fde ground [targetDir]              Execute Gate 1: AST scan & architecture topology
   fde diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
   fde plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
@@ -174,7 +216,7 @@ Usage:
   fde dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
   fde hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
   fde signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
-  fde run <goal> [targetDir]          Execute complete 4-gate SDLC delivery loop
+  fde run <goal> [targetDir] [--fix]  Execute complete 4-gate SDLC delivery loop
 `)
       break
   }

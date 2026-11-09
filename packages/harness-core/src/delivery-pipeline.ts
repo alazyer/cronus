@@ -5,6 +5,8 @@ import { ProjectIntelReport } from '@fde/repo-intel'
 import { VerificationReport } from '@fde/self-verifier'
 import { GitDiffSnapshot } from '@fde/evidence'
 import { GitHookManager } from './git-hook.js'
+import { loadFdeConfig, saveFdeConfig } from './config.js'
+import { AutoRepairEngine } from './auto-repair.js'
 
 export interface Gate1Result {
   report: ProjectIntelReport
@@ -247,13 +249,12 @@ export class DeliveryPipeline {
   initProject(targetDir: string = process.cwd()): InitProjectResult {
     const configPath = path.join(targetDir, 'fde.config.json')
     if (!fs.existsSync(configPath)) {
-      const defaultConfig = {
-        name: path.basename(targetDir),
-        version: "1.0",
-        stages: ["typecheck", "test"],
-        evidenceDir: ".fde-evidence"
-      }
-      fs.writeFileSync(configPath, JSON.stringify(defaultConfig, null, 2) + '\n', 'utf-8')
+      saveFdeConfig(targetDir, {
+        name: path.basename(path.resolve(targetDir)),
+        version: '1.0',
+        stages: ['typecheck', 'test'],
+        evidenceDir: '.fde-evidence'
+      })
     }
 
     const evidenceDir = path.join(targetDir, '.fde-evidence')
@@ -292,9 +293,11 @@ export class DeliveryPipeline {
     outputDir?: string
   }): Promise<Gate4Result> {
     const cwd = options.targetDir ?? process.cwd()
+    const { config } = loadFdeConfig(cwd)
+
     const verification = await this.ctx.verifier.verify({
       cwd,
-      stages: options.stages ?? ['typecheck', 'test']
+      stages: options.stages ?? config.stages ?? ['typecheck', 'test']
     })
 
     const diffSnapshot = await this.ctx.evidence.captureSnapshot(cwd)
@@ -319,13 +322,16 @@ export class DeliveryPipeline {
       summaryText: verification.summary
     }
 
+    const evidenceTarget = options.outputDir ?? config.evidenceDir ?? '.fde-evidence'
+    const finalOutputDir = path.isAbsolute(evidenceTarget) ? evidenceTarget : path.resolve(cwd, evidenceTarget)
+
     const { reportPath, content } = this.ctx.evidence.saveReport({
       taskGoal: options.goal,
-      clientName: options.clientName,
+      clientName: options.clientName ?? config.clientName,
       diffSnapshot,
       verification: stageSummaryData,
       acceptanceCriteria: options.acceptanceCriteria,
-      outputDir: options.outputDir ? path.resolve(cwd, options.outputDir) : path.resolve(cwd, '.fde-evidence')
+      outputDir: finalOutputDir
     })
 
     return {
@@ -339,6 +345,7 @@ export class DeliveryPipeline {
 
   /**
    * Runs all 4 gates end-to-end.
+   * If autoRepair is enabled and Gate 4 fails, automatically executes the repair loop before final signoff.
    */
   async runFullDeliveryLoop(options: {
     goal: string
@@ -346,7 +353,10 @@ export class DeliveryPipeline {
     targetDir?: string
     acceptanceCriteria?: string[]
     synthesisSteps?: (() => void)[]
-  }): Promise<FullDeliveryResult> {
+    autoRepair?: boolean
+    maxRetries?: number
+    onRepairIteration?: (iteration: number, message: string) => void
+  }): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
     const targetDir = options.targetDir ?? process.cwd()
 
     // Gate 1: Ingest & Ground
@@ -376,17 +386,37 @@ export class DeliveryPipeline {
     }
 
     // Gate 4: Verification & Signoff
-    const gate4 = await this.executeGate4({
+    let gate4 = await this.executeGate4({
       goal: options.goal,
       clientName: options.clientName,
       targetDir,
       acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
     })
 
+    let autoRepaired = false
+    if (!gate4.passed && options.autoRepair) {
+      const repairEngine = new AutoRepairEngine(this.ctx)
+      const repairResult = await repairEngine.repair({
+        targetDir,
+        maxRetries: options.maxRetries ?? 3,
+        onIteration: options.onRepairIteration
+      })
+      if (repairResult.fixed) {
+        autoRepaired = true
+        gate4 = await this.executeGate4({
+          goal: options.goal,
+          clientName: options.clientName,
+          targetDir,
+          acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+        })
+      }
+    }
+
     return {
       gate1,
       gate2,
       gate4,
+      autoRepaired,
       success: gate4.passed
     }
   }

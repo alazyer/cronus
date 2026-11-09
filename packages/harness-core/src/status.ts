@@ -1,0 +1,110 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { FdeHarnessContext } from './kernel.js'
+import { loadFdeConfig } from './config.js'
+
+export interface WorkspaceStatus {
+  projectName: string
+  targetDir: string
+  frameworks: string[]
+  routesCount: number
+  typesCount: number
+  componentsCount: number
+  scannedFilesCount: number
+  auditSafe: boolean
+  auditIssues: string[]
+  uncommittedFilesCount: number
+  lastSignoffTime?: string
+  lastSignoffPassed?: boolean
+  gitHookActive: boolean
+}
+
+export class WorkspaceStatusInspector {
+  constructor(private ctx: FdeHarnessContext) {}
+
+  async inspect(targetDir: string = process.cwd()): Promise<WorkspaceStatus> {
+    const resolvedTarget = path.resolve(targetDir)
+    const { config } = loadFdeConfig(resolvedTarget)
+
+    // 1. Repo Intel scan
+    const intel = this.ctx.intel.scanDirectory(resolvedTarget)
+
+    // 2. Diff and audit check
+    const diff = await this.ctx.evidence.captureSnapshot(resolvedTarget)
+    const changedPaths = diff.files.map(f => f.path)
+    const pathCheck = this.ctx.guard.filterFiles(changedPaths)
+    const auditIssues: string[] = []
+
+    for (const b of pathCheck.blocked) {
+      auditIssues.push(`Protected path changed: ${b}`)
+    }
+    if (diff.rawDiff) {
+      const red = this.ctx.guard.redact(diff.rawDiff)
+      if (red.redactedCount > 0) {
+        auditIssues.push(`Secrets detected in uncommitted diff (${red.redactedCount})`)
+      }
+    }
+
+    // 3. Last signoff
+    const evidenceDir = path.join(resolvedTarget, config.evidenceDir || '.fde-evidence')
+    const signoffFile = path.join(evidenceDir, 'DELIVERY_SIGNOFF.md')
+    let lastSignoffTime: string | undefined
+    let lastSignoffPassed: boolean | undefined
+
+    if (fs.existsSync(signoffFile)) {
+      const stats = fs.statSync(signoffFile)
+      lastSignoffTime = stats.mtime.toISOString()
+      const content = fs.readFileSync(signoffFile, 'utf-8')
+      lastSignoffPassed = content.includes('PASSED') || content.includes('100% Passed')
+    }
+
+    // 4. Hook status
+    const prePushHook = path.join(resolvedTarget, '.git', 'hooks', 'pre-push')
+    const gitHookActive = fs.existsSync(prePushHook) && fs.readFileSync(prePushHook, 'utf-8').includes('fde verify')
+
+    return {
+      projectName: config.name || path.basename(resolvedTarget),
+      targetDir: resolvedTarget,
+      frameworks: intel.topologySummary.frameworksDetected,
+      routesCount: intel.routes.length,
+      typesCount: intel.types.length,
+      componentsCount: intel.components.length,
+      scannedFilesCount: intel.scannedFilesCount,
+      auditSafe: auditIssues.length === 0,
+      auditIssues,
+      uncommittedFilesCount: diff.files.length,
+      lastSignoffTime,
+      lastSignoffPassed,
+      gitHookActive
+    }
+  }
+
+  formatStatus(status: WorkspaceStatus): string {
+    const lines: string[] = []
+    lines.push(`=============================================================`)
+    lines.push(`📊 FDE Workspace Status: ${status.projectName}`)
+    lines.push(`📁 Path: ${status.targetDir}`)
+    lines.push(`=============================================================\n`)
+
+    lines.push(`🏗️  Frameworks Detected : ${status.frameworks.length > 0 ? status.frameworks.join(', ') : 'Node.js / Pure TS'}`)
+    lines.push(`📄 Analyzed Files      : ${status.scannedFilesCount}`)
+    lines.push(`🌐 API Routes          : ${status.routesCount}`)
+    lines.push(`🧩 Domain Types        : ${status.typesCount}`)
+    lines.push(`🖼️  UI Components       : ${status.componentsCount}`)
+
+    lines.push(`\n--- VCS & Quality Gate ---`)
+    lines.push(`📝 Uncommitted Files   : ${status.uncommittedFilesCount}`)
+    lines.push(`🛡️  Pre-flight Audit    : ${status.auditSafe ? 'CLEAN ✅' : `BLOCKED ❌ (${status.auditIssues.length} issues)`}`)
+    lines.push(`⚓ Git Pre-Push Hook   : ${status.gitHookActive ? 'INSTALLED ✅' : 'NOT INSTALLED ⚠️'}`)
+
+    lines.push(`\n--- Delivery Evidence ---`)
+    if (status.lastSignoffTime) {
+      const icon = status.lastSignoffPassed ? 'PASSED ✅' : 'FAILED ❌'
+      lines.push(`📦 Last Signoff        : ${icon} (${status.lastSignoffTime})`)
+    } else {
+      lines.push(`📦 Last Signoff        : No delivery signoff found (Run "fde signoff <goal>")`)
+    }
+
+    return lines.join('\n')
+  }
+}

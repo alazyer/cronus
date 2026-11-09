@@ -3,3 +3,7 @@ export * from './delivery-pipeline.js'
 export * from './auto-repair.js'
 export * from './dashboard.js'
 export * from './git-hook.js'
+export * from './config.js'
+export * from './doctor.js'
+export * from './status.js'
+
