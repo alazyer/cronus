@@ -1,0 +1,13 @@
+{
+  "name": "mock-client-app",
+  "version": "1.0.0",
+  "clientName": "Mock Client Enterprise",
+  "stages": [
+    "typecheck",
+    "test"
+  ],
+  "evidenceDir": ".fde-evidence",
+  "autoRepairMaxRetries": 3,
+  "llmProvider": "auto",
+  "llmModel": "deepseek-chat"
+}

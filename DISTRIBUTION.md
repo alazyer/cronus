@@ -70,8 +70,20 @@ The harness auto-detects API credentials from your environment or profile:
 ## 4. Standard FDE Delivery Workflow
 
 ```bash
+# Day 1: Run diagnostic health check on environment & toolchain
+fde doctor /path/to/client-app
+
+# Inspect workspace topology, routes, types, and VCS status
+fde status /path/to/client-app
+
+# Inspect active project configuration (fde.config.json)
+fde config /path/to/client-app
+
 # Gate 1: Ingest & Ground client codebase AST topology
 fde ground /path/to/client-app
+
+# Semantic AST Diff: map uncommitted changes to affected routes & types
+fde diff /path/to/client-app
 
 # Gate 4: Run typecheck and automated test suite verification
 fde verify /path/to/client-app
@@ -88,6 +100,6 @@ fde hook install pre-push /path/to/client-app
 # Gate 4: Generate client-facing evidence signoff report
 fde signoff "Implement Payment Webhook Idempotency" /path/to/client-app
 
-# Full 4-Gate Delivery Loop
-fde run "Migrate Auth to JWT Session Cookies" /path/to/client-app
+# Full 4-Gate Delivery Loop (with automatic repair if Gate 4 fails)
+fde run "Migrate Auth to JWT Session Cookies" /path/to/client-app --fix
 ```
