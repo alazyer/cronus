@@ -41,6 +41,9 @@ flowchart LR
 | `fde doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
 | `fde status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
 | `fde config [targetDir]` | Display active FDE configuration merged from `fde.config.json` |
+| `fde history [targetDir]` | View delivery velocity, pass rate metrics, and historical run logs |
+| `fde watch [targetDir] [--fix]` | Continuous background verification watch mode with optional auto-repair |
+| `fde ci [targetDir]` | Strict headless CI quality gate (GitHub Actions & GitLab CI annotations) |
 | `fde init [targetDir]` | Initialize `fde.config.json` and git pre-push quality gate hook |
 | `fde ground [targetDir]` | Scan codebase AST topology, endpoints, and domain models |
 | `fde diff [targetDir]` | Semantic AST diff mapping uncommitted changes to affected routes & types |

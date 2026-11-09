@@ -9,6 +9,9 @@ import { GitHookManager } from '../dist/git-hook.js'
 import { loadFdeConfig, formatConfig } from '../dist/config.js'
 import { FdeDoctor } from '../dist/doctor.js'
 import { WorkspaceStatusInspector } from '../dist/status.js'
+import { DeliveryHistoryTracker } from '../dist/history.js'
+import { FdeCiRunner } from '../dist/ci.js'
+import { FdeWatcher } from '../dist/watcher.js'
 
 async function main() {
   const args = process.argv.slice(2)
@@ -197,6 +200,39 @@ async function main() {
       break
     }
 
+    case 'history': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const summary = DeliveryHistoryTracker.getSummary(targetDir)
+      console.log(DeliveryHistoryTracker.formatSummary(summary))
+      break
+    }
+
+    case 'ci': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const ciRunner = new FdeCiRunner(kernel)
+      const res = await ciRunner.run(targetDir)
+      console.log(`\nCI Gate Status: ${res.passed ? 'PASSED ✅' : 'FAILED ❌'}`)
+      console.log(`Report: ${res.reportPath}`)
+      process.exit(res.passed ? 0 : 1)
+      break
+    }
+
+    case 'watch': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const autoFix = args.includes('--fix')
+      const watcher = new FdeWatcher(kernel, targetDir)
+      console.log(`\n==================================================`)
+      console.log(`👀 Starting FDE Continuous Verification Watcher`)
+      console.log(`📁 Target: ${targetDir}`)
+      console.log(`🔧 Auto-Fix on failure: ${autoFix ? 'ENABLED' : 'DISABLED'}`)
+      console.log(`⌨️  Press Ctrl+C to stop watcher`)
+      console.log(`==================================================\n`)
+      watcher.start({ autoFix })
+      // Keep process alive
+      await new Promise(() => {})
+      break
+    }
+
     case 'help':
     default:
       console.log(`
@@ -207,6 +243,9 @@ Usage:
   fde doctor [targetDir]              Diagnose environment, runtime, VCS, and LLM readiness
   fde status [targetDir]              Inspect project overview, routes, audit & signoff status
   fde config [targetDir]              View active FDE configuration and settings
+  fde history [targetDir]             View delivery velocity, pass rate, and execution history
+  fde watch [targetDir] [--fix]       Continuous verification watch mode (optional auto-fix)
+  fde ci [targetDir]                  Strict headless CI quality gate (GitHub Actions/GitLab)
   fde ground [targetDir]              Execute Gate 1: AST scan & architecture topology
   fde diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
   fde plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation

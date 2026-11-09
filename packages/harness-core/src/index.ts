@@ -6,4 +6,8 @@ export * from './git-hook.js'
 export * from './config.js'
 export * from './doctor.js'
 export * from './status.js'
+export * from './history.js'
+export * from './ci.js'
+export * from './watcher.js'
+
 

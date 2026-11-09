@@ -7,6 +7,7 @@ import { GitDiffSnapshot } from '@fde/evidence'
 import { GitHookManager } from './git-hook.js'
 import { loadFdeConfig, saveFdeConfig } from './config.js'
 import { AutoRepairEngine } from './auto-repair.js'
+import { DeliveryHistoryTracker } from './history.js'
 
 export interface Gate1Result {
   report: ProjectIntelReport
@@ -333,6 +334,19 @@ export class DeliveryPipeline {
       acceptanceCriteria: options.acceptanceCriteria,
       outputDir: finalOutputDir
     })
+
+    try {
+      DeliveryHistoryTracker.recordRun(cwd, {
+        goal: options.goal,
+        passed: verification.ok,
+        totalDurationMs: verification.totalDurationMs,
+        tsErrorsCount: verification.tsDiagnostics.length,
+        testFailuresCount: verification.testFailures.length,
+        changedFilesCount: diffSnapshot.files.length
+      })
+    } catch {
+      // ignore history tracking errors
+    }
 
     return {
       verification,

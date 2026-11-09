@@ -100,6 +100,15 @@ fde hook install pre-push /path/to/client-app
 # Gate 4: Generate client-facing evidence signoff report
 fde signoff "Implement Payment Webhook Idempotency" /path/to/client-app
 
+# Continuous developer watch mode (with autonomous repair on save)
+fde watch /path/to/client-app --fix
+
+# CI/CD Quality Gate (emits GitHub Actions / GitLab annotations and summary)
+fde ci /path/to/client-app
+
+# Inspect delivery velocity and reliability history metrics
+fde history /path/to/client-app
+
 # Full 4-Gate Delivery Loop (with automatic repair if Gate 4 fails)
 fde run "Migrate Auth to JWT Session Cookies" /path/to/client-app --fix
 ```

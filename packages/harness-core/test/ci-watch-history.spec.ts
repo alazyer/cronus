@@ -1,0 +1,132 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import {
+  createFdeKernel,
+  DeliveryHistoryTracker,
+  FdeCiRunner,
+  FdeWatcher
+} from '../src/index.js'
+
+describe('FDE CLI Evolution: CI, Watch, and History Engines', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fde-ci-watch-test-'))
+  })
+
+  afterEach(() => {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    } catch {
+      // ignore
+    }
+  })
+
+  describe('DeliveryHistoryTracker', () => {
+    it('records runs and calculates performance metrics', () => {
+      expect(DeliveryHistoryTracker.getRecords(tempDir)).toHaveLength(0)
+
+      DeliveryHistoryTracker.recordRun(tempDir, {
+        goal: 'Feature 1',
+        passed: true,
+        totalDurationMs: 100,
+        tsErrorsCount: 0,
+        testFailuresCount: 0
+      })
+
+      DeliveryHistoryTracker.recordRun(tempDir, {
+        goal: 'Feature 2',
+        passed: false,
+        totalDurationMs: 200,
+        tsErrorsCount: 2,
+        testFailuresCount: 1
+      })
+
+      const records = DeliveryHistoryTracker.getRecords(tempDir)
+      expect(records).toHaveLength(2)
+      expect(records[0]?.goal).toBe('Feature 1')
+      expect(records[1]?.goal).toBe('Feature 2')
+
+      const summary = DeliveryHistoryTracker.getSummary(tempDir)
+      expect(summary.totalRuns).toBe(2)
+      expect(summary.passedRuns).toBe(1)
+      expect(summary.failedRuns).toBe(1)
+      expect(summary.passRatePercent).toBe(50)
+      expect(summary.avgDurationMs).toBe(150)
+
+      const formatted = DeliveryHistoryTracker.formatSummary(summary)
+      expect(formatted).toContain('50%')
+      expect(formatted).toContain('Feature 1')
+      expect(formatted).toContain('Feature 2')
+    })
+  })
+
+  describe('FdeCiRunner', () => {
+    it('executes CI gate and writes structured ci-report.json', async () => {
+      const kernel = await createFdeKernel()
+      const ciRunner = new FdeCiRunner(kernel)
+
+      // Mock verifier to pass
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValueOnce({
+        ok: true,
+        totalDurationMs: 42,
+        stages: {
+          typecheck: { stage: 'typecheck', passed: true, durationMs: 20 },
+          test: { stage: 'test', passed: true, durationMs: 22 }
+        },
+        tsDiagnostics: [],
+        testFailures: [],
+        feedbackPrompt: '',
+        summary: 'All clean'
+      })
+
+      const summaryFile = path.join(tempDir, 'github_step_summary.md')
+      process.env['GITHUB_STEP_SUMMARY'] = summaryFile
+
+      try {
+        const result = await ciRunner.run(tempDir)
+
+        expect(result.passed).toBe(true)
+        expect(fs.existsSync(result.reportPath)).toBe(true)
+        expect(result.githubSummaryWritten).toBe(true)
+        expect(fs.existsSync(summaryFile)).toBe(true)
+
+        const summaryContent = fs.readFileSync(summaryFile, 'utf-8')
+        expect(summaryContent).toContain('FDE SDLC Quality Gate Report')
+        expect(summaryContent).toContain('PASSED')
+
+        const reportJson = JSON.parse(fs.readFileSync(result.reportPath, 'utf-8'))
+        expect(reportJson.passed).toBe(true)
+        expect(reportJson.verification.ok).toBe(true)
+      } finally {
+        delete process.env['GITHUB_STEP_SUMMARY']
+      }
+    })
+  })
+
+  describe('FdeWatcher', () => {
+    it('runs single verification cycle and cleans up properly', async () => {
+      const kernel = await createFdeKernel()
+      const watcher = new FdeWatcher(kernel, tempDir)
+
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValueOnce({
+        ok: true,
+        totalDurationMs: 30,
+        stages: {},
+        tsDiagnostics: [],
+        testFailures: [],
+        feedbackPrompt: '',
+        summary: 'Watch cycle clean'
+      })
+
+      const success = await watcher.runCycle()
+      expect(success).toBe(true)
+
+      const running = watcher.start({ debounceMs: 50 })
+      expect(running).toBeDefined()
+      running.close()
+    })
+  })
+})
