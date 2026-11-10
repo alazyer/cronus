@@ -1,0 +1,17 @@
+{
+  "name": "@cronus/opencode",
+  "version": "0.1.0",
+  "description": "Native OpenCode plugin with manually attested Cronus controls",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b && node ../../scripts/bundle-plugin.js opencode",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cronus/core": "workspace:*",
+    "@opencode-ai/plugin": "1.19.3"
+  }
+}

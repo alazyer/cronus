@@ -152,6 +152,18 @@ export function readNativePolicy(root: string, filename = 'cronus.native.json'):
   return parseNativePolicy(readJSON(scopedPath(canonicalWorktree(root), filename)))
 }
 
+export function previewNativeStart(directory: string, filename = 'cronus.native.json') {
+  const root = canonicalWorktree(directory)
+  const policy = readNativePolicy(root, filename)
+  validatePaths(root, policy)
+  return {
+    policy,
+    policyDigest: fileDigest(scopedPath(root, filename)),
+    requirementDigest: fileDigest(scopedPath(root, policy.requirements)),
+    inputDigest: inputDigest(root, policy)
+  }
+}
+
 /** Host tools execute checks; only their observed, bound results become evidence. */
 export class NativeDelivery {
   readonly root: string

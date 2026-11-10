@@ -1,0 +1,112 @@
+import { afterEach, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { apply } from '../src/index.js'
+import type { DshHost } from '../src/index.js'
+
+type Tool = Parameters<DshHost['tools']['register']>[0]
+type Guard = Parameters<DshHost['tools']['guard']>[0]
+type Execution = Parameters<Guard>[0]
+type Command = Parameters<DshHost['commands']['register']>[0]
+type Listener = Parameters<DshHost['on']>[1]
+const roots: string[] = []
+
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+
+function fixture() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-dsh-')))
+  roots.push(root)
+  fs.mkdirSync(path.join(root, '.git'))
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1 expected output')
+  fs.writeFileSync(path.join(root, 'package.json'), '{}')
+  fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
+    requirements: 'SPEC.md', scope: ['src', 'package.json'], checkInputs: ['package.json'],
+    checks: [{ id: 'test', description: 'AC1 output', command: 'rtk proxy node --test' }],
+    criteria: [{ id: 'AC1', description: 'Expected output', checkIds: ['test'] }]
+  }))
+  const tools = new Map<string, Tool>()
+  let command: Command | undefined
+  let guard: Guard = () => { throw new Error('Guard not registered') }
+  let listener: Listener = () => { throw new Error('Result listener not registered') }
+  let dispose = () => {}
+  const host: DshHost = {
+    tools: { register: tool => tools.set(tool.name, tool), guard: fn => { guard = fn } },
+    commands: { register: value => { command = value } },
+    on: (_name, fn) => { listener = fn },
+    effect: fn => { dispose = fn() }
+  }
+  apply(host)
+  const agent = { session: { header: { cwd: root } } }
+  let sequence = 0
+  const execution = (name: string, args: unknown): Execution => ({
+    name, arguments: args, callId: `native-${++sequence}`, token: {}, agent
+  })
+  const human = (rawInput: string) => {
+    if (!command) throw new Error('Missing native command')
+    const result = command.handler({ agent, rawInput })
+    if (result.kind === 'error') throw new Error(result.text)
+    return JSON.parse(result.text) as { revision: number; success: boolean; outcome: string }
+  }
+  const tool = async (name: string, args = {}) => {
+    const exec = execution(name, args)
+    expect(guard(exec)).toBeUndefined()
+    const definition = tools.get(name)
+    if (!definition) throw new Error('Missing native tool')
+    return JSON.parse(await definition.execute(args, exec)) as { revision: number; success: boolean; outcome: string }
+  }
+  const ready = async () => {
+    let status = human('start L1')
+    status = await tool('cronus_plan', { expectedRevision: status.revision, content: 'Implement and check AC1' })
+    status = human(`approve ${status.revision}`)
+    status = await tool('cronus_implemented', { expectedRevision: status.revision })
+    return tool('cronus_verify', { expectedRevision: status.revision })
+  }
+  return { root, human, tool, ready, execution, guard: (e: Execution) => guard(e),
+    result: (e: Execution, result: unknown) => listener(e, result), dispose: () => dispose() }
+}
+
+it('registers canonical tools and monotonic guard without mixing Cordis runtimes', async () => {
+  const f = fixture()
+  await f.ready()
+  const exec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root, run_in_background: false })
+  expect(f.guard(exec)).toBeUndefined()
+  f.result(exec, {
+    isError: false, value: { kind: 'foreground', exitCode: 0, signal: null, timedOut: false, aborted: false,
+      stdout: { text: 'Native test output' }, stderr: { text: '' } }
+  })
+  const status = await f.tool('cronus_status')
+  expect((await f.tool('cronus_finalize', { expectedRevision: status.revision })).success).toBe(true)
+  f.dispose()
+})
+
+it.each([
+  { exitCode: 7 }, { exitCode: null, timedOut: true }, { aborted: true }, { signal: 'SIGTERM' },
+  { sandbox: { denied: true } }, { sandbox: { runnerFailed: true } }, { kind: 'background', jobId: 'job' }
+])('does not equate transport success with a completed successful check: %j', async patch => {
+  const f = fixture()
+  await f.ready()
+  const exec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root })
+  expect(f.guard(exec)).toBeUndefined()
+  f.result(exec, {
+    isError: false, value: { kind: 'foreground', exitCode: 0, signal: null, timedOut: false, aborted: false, ...patch }
+  })
+  const status = await f.tool('cronus_status')
+  expect(status.success).toBe(false)
+  await expect(f.tool('cronus_finalize', { expectedRevision: status.revision })).rejects.toThrow()
+  f.dispose()
+})
+
+it('leaves other agent bindings untouched and denies unknown/background paths in a managed binding', async () => {
+  const f = fixture()
+  await f.ready()
+  expect(f.guard({ ...f.execution('unknown', {}), agent: { session: { header: { cwd: f.root } } } })).toBeUndefined()
+  expect(f.guard(f.execution('unknown', {}))).toContain('Unclassified')
+  expect(f.guard(f.execution('bash', { command: 'rtk proxy node --test', run_in_background: true }))).toContain('Background')
+  const patch = f.execution('apply_patch', { patch: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: .git/config\n*** End Patch' })
+  expect(f.guard(patch)).toContain('protected')
+  f.dispose()
+})

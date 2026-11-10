@@ -1,0 +1,155 @@
+import { randomUUID } from 'node:crypto'
+import {
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord,
+  nativeText, nativeToolAction
+} from '@cronus/core/native'
+
+interface DshAgent {
+  session?: { header?: { cwd?: string } }
+  sandbox?: { workspaceRoot?: string }
+}
+
+interface Execution {
+  name: string
+  arguments: unknown
+  callId: string
+  token: unknown
+  agent?: DshAgent
+}
+
+interface DshTool {
+  name: string
+  description: string
+  parameters: {
+    type: 'object'
+    properties: Record<string, { type: string }>
+    additionalProperties: false
+  }
+  output: {
+    schema: { type: 'string' }
+    render: (args: unknown, value: string) => { type: 'text'; text: string }[]
+  }
+  execute: (args: unknown, execution: Execution) => Promise<string>
+}
+
+// Structural boundary for the inspected rc.5 API; no foreign Cordis context is constructed.
+export interface DshHost {
+  tools: {
+    register: (definition: DshTool) => unknown
+    guard: (guard: (execution: Execution) => string | undefined) => unknown
+  }
+  commands: {
+    register: (command: {
+      name: string
+      description: string
+      handler: (input: { agent: DshAgent; rawInput: string }) => { kind: 'success' | 'error'; text: string }
+    }) => unknown
+  }
+  on: (event: 'tools/result', listener: (execution: Execution, result: unknown) => void) => unknown
+  effect: (effect: () => () => void) => unknown
+}
+
+export const name = 'cronus'
+export const inject = ['tools', 'commands']
+
+export function apply(ctx: DshHost): void {
+  const bindings = new WeakMap<object, NativeSession>()
+  const sessions = new Set<NativeSession>()
+  const invocations = new Map<unknown, { id: string; session: NativeSession }>()
+  const bound = (agent: DshAgent | undefined, create: boolean): NativeSession | undefined => {
+    if (!agent) return undefined
+    const key = agent.session ?? agent
+    let session = bindings.get(key)
+    if (!session && create) {
+      const directory = agent.sandbox?.workspaceRoot ?? agent.session?.header?.cwd
+      if (!directory) throw new Error('DSH native session workspace is unavailable')
+      session = new NativeSession(directory, 'dsh', `binding-${randomUUID()}`)
+      bindings.set(key, session)
+      sessions.add(session)
+    }
+    return session
+  }
+
+  ctx.commands.register({
+    name: 'cronus',
+    description: 'Human Cronus controls; use start L1|L2, status, approve <revision>, review, cancel, release, resume',
+    handler: ({ agent, rawInput }) => {
+      try {
+        const session = bound(agent, true)
+        if (!session) throw new Error('DSH native agent context is required')
+        return { kind: 'success', text: JSON.stringify(session.humanCommand(rawInput)) }
+      } catch (error) {
+        return { kind: 'error', text: String(error) }
+      }
+    }
+  })
+
+  for (const definition of NATIVE_TOOLS) {
+    ctx.tools.register({
+      name: definition.name,
+      description: definition.description + (definition.name === 'cronus_status' ? '\n' + NATIVE_WORKFLOW : ''),
+      parameters: {
+        type: 'object',
+        properties: { expectedRevision: { type: 'integer' }, content: { type: 'string' }, operationId: { type: 'string' } },
+        additionalProperties: false
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }]
+      },
+      execute: async (value, execution) => {
+        const session = bound(execution.agent, true)
+        if (!session) throw new Error('DSH native agent context is required')
+        if (!isRecord(value)) throw new Error('Expected tool arguments')
+        const args = {
+          ...(typeof value.expectedRevision === 'number' ? { expectedRevision: value.expectedRevision } : {}),
+          ...(typeof value.content === 'string' ? { content: value.content } : {}),
+          ...(typeof value.operationId === 'string' ? { operationId: value.operationId } : {})
+        }
+        return JSON.stringify(session.tool(definition.name, args))
+      }
+    })
+  }
+
+  ctx.tools.guard(execution => {
+    const session = bound(execution.agent, false)
+    if (!session?.active) return undefined
+    try {
+      const action = nativeToolAction(execution.name, execution.arguments, session.directory)
+      if (isRecord(execution.arguments) && execution.arguments.run_in_background === true) {
+        return 'Background dispatch cannot establish terminal Cronus check evidence'
+      }
+      if (execution.token === undefined) return 'DSH execution identity is required for governed calls'
+      const id = randomUUID()
+      const denied = session.before(id, action)
+      if (!denied && action.kind === 'shell') invocations.set(execution.token, { id, session })
+      return denied
+    } catch (error) {
+      return String(error)
+    }
+  })
+
+  ctx.on('tools/result', (execution, result) => {
+    const invocation = invocations.get(execution.token)
+    if (!invocation) return
+    if (!isRecord(result)) throw new Error('DSH supplied an invalid canonical result')
+    const value = isRecord(result.value) ? result.value : {}
+    const sandbox = isRecord(value.sandbox) ? value.sandbox : {}
+    const stdout = isRecord(value.stdout) && typeof value.stdout.text === 'string' ? value.stdout.text : ''
+    const stderr = isRecord(value.stderr) && typeof value.stderr.text === 'string' ? value.stderr.text : ''
+    const args = isRecord(execution.arguments) ? execution.arguments : {}
+    invocation.session.after(invocation.id, {
+      passed: result.isError === false && value.kind === 'foreground' && value.exitCode === 0
+        && !value.timedOut && !value.aborted && !value.signal && !sandbox.denied && !sandbox.runnerFailed,
+      output: stdout + stderr || nativeText(result),
+      ...(typeof args.command === 'string' ? { observedCommand: args.command } : {})
+    })
+    invocations.delete(execution.token)
+  })
+
+  ctx.effect(() => () => {
+    for (const session of sessions) session.shutdown()
+    sessions.clear()
+    invocations.clear()
+  })
+}

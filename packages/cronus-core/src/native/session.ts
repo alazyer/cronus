@@ -38,6 +38,10 @@ export class NativeSession {
     return this.managed
   }
 
+  get worktreeRoot(): string {
+    return this.kernel().root
+  }
+
   private kernel(): NativeDelivery {
     this.delivery ??= new NativeDelivery(this.directory)
     return this.delivery

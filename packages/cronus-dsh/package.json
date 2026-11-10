@@ -1,0 +1,16 @@
+{
+  "name": "@cronus/dsh",
+  "version": "0.1.0",
+  "description": "Native DSH plugin for evidence-backed local Cronus delivery",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "cordis.patch.yml"],
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "scripts": {
+    "build": "tsc -b && node ../../scripts/bundle-plugin.js dsh",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": { "@cronus/core": "workspace:*" }
+}

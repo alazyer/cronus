@@ -1,0 +1,200 @@
+import { afterEach, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { ToolContext } from '@opencode-ai/plugin'
+import cronus from '../src/index.js'
+import { isRecord } from '@cronus/core/native'
+
+const roots: string[] = []
+const disposers: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const dispose of disposers.splice(0)) await dispose()
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+
+async function fixture() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-opencode-')))
+  roots.push(root)
+  for (const dir of ['.git', 'src', 'test']) fs.mkdirSync(path.join(root, dir))
+  fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1: value equals 2')
+  fs.writeFileSync(path.join(root, 'src/value.js'), 'export const value = 2')
+  fs.writeFileSync(path.join(root, 'test/value.test.mjs'),
+    "import assert from 'node:assert/strict'; import {value} from '../src/value.js'; assert.equal(value,2)")
+  fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}')
+  const command = 'rtk proxy node --test test/value.test.mjs'
+  fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
+    requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
+    checks: [{ id: 'value', description: 'AC1 value equals 2', command }],
+    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }]
+  }))
+  const hooks = await cronus({ directory: root })
+  const event = async (type: string, properties: Record<string, unknown>) => {
+    if (!hooks.event) throw new Error('Event hook missing')
+    await Reflect.apply(hooks.event, undefined, [{ event: { type, properties } }])
+  }
+  const dispose = () => event('server.instance.disposed', { directory: root })
+  disposers.push(dispose)
+  const permission = async (request: Parameters<ToolContext['ask']>[0], callID: string, messageID: string, reply = 'once') => {
+    await event('permission.asked', {
+      id: 'request-' + callID, sessionID: 'session', permission: request.permission,
+      patterns: request.patterns, metadata: request.metadata, tool: { callID, messageID }
+    })
+    await event('permission.replied', { sessionID: 'session', requestID: 'request-' + callID, reply })
+  }
+  let sequence = 0
+  const run = async (
+    name: string, args: Record<string, unknown>,
+    ask?: (request: Parameters<ToolContext['ask']>[0], callID: string, ctx: ToolContext) => Promise<void>
+  ) => {
+    const callID = `call-${++sequence}`
+    const ctx: ToolContext = {
+      sessionID: 'session', messageID: 'message-' + callID, agent: 'build', directory: root, worktree: root,
+      abort: new AbortController().signal, metadata() {},
+      ask: request => ask ? ask(request, callID, ctx) : permission(request, callID, ctx.messageID)
+    }
+    try {
+      await hooks['tool.execute.before']?.({ tool: name, sessionID: 'session', callID }, { args })
+      const definition = hooks.tool?.[name]
+      if (!definition) throw new Error('Missing fixture tool ' + name)
+      const result = await definition.execute(args, ctx)
+      const output = typeof result === 'string' ? result : result.output
+      await hooks['tool.execute.after']?.({ tool: name, sessionID: 'session', callID, args }, { title: name, output, metadata: {} })
+      const parsed: unknown = JSON.parse(output)
+      if (!isRecord(parsed) || typeof parsed.revision !== 'number') throw new Error('Invalid Cronus response')
+      return parsed
+    } catch (error) {
+      await event('message.part.updated', {
+        part: { type: 'tool', tool: name, sessionID: 'session', callID, state: { status: 'error', error: String(error) } }
+      })
+      throw error
+    }
+  }
+  const control = (command: string, ask?: Parameters<typeof run>[2]) => run('cronus_control', { command }, ask)
+  const ready = async () => {
+    let status = await control('start L1')
+    status = await run('cronus_plan', { expectedRevision: status.revision, content: 'Keep value 2 and verify AC1' })
+    status = await control(`approve ${status.revision}`)
+    status = await run('cronus_implemented', { expectedRevision: status.revision })
+    return run('cronus_verify', { expectedRevision: status.revision })
+  }
+  const beforeBash = () => hooks['tool.execute.before']?.(
+    { tool: 'bash', sessionID: 'session', callID: 'native-bash' }, { args: { command, workdir: root } })
+  const cwd = (directory: string = root) => hooks['shell.env']?.(
+    { sessionID: 'session', callID: 'native-bash', cwd: directory }, { env: {} })
+  const afterBash = (exit: number | null, args: Record<string, unknown> = { command }) => hooks['tool.execute.after']?.(
+    { tool: 'bash', sessionID: 'session', callID: 'native-bash', args }, { title: 'check', output: 'Native fixture output', metadata: { exit } })
+  return { root, hooks, event, run, control, permission, ready, beforeBash, cwd, afterBash, command, dispose }
+}
+
+it('allows controls only after a matching native manual-once receipt and binds current revision', async () => {
+  const f = await fixture()
+  await f.ready()
+  await f.beforeBash()
+  await f.cwd()
+  await f.afterBash(0)
+  const status = await f.run('cronus_status', {})
+  const result = await f.run('cronus_finalize', { expectedRevision: status.revision })
+  expect(result).toMatchObject({ success: true, achieved: 'local_verified' })
+})
+
+it.each(['auto-allow', 'missing-asked', 'wrong-call', 'wrong-nonce', 'wrong-pattern', 'always', 'reject'])(
+  'does not let %s authorize model-requested controls', async mode => {
+    const f = await fixture()
+    await expect(f.control('start L1', async (request, callID, ctx) => {
+      if (mode === 'always' || mode === 'reject') {
+        await f.permission(request, callID, ctx.messageID, mode)
+        return
+      }
+      if (mode !== 'auto-allow' && mode !== 'missing-asked') {
+        await f.event('permission.asked', {
+          id: 'wrong', sessionID: 'session', permission: request.permission,
+          patterns: mode === 'wrong-pattern' ? ['different scope'] : request.patterns,
+          metadata: mode === 'wrong-nonce' ? { cronusNonce: 'forged' } : request.metadata,
+          tool: { callID: mode === 'wrong-call' ? 'other' : callID, messageID: ctx.messageID }
+        })
+      }
+      await f.event('permission.replied', { sessionID: 'session', requestID: 'wrong', reply: 'once' })
+      const abort = new AbortController()
+      abort.abort()
+      ctx.abort = abort.signal
+    })).rejects.toThrow(/cancelled|manual allow-once/)
+    expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
+    expect(await f.control('start L1')).toMatchObject({ revision: 0 })
+  })
+
+it('rejects approval if requirements or executable inputs change during the native prompt', async () => {
+  const f = await fixture()
+  await expect(f.control('start L1', async (request, callID, ctx) => {
+    fs.appendFileSync(path.join(f.root, 'SPEC.md'), '\nDifferent requirements')
+    await f.permission(request, callID, ctx.messageID)
+  })).rejects.toThrow('scope/revision changed')
+  expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
+})
+
+it('cleans denied controls and rejects concurrent control requests without deleting the first receipt', async () => {
+  const f = await fixture()
+  await expect(f.control('start L1', async () => { throw new Error('Native permission denied') })).rejects.toThrow('permission denied')
+  let ready!: () => void
+  let release!: () => void
+  const asked = new Promise<void>(resolve => { ready = resolve })
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const first = f.control('start L1', async (request, callID, ctx) => {
+    ready()
+    await wait
+    await f.permission(request, callID, ctx.messageID)
+  })
+  await asked
+  await expect(f.control('start L1')).rejects.toThrow('Concurrent')
+  release()
+  expect(await first).toMatchObject({ revision: 0 })
+})
+
+it.each([7, null])('does not count canonical exit %s as a successful check', async exit => {
+  const f = await fixture()
+  await f.ready()
+  await f.beforeBash()
+  await f.cwd()
+  await f.afterBash(exit)
+  const result = await f.run('cronus_status', {})
+  expect(result.checks).toEqual([expect.objectContaining({ status: 'failed' })])
+  expect(result.success).toBe(false)
+})
+
+it.each(['missing-cwd', 'missing-command', 'mutated-command'])('fails closed on %s proof', async missing => {
+  const f = await fixture()
+  await f.ready()
+  await f.beforeBash()
+  if (missing !== 'missing-cwd') await f.cwd()
+  await f.afterBash(0, missing === 'missing-command' ? {} : { command: missing === 'mutated-command' ? 'different command' : f.command })
+  const status = await f.run('cronus_status', {})
+  expect(status.checks).toEqual([expect.objectContaining({ status: 'failed' })])
+  expect(status.success).toBe(false)
+})
+
+it('rejects a resolved cwd mismatch and records native error/denial as failure', async () => {
+  const f = await fixture()
+  await f.ready()
+  await f.beforeBash()
+  await expect(f.cwd(path.join(f.root, 'src'))).rejects.toThrow('cwd')
+  await f.event('message.part.updated', {
+    part: { type: 'tool', tool: 'bash', sessionID: 'session', callID: 'native-bash', state: { status: 'error', error: 'Native denial' } }
+  })
+  const status = await f.run('cronus_status', {})
+  expect(status.checks).toEqual([expect.objectContaining({ status: 'failed' })])
+})
+
+it('releases idle ownership on native disposal and does not hijack existing slash commands or permission denies', async () => {
+  const f = await fixture()
+  const config = { command: { cronus: { template: 'user command' } }, permission: { cronus_control: 'deny' } }
+  if (!f.hooks.config) throw new Error('Config hook missing')
+  await Reflect.apply(f.hooks.config, undefined, [config])
+  expect(config).toEqual({ command: { cronus: { template: 'user command' } }, permission: { cronus_control: 'deny' } })
+  expect(f.hooks['command.execute.before']).toBeUndefined()
+  await f.control('start L1')
+  await f.dispose()
+  const replacement = await cronus({ directory: f.root })
+  if (!replacement.tool?.cronus_status) throw new Error('Missing status')
+  const owner = JSON.parse(fs.readFileSync(path.join(f.root, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
+  expect(owner.released).toBe(true)
+})
