@@ -11,6 +11,7 @@ import { DeliveryHistoryTracker } from './history.js'
 import { CronusCiRunner } from './ci.js'
 import { SpecFreshnessEngine, SpecFingerprint, FreshnessVerificationResult } from './spec-freshness.js'
 import { AdversarialReviewEngine, PlanReviewResult, CodeReviewVerdict } from './adversarial-review.js'
+import { DecisionCardGenerator, DecisionCard } from './decision-cards.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -86,6 +87,7 @@ export interface FullDeliveryResult {
   freshnessResult?: FreshnessVerificationResult
   planReview?: PlanReviewResult
   codeReview?: CodeReviewVerdict
+  decisionCard?: DecisionCard
   finalState?: DeliveryPipelineLifecycleState
   stateHistory?: readonly StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>[]
 }
@@ -543,6 +545,23 @@ export class DeliveryPipeline {
         this.stateMachine.transition('failed', 'SDLC delivery cycle failed verification gate')
       }
 
+      let decisionCard: DecisionCard | undefined
+      if (!gate4.passed) {
+        decisionCard = DecisionCardGenerator.createExhaustedRepairCard({
+          targetDir,
+          retriesExhausted: options.maxRetries ?? 3,
+          tsErrorsCount: gate4.verification.tsDiagnostics.length,
+          testFailuresCount: gate4.verification.testFailures.length,
+          lastErrorMessage: gate4.verification.summary
+        })
+      } else if (codeReview?.hasBlockers) {
+        decisionCard = DecisionCardGenerator.createReviewImpasseCard({
+          blockersCount: codeReview.findings.filter(f => f.severity === 'blocker').length,
+          warningsCount: codeReview.findings.filter(f => f.severity === 'warning').length,
+          firstBlockerMessage: codeReview.findings.find(f => f.severity === 'blocker')?.message ?? 'Review blocker'
+        })
+      }
+
       let freshnessResult: FreshnessVerificationResult | undefined
       if (gate1.fingerprint) {
         freshnessResult = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
@@ -560,6 +579,7 @@ export class DeliveryPipeline {
         freshnessResult,
         planReview,
         codeReview,
+        decisionCard,
         success: gate4.passed,
         finalState: this.stateMachine.state,
         stateHistory: this.stateMachine.getHistory()

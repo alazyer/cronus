@@ -1,0 +1,223 @@
+export type DecisionReason =
+  | 'exhausted_repair'
+  | 'review_impasse'
+  | 'spec_drift'
+  | 'destructive_action'
+  | 'unmapped_ac'
+
+export interface DecisionOption {
+  id: string
+  label: string
+  description: string
+  actionPayload?: string
+}
+
+export interface DecisionCard {
+  id: string
+  topic: string
+  reason: DecisionReason
+  situation: string
+  impact: string
+  recommendedOptionId: string
+  recommendationReason: string
+  options: [DecisionOption, DecisionOption, DecisionOption]
+  allowFreeform: boolean
+  formattedMarkdown: string
+}
+
+export class DecisionCardGenerator {
+  /**
+   * Helper to format card into standardized human-in-the-loop decision card Markdown.
+   */
+  private static formatCardMarkdown(card: Omit<DecisionCard, 'formattedMarkdown'>): string {
+    const lines: string[] = []
+    lines.push(`=============================================================`)
+    lines.push(`❓ [Cronus Decision Card] ${card.topic} (${card.id})`)
+    lines.push(`=============================================================`)
+    lines.push(`\n**Situation:** ${card.situation}`)
+    lines.push(`**Impact:** ${card.impact}`)
+    lines.push(`\n**Recommended Option:** Option ${card.options.findIndex(o => o.id === card.recommendedOptionId) + 1} (\`${card.recommendedOptionId}\`)`)
+    lines.push(`*Reason:* ${card.recommendationReason}`)
+    lines.push(`\n**Options (Pick one or enter freeform text):**`)
+
+    card.options.forEach((opt, idx) => {
+      const isRec = opt.id === card.recommendedOptionId ? ' [RECOMMENDED ⭐]' : ''
+      lines.push(`${idx + 1}. **${opt.label}** (\`${opt.id}\`)${isRec}`)
+      lines.push(`   ${opt.description}`)
+    })
+
+    if (card.allowFreeform) {
+      lines.push(`\n_Or input your custom decision directly._`)
+    }
+
+    return lines.join('\n')
+  }
+
+  /**
+   * Generates a Decision Card when the automated repair loop exhausts all retry attempts.
+   */
+  static createExhaustedRepairCard(context: {
+    targetDir: string
+    retriesExhausted: number
+    tsErrorsCount: number
+    testFailuresCount: number
+    lastErrorMessage?: string
+  }): DecisionCard {
+    const cardData: Omit<DecisionCard, 'formattedMarkdown'> = {
+      id: `decision-repair-${Date.now().toString(36)}`,
+      topic: 'Autonomous Auto-Repair Retries Exhausted',
+      reason: 'exhausted_repair',
+      situation: `Auto-repair loop executed ${context.retriesExhausted} iterations without achieving 100% green verification (${context.tsErrorsCount} TS errors, ${context.testFailuresCount} test failures remaining).`,
+      impact: 'Pipeline cannot proceed to Gate 4 signoff or PR creation while compilation/tests fail.',
+      recommendedOptionId: 'revert_and_halt',
+      recommendationReason: 'Cleanly reverting synthetic repair patches prevents poisoned working tree state.',
+      options: [
+        {
+          id: 'revert_and_halt',
+          label: 'Revert Patches & Halt for Inspection',
+          description: 'Revert unverified repair changes and halt delivery pipeline, providing detailed diagnostics to developer.'
+        },
+        {
+          id: 'escalate_budget',
+          label: 'Escalate Retry Budget (+2 Retries)',
+          description: 'Grant additional retry iterations with relaxed diagnostics filtering to attempt surgical repair.'
+        },
+        {
+          id: 'preserve_and_halt',
+          label: 'Preserve Working Tree & Halt',
+          description: 'Keep current uncommitted synthetic edits in workspace so human developer can finish fixing manually.'
+        }
+      ],
+      allowFreeform: true
+    }
+
+    return {
+      ...cardData,
+      formattedMarkdown: this.formatCardMarkdown(cardData)
+    }
+  }
+
+  /**
+   * Generates a Decision Card when adversarial code review detects security or boundary blockers.
+   */
+  static createReviewImpasseCard(context: {
+    blockersCount: number
+    warningsCount: number
+    firstBlockerMessage: string
+  }): DecisionCard {
+    const cardData: Omit<DecisionCard, 'formattedMarkdown'> = {
+      id: `decision-review-${Date.now().toString(36)}`,
+      topic: 'Adversarial Review Blockers Detected',
+      reason: 'review_impasse',
+      situation: `Adversarial code review identified ${context.blockersCount} blocker(s) and ${context.warningsCount} warning(s): "${context.firstBlockerMessage}".`,
+      impact: 'L2+ delivery requires passing adversarial review before PR readiness or environment deployment.',
+      recommendedOptionId: 'remedy_blockers',
+      recommendationReason: 'Remediating security and correctness blockers ensures zero-defect client delivery.',
+      options: [
+        {
+          id: 'remedy_blockers',
+          label: 'Fix Review Blockers Automatically',
+          description: 'Dispatch targeted coder subagent to resolve reported review blockers and re-verify.'
+        },
+        {
+          id: 'acknowledge_and_downgrade',
+          label: 'Acknowledge Risk & Downgrade to L1',
+          description: 'Keep local changes verified by compiler/tests but skip PR readiness and deployment.'
+        },
+        {
+          id: 'abort_delivery',
+          label: 'Abort Delivery Run',
+          description: 'Halt pipeline immediately and output adversarial critique report.'
+        }
+      ],
+      allowFreeform: true
+    }
+
+    return {
+      ...cardData,
+      formattedMarkdown: this.formatCardMarkdown(cardData)
+    }
+  }
+
+  /**
+   * Generates a Decision Card when spec freshness engine detects specification or AST drift.
+   */
+  static createSpecDriftCard(context: {
+    driftedFiles: string[]
+    topologyDrifted: boolean
+  }): DecisionCard {
+    const cardData: Omit<DecisionCard, 'formattedMarkdown'> = {
+      id: `decision-drift-${Date.now().toString(36)}`,
+      topic: 'Specification / Architecture Drift Detected',
+      reason: 'spec_drift',
+      situation: `Workspace specification altered mid-flight (${context.driftedFiles.join(', ')}). Topology drift: ${context.topologyDrifted ? 'YES' : 'NO'}.`,
+      impact: 'Active implementation plan may conflict with updated contract or architectural routes.',
+      recommendedOptionId: 're_ground_and_replan',
+      recommendationReason: 'Re-grounding aligns implementation directly with current specification truth.',
+      options: [
+        {
+          id: 're_ground_and_replan',
+          label: 'Re-Ground and Re-Plan',
+          description: 'Re-read updated specification files, formulate revised ADR, and update tasks.'
+        },
+        {
+          id: 'proceed_with_baseline',
+          label: 'Proceed with Original Baseline',
+          description: 'Ignore detected specification drift and complete delivery against initial plan.'
+        },
+        {
+          id: 'halt_for_clarification',
+          label: 'Halt for Manual Clarification',
+          description: 'Stop execution and present diff between baseline and drifted specification.'
+        }
+      ],
+      allowFreeform: true
+    }
+
+    return {
+      ...cardData,
+      formattedMarkdown: this.formatCardMarkdown(cardData)
+    }
+  }
+
+  /**
+   * Generates a Decision Card when a destructive operation or protected path change is attempted.
+   */
+  static createDestructiveActionCard(context: {
+    actionDescription: string
+    blockedPaths: string[]
+  }): DecisionCard {
+    const cardData: Omit<DecisionCard, 'formattedMarkdown'> = {
+      id: `decision-guard-${Date.now().toString(36)}`,
+      topic: 'Irreversible / Destructive Operation Intercepted',
+      reason: 'destructive_action',
+      situation: `Attempted irreversible action on protected resources: ${context.actionDescription} (Paths: ${context.blockedPaths.join(', ')}).`,
+      impact: 'Execution blocked by cronus-guard policy. Destructive actions cannot be executed autonomously.',
+      recommendedOptionId: 'deny_and_sanitize',
+      recommendationReason: 'Enforcing guard policy protects client credentials and repo integrity.',
+      options: [
+        {
+          id: 'deny_and_sanitize',
+          label: 'Deny Action & Sanitize Scope',
+          description: 'Block the destructive command, drop protected files from change set, and continue.'
+        },
+        {
+          id: 'grant_one_time_bypass',
+          label: 'Grant Explicit Single-Use Bypass',
+          description: 'Authorize this specific operation once under audited operator signoff.'
+        },
+        {
+          id: 'abort_and_lock',
+          label: 'Abort Pipeline Immediately',
+          description: 'Immediately terminate run and flag security incident in delivery history.'
+        }
+      ],
+      allowFreeform: true
+    }
+
+    return {
+      ...cardData,
+      formattedMarkdown: this.formatCardMarkdown(cardData)
+    }
+  }
+}

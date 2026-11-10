@@ -12,5 +12,6 @@ export * from './watcher.js'
 export * from './state-machine.js'
 export * from './spec-freshness.js'
 export * from './adversarial-review.js'
+export * from './decision-cards.js'
 
 
