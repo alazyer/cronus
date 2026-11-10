@@ -76,12 +76,53 @@ describe('SignoffGenerator', () => {
 
     expect(md).toContain('# Cronus Delivery Signoff Package')
     expect(md).toContain('Acme Financial Inc')
-    expect(md).toContain('🟢 PASSED & VERIFIED')
+    expect(md).toContain('UNVERIFIED')
+    expect(md).not.toContain('- [x]')
     expect(md).toContain('Implement Order Cancellation Endpoint with Idempotency')
-    expect(md).toContain('TypeScript Compiler (`tsc`)')
+    expect(md).toContain('Typecheck')
     expect(md).toContain('Order cancellation endpoint accepts valid orderId')
     expect(md).toContain('src/orders/cancel.ts')
     expect(md).toContain('+ export async function cancelOrder()')
+  })
+
+  it('renders only individually evidenced criteria as PASS', () => {
+    const md = generator.generateReportMarkdown({
+      ...mockOptions,
+      acceptanceCriteria: ['Proved', 'Failed', 'Missing', 'Empty reference', 'Absent references'],
+      acceptanceEvidence: [
+        { criterion: 'Proved', outcome: 'PASS', evidence: ['tests/orders.json#cancel-valid-id'] },
+        { criterion: 'Failed', outcome: 'FAIL', evidence: ['tests/orders.json#duplicate-refund'] },
+        { criterion: 'Empty reference', outcome: 'PASS', evidence: ['  '] },
+        { criterion: 'Absent references', outcome: 'PASS' }
+      ]
+    })
+    expect(md).toContain('- [x] **PASS** Proved')
+    expect(md).toContain('tests/orders.json#cancel-valid-id')
+    expect(md).toContain('- [ ] **FAIL** Failed')
+    expect(md).toContain('- [ ] **UNVERIFIED** Missing')
+    expect(md).toContain('- [ ] **UNVERIFIED** Empty reference')
+    expect(md).toContain('- [ ] **UNVERIFIED** Absent references')
+    expect(md).toContain('VERIFICATION FAILED')
+  })
+
+  it('does not replace absent criteria with generic checked claims', () => {
+    const md = generator.generateReportMarkdown({ ...mockOptions, acceptanceCriteria: undefined })
+    expect(md).toContain('No acceptance criteria')
+    expect(md).not.toContain('- [x]')
+    expect(md).not.toContain('Zero credential leaks')
+    expect(md).not.toContain('PASSED & VERIFIED')
+  })
+
+  it('requires actual check results even when all criteria reference evidence', () => {
+    const options: SignoffOptions = {
+      ...mockOptions,
+      acceptanceCriteria: ['Valid cancellation'],
+      acceptanceEvidence: [{ criterion: 'Valid cancellation', outcome: 'PASS', evidence: ['orders.test#valid'] }]
+    }
+    expect(generator.generateReportMarkdown(options)).toContain('PASSED & VERIFIED')
+    expect(generator.generateReportMarkdown({
+      ...options, verification: { ...options.verification, stages: {} }
+    })).not.toContain('PASSED & VERIFIED')
   })
 
   it('saves report to disk in specified output directory', () => {

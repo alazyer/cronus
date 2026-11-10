@@ -1,19 +1,34 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
 import { createCronusKernel } from '../src/kernel.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
 
+function createWorkspace(label: string): string {
+  const dir = fs.mkdtempSync(path.join(process.cwd(), `.cronus-${label}-`))
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name: `${label}-app`,
+    scripts: { typecheck: 'node --check app.cjs', test: 'node --test app.test.cjs' }
+  }))
+  fs.writeFileSync(path.join(dir, 'app.cjs'), 'module.exports = signature => signature === "valid" ? 200 : 401')
+  fs.writeFileSync(path.join(dir, 'app.test.cjs'), `
+const test = require('node:test')
+const assert = require('node:assert/strict')
+test('valid signature returns 200', () => assert.equal(require('./app.cjs')('valid'), 200))
+test('invalid signature returns 401', () => assert.equal(require('./app.cjs')('invalid'), 401))
+`)
+  return dir
+}
+
 describe('Cronus & Joycode 2.0 Architectural Alignment Integration', () => {
+  afterEach(() => vi.restoreAllMocks())
+
   it('respects L1 autonomy level boundary: verifies locally without creating PR artifact', async () => {
     const kernel = await createCronusKernel()
     const pipeline = new DeliveryPipeline(kernel)
 
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-l1-test-'))
+    const tempDir = createWorkspace('l1-test')
     try {
-      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'l1-app' }), 'utf-8')
-      fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({ stages: [] }), 'utf-8')
 
       const result = await pipeline.runFullDeliveryLoop({
         goal: 'Add Local Domain Helper',
@@ -35,17 +50,28 @@ describe('Cronus & Joycode 2.0 Architectural Alignment Integration', () => {
     const kernel = await createCronusKernel()
     const pipeline = new DeliveryPipeline(kernel)
 
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-l3-test-'))
+    const tempDir = createWorkspace('l3-test')
     try {
-      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'l3-app' }), 'utf-8')
-      fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({ stages: [] }), 'utf-8')
       fs.writeFileSync(path.join(tempDir, 'AGENTS.md'), '# Spec\nMust return valid payload.', 'utf-8')
+      const createPlan = pipeline.executeGate2.bind(pipeline)
+      vi.spyOn(pipeline, 'executeGate2').mockImplementation(async (...args) => {
+        const plan = await createPlan(...args)
+        plan.tasks.push({
+          id: 'signature-verification', title: 'Validate signature and error responses',
+          acceptanceCriteria: ['Valid signature returns 200']
+        })
+        return plan
+      })
 
       const result = await pipeline.runFullDeliveryLoop({
         goal: 'Implement Payment Webhook',
         targetDir: tempDir,
         level: 'L3',
-        acceptanceCriteria: ['Valid signature returns 200']
+        acceptanceCriteria: ['Valid signature returns 200'],
+        acceptanceEvidence: [{
+          criterion: 'Valid signature returns 200', outcome: 'PASS',
+          evidence: ['app.test.cjs#valid signature returns 200']
+        }]
       })
 
       expect(result.success).toBe(true)
@@ -71,10 +97,14 @@ describe('Cronus & Joycode 2.0 Architectural Alignment Integration', () => {
     const kernel = await createCronusKernel()
     const pipeline = new DeliveryPipeline(kernel)
 
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-blocker-test-'))
+    const tempDir = createWorkspace('blocker-test')
     try {
-      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'blocker-app' }), 'utf-8')
-      fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({ stages: [] }), 'utf-8')
+      vi.spyOn(kernel.evidence, 'captureSnapshot').mockImplementation(async () => ({
+        branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+        files: fs.existsSync(path.join(tempDir, '.env.production'))
+          ? [{ path: '.env.production', status: 'untracked' as const }] : [],
+        rawDiff: ''
+      }))
 
       // Synthesize a blocked file in working tree (.env)
       const result = await pipeline.runFullDeliveryLoop({
@@ -89,6 +119,10 @@ describe('Cronus & Joycode 2.0 Architectural Alignment Integration', () => {
       })
 
       expect(result.codeReview?.hasBlockers).toBe(true)
+      expect(result.success).toBe(false)
+      expect(result.finalState).toBe('halted')
+      expect(result.prReadyPath).toBeUndefined()
+      expect(fs.existsSync(path.join(tempDir, '.cronus-evidence', 'DELIVERY_SIGNOFF.md'))).toBe(false)
       expect(result.decisionCard).toBeDefined()
       expect(result.decisionCard?.reason).toBe('review_impasse')
       expect(result.decisionCard?.options).toHaveLength(3)

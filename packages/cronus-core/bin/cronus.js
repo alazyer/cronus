@@ -146,7 +146,7 @@ async function main() {
       const reviewEngine = new AdversarialReviewEngine(kernel)
       const verdict = await reviewEngine.reviewCode(targetDir, diff)
       console.log(verdict.summaryMarkdown)
-      if (verdict.hasBlockers) {
+      if (!verdict.passed || verdict.hasBlockers) {
         process.exit(1)
       }
       break
@@ -157,8 +157,11 @@ async function main() {
       const targetDir = path.resolve(process.cwd(), args[2] || '.')
       console.log(`📦 [Gate 4: Evidence Packaging] Compiling signoff for: "${goal}"`)
       const res = await pipeline.executeGate4({ goal, targetDir })
-      console.log(`\nReport written to: ${res.reportPath}`)
-      console.log(`Pass status: ${res.passed ? 'PASSED' : 'FAILED'}`)
+      console.log(`\nReport: ${res.reportPath || 'Not issued — verification prerequisites failed'}`)
+      console.log(`Verification status: ${res.passed ? 'PASSED' : 'FAILED / UNVERIFIED'}`)
+      if (!res.passed) {
+        process.exit(1)
+      }
       break
     }
 
@@ -190,7 +193,7 @@ async function main() {
         console.log(`Plan Review: ${result.planReview.approved ? 'APPROVED ✅' : 'CRITIQUES IDENTIFIED ⚠️'}`)
       }
       if (result.codeReview) {
-        console.log(`Adversarial Review: ${result.codeReview.passed ? 'PASSED ✅' : 'BLOCKERS DETECTED ❌'}`)
+        console.log(`Heuristic Review (not independent agents): ${result.codeReview.passed ? 'PASSED ✅' : 'BLOCKERS DETECTED ❌'}`)
       }
       if (result.prReadyPath) {
         console.log(`PR Ready Artifact: ${result.prReadyPath}`)
@@ -202,7 +205,7 @@ async function main() {
         console.log(`Auto-Repair: ACTIVATED & RESOLVED 🔧`)
       }
       console.log(`Gate 4 Verification: ${result.gate4.passed ? 'PASSED ✅' : 'FAILED ❌'}`)
-      console.log(`Signoff Report: ${result.gate4.reportPath}`)
+      console.log(`Signoff Report: ${result.gate4.reportPath || 'Not issued'}`)
       if (result.decisionCard) {
         console.log(`\n${result.decisionCard.formattedMarkdown}\n`)
       }

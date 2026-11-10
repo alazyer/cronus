@@ -20,26 +20,26 @@ export const AUTONOMY_LEVELS: Record<AutonomyLevel, AutonomyLevelSpec> = {
   L2: {
     level: 'L2',
     title: 'L2 · Code Review',
-    description: 'L1 + Multi-angle adversarial review (requirement, correctness, security). Remains local.',
+    description: 'L1 + Heuristic review across requirement, correctness, security dimensions; not independent agents. Remains local.',
     terminalState: 'review_completed'
   },
   L3: {
     level: 'L3',
-    title: 'L3 · Commit & PR / Push Ready',
-    description: 'L2 + Requirement test case re-verification + prepare atomic commit/PR. Default level.',
+    title: 'L3 · Local Commit / PR Preparation',
+    description: 'L2 + Prepare local commit/PR metadata. No commit, push, or PR is performed. Default level.',
     terminalState: 'pr_or_push_ready'
   },
   L4: {
     level: 'L4',
-    title: 'L4 · CI / Quality Gate Verification',
-    description: 'L3 + Execute CI quality gates and static/security analysis post-merge/push.',
+    title: 'L4 · Local CI-equivalent Verification',
+    description: 'L3 + Execute local quality/security checks. No remote CI, merge, or push is performed.',
     terminalState: 'ci_verified'
   },
   L5: {
     level: 'L5',
-    title: 'L5 · UAT / Production Signoff & Release',
-    description: 'L4 + Package client delivery signoff bundle and release candidate.',
-    terminalState: 'release_signoff'
+    title: 'L5 · Local Delivery Evidence Package',
+    description: 'L4 + Prepare a local client evidence package; not proof of UAT, release authorization, or deployment.',
+    terminalState: 'local_evidence_packaged'
   }
 }
 
@@ -77,6 +77,12 @@ export interface LoadedConfigResult {
   isDefault: boolean
 }
 
+export function assertAutonomyLevel(level: unknown): asserts level is AutonomyLevel {
+  if (typeof level !== 'string' || !Object.hasOwn(AUTONOMY_LEVELS, level)) {
+    throw new Error(`[Cronus Config] Unknown autonomy level: ${String(level)}. Expected L1, L2, L3, L4, or L5.`)
+  }
+}
+
 /**
  * Loads Cronus configuration from target directory (checks cronus.config.json or .cronusrc.json).
  * Merges loaded config with default values.
@@ -89,6 +95,16 @@ export function loadCronusConfig(targetDir: string = process.cwd()): LoadedConfi
       try {
         const raw = fs.readFileSync(fullPath, 'utf-8')
         const parsed = JSON.parse(raw) as CronusProjectConfig
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Configuration must be a JSON object')
+        }
+        if (Object.hasOwn(parsed, 'level')) assertAutonomyLevel(parsed.level)
+        if (Object.hasOwn(parsed, 'stages') && (
+          !Array.isArray(parsed.stages) ||
+          parsed.stages.some(stage => !['typecheck', 'lint', 'test'].includes(stage))
+        )) {
+          throw new Error('Verification stages must contain only typecheck, lint, or test')
+        }
         const merged: CronusProjectConfig = {
           ...DEFAULT_CRONUS_CONFIG,
           ...parsed,
@@ -100,7 +116,7 @@ export function loadCronusConfig(targetDir: string = process.cwd()): LoadedConfi
           isDefault: false
         }
       } catch (err) {
-        console.warn(`[Cronus Config] Warning: failed to parse ${fullPath}, using defaults: ${String(err)}`)
+        throw new Error(`[Cronus Config] Invalid configuration in ${fullPath}: ${String(err)}`, { cause: err })
       }
     }
   }

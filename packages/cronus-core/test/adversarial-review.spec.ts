@@ -3,6 +3,8 @@ import { createCronusKernel } from '../src/kernel.js'
 import { AdversarialReviewEngine } from '../src/adversarial-review.js'
 import { Gate2Result } from '../src/delivery-pipeline.js'
 import { GitDiffSnapshot } from '@cronus/evidence'
+import fs from 'node:fs'
+import path from 'node:path'
 
 describe('Cronus Adversarial Review Engine', () => {
   it('performs plan review and flags unmapped acceptance criteria', async () => {
@@ -67,7 +69,9 @@ describe('Cronus Adversarial Review Engine', () => {
 
     const mockDiff: GitDiffSnapshot = {
       branch: 'main',
-      headCommit: 'abcdef',
+      commitSha: 'abcdef',
+      totalInsertions: 2,
+      totalDeletions: 0,
       files: [
         { path: '.env.production', status: 'modified', insertions: 2, deletions: 0 }
       ],
@@ -79,5 +83,26 @@ describe('Cronus Adversarial Review Engine', () => {
     expect(verdict.hasBlockers).toBe(true)
     expect(verdict.findings.some(f => f.angle === 'security' && f.severity === 'blocker')).toBe(true)
     expect(verdict.summaryMarkdown).toContain('BLOCKERS DETECTED')
+  })
+
+  it('does not treat unrelated pre-existing protected root entries as changed scope', async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-scope-'))
+    try {
+      fs.writeFileSync(path.join(dir, '.env.production'), 'APP_MODE=existing')
+      fs.writeFileSync(path.join(dir, 'changed.ts'), 'export const added = true')
+      const engine = new AdversarialReviewEngine(await createCronusKernel())
+      const verdict = await engine.reviewCode(dir, {
+        branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+        files: [{ path: 'changed.ts', status: 'modified' }], rawDiff: '+export const added = true'
+      }, ['Business criterion'])
+      expect(verdict.passed).toBe(true)
+      expect(verdict.hasBlockers).toBe(false)
+      expect(verdict.findings.some(finding => finding.file === '.env.production')).toBe(false)
+      expect(verdict.methodology).toBe('heuristic')
+      expect(verdict.summaryMarkdown).toContain('not independent reviewer agents')
+      expect(verdict.findings.some(finding => finding.message.includes('do not prove criterion satisfaction'))).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

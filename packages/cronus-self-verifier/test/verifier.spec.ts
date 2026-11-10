@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { Context } from 'cordis'
+import fs from 'node:fs'
+import path from 'node:path'
 import {
   CronusSelfVerifierService,
   DiagnosticParser,
@@ -85,6 +87,61 @@ describe('VerificationRunner', () => {
     expect(res.passed).toBe(false)
     expect(res.exitCode).toBe(1)
     expect(res.stderr).toContain('lint error: unused var')
+  })
+
+  it('does not pass an empty mandatory verification selection', async () => {
+    const report = await new VerificationRunner().verify({ stages: [] })
+    expect(report.ok).toBe(false)
+    expect(report.stages).toEqual({})
+    expect(report.summary).toContain('UNVERIFIED')
+    expect(report.feedbackPrompt).not.toContain('All verification checks passed')
+  })
+
+  it('rejects empty commands instead of passing an empty shell', async () => {
+    const report = await new VerificationRunner({ testCmd: '  ' }).verify({ stages: ['test'] })
+    expect(report.ok).toBe(false)
+    expect(report.stages.test?.passed).toBe(false)
+    expect(report.feedbackPrompt).toContain('command is empty')
+  })
+
+  it('leaves missing repository scripts unverified instead of running ancestor project checks', async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-no-checks-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"scripts":{}}')
+      const report = await new VerificationRunner().verify({ cwd: dir, stages: ['typecheck', 'test'] })
+      expect(report.ok).toBe(false)
+      expect(report.summary).toContain('UNVERIFIED')
+      expect(report.stages.typecheck?.command).toBe('')
+      expect(report.stages.test?.command).toBe('')
+      expect(report.feedbackPrompt).not.toContain('All verification checks passed')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports unreadable check configuration instead of falling back to other commands', async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-bad-check-config-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'package.json'), '{')
+      const report = await new VerificationRunner({ testCmd: 'node --test' }).verify({ cwd: dir, stages: ['test'] })
+      expect(report.ok).toBe(false)
+      expect(report.stages).toEqual({})
+      expect(report.summary).toContain('UNVERIFIED: Cannot read verification configuration')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports timeouts and missing commands as failures without claiming clean verification', async () => {
+    const timeout = await new VerificationRunner({ timeoutMs: 30 }).runStage(
+      'test', 'node -e "setTimeout(() => {}, 1000)"'
+    )
+    expect(timeout.passed).toBe(false)
+    expect(timeout.exitCode).not.toBe(0)
+    const missing = await new VerificationRunner({ testCmd: 'cronus-command-that-does-not-exist' }).verify({ stages: ['test'] })
+    expect(missing.ok).toBe(false)
+    expect(missing.feedbackPrompt).not.toContain('All verification checks passed')
+    expect(missing.stages.test?.stderr).toContain('not found')
   })
 })
 

@@ -3,9 +3,9 @@ import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { ProjectIntelReport } from '@cronus/repo-intel'
 import { VerificationReport } from '@cronus/self-verifier'
-import { GitDiffSnapshot } from '@cronus/evidence'
+import { GitDiffSnapshot, AcceptanceCriterionEvidence } from '@cronus/evidence'
 import { GitHookManager } from './git-hook.js'
-import { loadCronusConfig, saveCronusConfig, AutonomyLevel, AUTONOMY_LEVELS } from './config.js'
+import { loadCronusConfig, saveCronusConfig, assertAutonomyLevel, AutonomyLevel, AUTONOMY_LEVELS } from './config.js'
 import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
 import { CronusCiRunner } from './ci.js'
@@ -70,6 +70,7 @@ export interface InitProjectResult {
 export interface Gate4Result {
   verification: VerificationReport
   diffSnapshot: GitDiffSnapshot
+  /** Empty when final signoff is withheld or deferred. */
   reportPath: string
   reportMarkdown: string
   passed: boolean
@@ -119,14 +120,14 @@ export class DeliveryPipeline {
     const adrTitle = `ADR: Architecture & Implementation Strategy for ${goal}`
     const adrContent = [
       `# ${adrTitle}`,
-      `\n**Status:** Approved for Implementation`,
+      `\n**Status:** Draft — pending plan review`,
       `**Context:** ${context.summary ?? 'FDE Client Delivery Request'}`,
       `\n## Decision`,
       `- Follow strict deep module encapsulation.`,
       `- Maintain strict type safety across all boundaries.`,
       `- Cover all functional branches with automated unit/integration tests.`,
       `\n## Consequences`,
-      `- Zero regression guarantee.`,
+      `- Regression checks required before delivery.`,
       `- Clean client signoff package produced upon Gate 4 passing.`
     ].join('\n')
 
@@ -320,18 +321,69 @@ export class DeliveryPipeline {
     targetDir?: string
     stages?: ('typecheck' | 'lint' | 'test')[]
     acceptanceCriteria?: string[]
+    acceptanceEvidence?: AcceptanceCriterionEvidence[]
     outputDir?: string
+    deferSignoff?: boolean
   }): Promise<Gate4Result> {
     const cwd = options.targetDir ?? process.cwd()
     const { config } = loadCronusConfig(cwd)
 
+    const requiredStages = options.stages ?? config.stages ?? ['typecheck', 'test']
     const verification = await this.ctx.verifier.verify({
       cwd,
-      stages: options.stages ?? config.stages ?? ['typecheck', 'test']
+      stages: requiredStages
     })
+    if (requiredStages.length === 0 || requiredStages.some(stage => !verification.stages[stage])) {
+      verification.ok = false
+      verification.summary = 'UNVERIFIED: Required verification stages are missing'
+    } else if (requiredStages.some(stage => !verification.stages[stage]?.passed)) {
+      if (verification.ok) verification.summary = 'FAIL: Required verification stages failed'
+      verification.ok = false
+    }
 
     const diffSnapshot = await this.ctx.evidence.captureSnapshot(cwd)
+    const failedCriteria = options.acceptanceEvidence?.some(record => record.outcome === 'FAIL' && (
+      !options.acceptanceCriteria || options.acceptanceCriteria.includes(record.criterion)
+    )) ?? false
+    const result: Gate4Result = {
+      verification, diffSnapshot, reportPath: '',
+      reportMarkdown: failedCriteria ? 'FAIL: Acceptance criterion verification failed' : verification.summary,
+      passed: verification.ok && !failedCriteria
+    }
 
+    if (result.passed && !options.deferSignoff) this.saveGate4Signoff(result, options)
+
+    if (!options.deferSignoff) this.recordDeliveryHistory(cwd, options.goal, result, result.passed)
+    return result
+  }
+
+  private recordDeliveryHistory(targetDir: string, goal: string, result: Gate4Result, passed: boolean): void {
+    try {
+      const { verification, diffSnapshot } = result
+      DeliveryHistoryTracker.recordRun(targetDir, {
+        goal,
+        passed,
+        totalDurationMs: verification.totalDurationMs,
+        tsErrorsCount: verification.tsDiagnostics.length,
+        testFailuresCount: verification.testFailures.length,
+        changedFilesCount: diffSnapshot.files.length
+      })
+    } catch {
+      // History is diagnostic, not delivery evidence.
+    }
+  }
+
+  private saveGate4Signoff(result: Gate4Result, options: {
+    goal: string
+    clientName?: string
+    targetDir?: string
+    acceptanceCriteria?: string[]
+    acceptanceEvidence?: AcceptanceCriterionEvidence[]
+    outputDir?: string
+  }): void {
+    const cwd = options.targetDir ?? process.cwd()
+    const { config } = loadCronusConfig(cwd)
+    const { verification, diffSnapshot } = result
     const stageSummaryData = {
       passed: verification.ok,
       totalDurationMs: verification.totalDurationMs,
@@ -361,29 +413,11 @@ export class DeliveryPipeline {
       diffSnapshot,
       verification: stageSummaryData,
       acceptanceCriteria: options.acceptanceCriteria,
+      acceptanceEvidence: options.acceptanceEvidence,
       outputDir: finalOutputDir
-    })
-
-    try {
-      DeliveryHistoryTracker.recordRun(cwd, {
-        goal: options.goal,
-        passed: verification.ok,
-        totalDurationMs: verification.totalDurationMs,
-        tsErrorsCount: verification.tsDiagnostics.length,
-        testFailuresCount: verification.testFailures.length,
-        changedFilesCount: diffSnapshot.files.length
-      })
-    } catch {
-      // ignore history tracking errors
-    }
-
-    return {
-      verification,
-      diffSnapshot,
-      reportPath,
-      reportMarkdown: content,
-      passed: verification.ok
-    }
+    }, finalOutputDir)
+    result.reportPath = reportPath
+    result.reportMarkdown = content
   }
 
   /**
@@ -396,6 +430,7 @@ export class DeliveryPipeline {
     targetDir?: string
     level?: AutonomyLevel
     acceptanceCriteria?: string[]
+    acceptanceEvidence?: AcceptanceCriterionEvidence[]
     synthesisSteps?: (() => void)[]
     autoRepair?: boolean
     maxRetries?: number
@@ -404,8 +439,9 @@ export class DeliveryPipeline {
   }): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
     const targetDir = options.targetDir ?? process.cwd()
     const { config } = loadCronusConfig(targetDir)
-    const level: AutonomyLevel = options.level ?? config.level ?? 'L3'
-    const levelSpec = AUTONOMY_LEVELS[level] ?? AUTONOMY_LEVELS.L3
+    const level: AutonomyLevel = options.level === undefined ? config.level ?? 'L3' : options.level
+    assertAutonomyLevel(level)
+    const levelSpec = AUTONOMY_LEVELS[level]
 
     this.stateMachine = createDeliveryPipelineStateMachine(options.goal, targetDir)
     this.stateMachine.updateContext(ctx => {
@@ -430,26 +466,38 @@ export class DeliveryPipeline {
 
       const reviewEngine = new AdversarialReviewEngine(this.ctx)
       const effectiveAcs = options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+      this.stateMachine.transition('reviewing', 'Checking plan coverage with heuristic review')
       const planReview = reviewEngine.reviewPlan(gate2, options.goal, effectiveAcs)
       gate2.planReview = planReview
-
-      // Pre-synthesis spec freshness check
-      if (gate1.fingerprint) {
-        const preSynthesisFreshness = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
-        if (!preSynthesisFreshness.fresh) {
-          console.warn(`[Cronus Spec Freshness] Pre-synthesis drift detected: ${preSynthesisFreshness.summary}`)
+      let gate4: Gate4Result = {
+        verification: {
+          ok: false, totalDurationMs: 0, stages: {}, tsDiagnostics: [], testFailures: [],
+          feedbackPrompt: 'UNVERIFIED: Verification has not run', summary: 'UNVERIFIED: Verification has not run'
+        },
+        diffSnapshot: { branch: 'unknown', commitSha: 'unknown', files: [], rawDiff: '', totalInsertions: 0, totalDeletions: 0 },
+        passed: false, reportPath: '', reportMarkdown: ''
+      }
+      let autoRepaired = false
+      let codeReview: CodeReviewVerdict | undefined
+      let freshnessResult: FreshnessVerificationResult | undefined
+      let ciReportPath: string | undefined
+      const stop = (reason: string, state: 'halted' | 'failed', decisionCard?: DecisionCard): FullDeliveryResult & { autoRepaired?: boolean } => {
+        this.stateMachine.transition(state, reason)
+        this.stateMachine.updateContext(ctx => { ctx.haltReason = reason })
+        this.recordDeliveryHistory(targetDir, options.goal, gate4, false)
+        return {
+          gate1, gate2, gate4, level, autoRepaired, planReview, codeReview, freshnessResult, ciReportPath,
+          success: false, terminalAction: state, decisionCard,
+          finalState: this.stateMachine.state, stateHistory: this.stateMachine.getHistory()
         }
       }
-
-      // Write ADR to disk if in target workspace
-      const adrDir = path.join(targetDir, 'docs', 'adr')
-      if (!fs.existsSync(adrDir)) {
-        try {
-          fs.mkdirSync(adrDir, { recursive: true })
-        } catch {
-          // ignore
-        }
+      const checkFreshness = (): boolean => {
+        if (!gate1.fingerprint) throw new Error('[Cronus Spec Freshness] Required requirement baseline is missing')
+        freshnessResult = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
+        return freshnessResult.fresh
       }
+      if (!planReview.approved) return stop('Plan review rejected; implementation is not authorized', 'halted')
+      if (!checkFreshness()) return stop('Requirement drift before implementation; reconciliation required', 'halted')
 
       // Gate 3: Synthesis steps (if provided)
       if (options.synthesisSteps && options.synthesisSteps.length > 0) {
@@ -459,17 +507,18 @@ export class DeliveryPipeline {
         }
       }
 
-      // Gate 4: Verification & Signoff
+      // Final artifacts are deferred until every level-specific prerequisite passes.
       this.stateMachine.transition('verifying', 'Executing Gate 4 Self-Verification')
-      let gate4 = await this.executeGate4({
+      gate4 = await this.executeGate4({
         goal: options.goal,
         clientName: options.clientName,
         targetDir,
-        acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+        acceptanceCriteria: effectiveAcs,
+        acceptanceEvidence: options.acceptanceEvidence,
+        deferSignoff: true
       })
 
-      let autoRepaired = false
-      if (!gate4.passed && options.autoRepair) {
+      if (!gate4.verification.ok && options.autoRepair) {
         this.stateMachine.transition('repairing', 'Verification failed; engaging autonomous auto-repair loop')
         const repairEngine = new AutoRepairEngine(this.ctx)
         const repairResult = await repairEngine.repair({
@@ -484,89 +533,74 @@ export class DeliveryPipeline {
             goal: options.goal,
             clientName: options.clientName,
             targetDir,
-            acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+            acceptanceCriteria: effectiveAcs,
+            acceptanceEvidence: options.acceptanceEvidence,
+            deferSignoff: true
           })
         }
       }
 
-      let prReadyPath: string | undefined
-      let ciReportPath: string | undefined
-      let terminalAction: string = levelSpec.terminalState
-      let codeReview: CodeReviewVerdict | undefined
-
-      if (gate4.passed) {
-        // Level-specific progression:
-        // L1: Stops at local verified.
-        // L2: Code review completed.
-        // L3: Prepares PR readiness artifact.
-        // L4: Prepares PR + executes CI quality gate check.
-        // L5: Prepares PR + CI check + packaging final release signoff.
-        if (level === 'L2' || level === 'L3' || level === 'L4' || level === 'L5') {
-          this.stateMachine.transition('reviewing', 'Executing 3-Angle Adversarial Code Review')
-          codeReview = await reviewEngine.reviewCode(targetDir, gate4.diffSnapshot, effectiveAcs)
-        }
-
-        if (level === 'L3' || level === 'L4' || level === 'L5') {
-          this.stateMachine.transition('pr_ready', 'Preparing atomic git commit & pull request readiness summary')
-          const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
-          if (!fs.existsSync(evidenceDir)) {
-            fs.mkdirSync(evidenceDir, { recursive: true })
-          }
-          prReadyPath = path.join(evidenceDir, 'PR_READY.md')
-          const prContent = [
-            `# Pull Request Ready Summary`,
-            `\n**Goal:** ${options.goal}`,
-            `**Autonomy Level:** ${level} (${levelSpec.title})`,
-            `**Status:** Ready for Peer Review & Merge`,
-            `\n## Verification Proof`,
-            `- Gate 4 Verification: ${gate4.passed ? 'PASSED (100% green)' : 'FAILED'}`,
-            `- Changed Files: ${gate4.diffSnapshot.files.length}`,
-            `\n## Recommended Commit Message`,
-            `\`\`\``,
-            `feat: ${options.goal}`,
-            `\`\`\``
-          ].join('\n')
-          fs.writeFileSync(prReadyPath, prContent, 'utf-8')
-        }
-
-        if (level === 'L4' || level === 'L5') {
-          this.stateMachine.transition('ci_verifying', 'Executing Gate 4 headless CI quality gate')
-          const ciRunner = new CronusCiRunner(this.ctx)
-          const ciRes = await ciRunner.run(targetDir)
-          ciReportPath = ciRes.reportPath
-        }
-
-        if (level === 'L3' || level === 'L4' || level === 'L5') {
-          this.stateMachine.transition('packaging', 'Compiling and signing delivery evidence package')
-        }
-
-        this.stateMachine.transition('completed', `SDLC delivery cycle succeeded at autonomy level ${level} (${terminalAction})`)
-      } else {
-        this.stateMachine.transition('failed', 'SDLC delivery cycle failed verification gate')
+      if (gate4.verification.ok && !gate4.passed) {
+        return stop('Acceptance criterion verification failed; reconciliation required', 'halted')
       }
-
-      let decisionCard: DecisionCard | undefined
       if (!gate4.passed) {
-        decisionCard = DecisionCardGenerator.createExhaustedRepairCard({
+        return stop('SDLC delivery cycle failed verification gate', 'failed', DecisionCardGenerator.createExhaustedRepairCard({
           targetDir,
           retriesExhausted: options.maxRetries ?? 3,
           tsErrorsCount: gate4.verification.tsDiagnostics.length,
           testFailuresCount: gate4.verification.testFailures.length,
           lastErrorMessage: gate4.verification.summary
-        })
-      } else if (codeReview?.hasBlockers) {
-        decisionCard = DecisionCardGenerator.createReviewImpasseCard({
-          blockersCount: codeReview.findings.filter(f => f.severity === 'blocker').length,
-          warningsCount: codeReview.findings.filter(f => f.severity === 'warning').length,
-          firstBlockerMessage: codeReview.findings.find(f => f.severity === 'blocker')?.message ?? 'Review blocker'
-        })
+        }))
+      }
+      if (!checkFreshness()) return stop('Requirement drift after verification; reconciliation required', 'halted')
+
+      if (level !== 'L1') {
+        this.stateMachine.transition('reviewing', 'Executing heuristic code review (not independent agents)')
+        codeReview = await reviewEngine.reviewCode(targetDir, gate4.diffSnapshot, effectiveAcs)
+        if (!codeReview.passed || codeReview.hasBlockers || codeReview.findings.some(f => f.severity === 'blocker')) {
+          return stop('Code review has unresolved blockers', 'halted', DecisionCardGenerator.createReviewImpasseCard({
+            blockersCount: codeReview.findings.filter(f => f.severity === 'blocker').length,
+            warningsCount: codeReview.findings.filter(f => f.severity === 'warning').length,
+            firstBlockerMessage: codeReview.findings.find(f => f.severity === 'blocker')?.message ?? 'Review did not pass'
+          }))
+        }
       }
 
-      let freshnessResult: FreshnessVerificationResult | undefined
-      if (gate1.fingerprint) {
-        freshnessResult = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
+      if (level === 'L4' || level === 'L5') {
+        this.stateMachine.transition('ci_verifying', 'Executing local CI quality gates (no remote delivery)')
+        const ciRes = await new CronusCiRunner(this.ctx).run(targetDir)
+        ciReportPath = ciRes.reportPath
+        if (!ciRes.passed) return stop('CI quality gates failed', 'failed')
       }
 
+      const preparePr = level === 'L3' || level === 'L4' || level === 'L5'
+      if (preparePr && this.stateMachine.canTransitionTo('pr_ready')) {
+        this.stateMachine.transition('pr_ready', 'Preparing local PR readiness summary; no commit or push performed')
+      }
+      this.stateMachine.transition('packaging', 'Final prerequisite reconciliation before writing delivery artifacts')
+      if (!checkFreshness()) return stop('Requirement drift before finalization; reconciliation required', 'halted')
+
+      this.saveGate4Signoff(gate4, { ...options, acceptanceCriteria: effectiveAcs })
+      let prReadyPath: string | undefined
+      if (preparePr) {
+        const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
+        fs.mkdirSync(evidenceDir, { recursive: true })
+        prReadyPath = path.join(evidenceDir, 'PR_READY.md')
+        fs.writeFileSync(prReadyPath, [
+          '# Pull Request Ready Summary',
+          `\n**Goal:** ${options.goal}`,
+          `**Autonomy Level:** ${level} (${levelSpec.title})`,
+          '**Status:** Local preparation only; no commit, push, PR, merge, or deployment performed.',
+          '\n## Verification Proof',
+          '- Gate 4 Verification: PASSED',
+          `- Changed Files: ${gate4.diffSnapshot.files.length}`,
+          '- Review method: deterministic heuristics; not independent reviewer agents.',
+          '- Acceptance outcomes: see criterion-specific PASS / FAIL / UNVERIFIED in signoff report.'
+        ].join('\n'), 'utf-8')
+      }
+      const terminalAction = levelSpec.terminalState
+      this.stateMachine.transition('completed', `Local delivery endpoint achieved: ${terminalAction}; remote milestones not performed`)
+      this.recordDeliveryHistory(targetDir, options.goal, gate4, true)
       return {
         gate1,
         gate2,
@@ -579,8 +613,7 @@ export class DeliveryPipeline {
         freshnessResult,
         planReview,
         codeReview,
-        decisionCard,
-        success: gate4.passed,
+        success: true,
         finalState: this.stateMachine.state,
         stateHistory: this.stateMachine.getHistory()
       }

@@ -19,8 +19,15 @@ export interface SignoffOptions {
   diffSnapshot: GitDiffSnapshot
   verification: VerificationSummaryData
   acceptanceCriteria?: string[]
+  acceptanceEvidence?: AcceptanceCriterionEvidence[]
   outputDir?: string
   reportFilename?: string
+}
+
+export interface AcceptanceCriterionEvidence {
+  criterion: string
+  outcome: 'PASS' | 'FAIL' | 'UNVERIFIED'
+  evidence?: string[]
 }
 
 export class SignoffGenerator {
@@ -28,7 +35,22 @@ export class SignoffGenerator {
     const lines: string[] = []
     const now = new Date().toISOString()
     const client = options.clientName ?? 'Enterprise Client'
-    const statusBadge = options.verification.passed ? '🟢 PASSED & VERIFIED' : '🔴 VERIFICATION FAILED'
+    const criteria = (options.acceptanceCriteria ?? []).map(criterion => {
+      const records = (options.acceptanceEvidence ?? []).filter(record => record.criterion === criterion)
+      const record = records.length === 1 ? records[0] : undefined
+      const references = record?.evidence
+      const evidence = Array.isArray(references) ? references.filter(ref => typeof ref === 'string' && ref.trim().length > 0) : []
+      const outcome = records.some(entry => entry.outcome === 'FAIL') ? 'FAIL'
+        : record?.outcome === 'PASS' && evidence.length > 0 ? 'PASS' : 'UNVERIFIED'
+      return { criterion, outcome, evidence }
+    })
+    const stagesRun = Object.values(options.verification.stages).filter(stage => stage !== undefined)
+    const verificationPassed = options.verification.passed && stagesRun.length > 0 && stagesRun.every(stage => stage.passed)
+    const statusBadge = !options.verification.passed || stagesRun.some(stage => !stage.passed) || criteria.some(ac => ac.outcome === 'FAIL')
+      ? '🔴 VERIFICATION FAILED'
+      : verificationPassed && criteria.length > 0 && criteria.every(ac => ac.outcome === 'PASS')
+        ? '🟢 PASSED & VERIFIED'
+        : '🟡 UNVERIFIED — acceptance or verification evidence incomplete'
 
     lines.push(`# Cronus Delivery Signoff Package`)
     lines.push(`\n**Client:** ${client}`)
@@ -44,27 +66,25 @@ export class SignoffGenerator {
 
     const stages = options.verification.stages
     if (stages.typecheck) {
-      lines.push(`| **TypeScript Compiler (\`tsc\`)** | ${stages.typecheck.passed ? '✅ Clean (0 errors)' : '❌ Failed'} | ${stages.typecheck.durationMs}ms |`)
+      lines.push(`| **Typecheck** | ${stages.typecheck.passed ? '✅ Passed' : '❌ Failed'} | ${stages.typecheck.durationMs}ms |`)
     }
     if (stages.lint) {
-      lines.push(`| **Linter** | ${stages.lint.passed ? '✅ Clean (0 warnings)' : '❌ Failed'} | ${stages.lint.durationMs}ms |`)
+      lines.push(`| **Linter** | ${stages.lint.passed ? '✅ Passed' : '❌ Failed'} | ${stages.lint.durationMs}ms |`)
     }
     if (stages.test) {
-      lines.push(`| **Automated Test Suite** | ${stages.test.passed ? '✅ 100% Passing' : '❌ Assertions Failed'} | ${stages.test.durationMs}ms |`)
+      lines.push(`| **Automated Test Suite** | ${stages.test.passed ? '✅ Passed' : '❌ Failed'} | ${stages.test.durationMs}ms |`)
     }
     lines.push(`\n**Overall Verification Note:** ${options.verification.summaryText}\n`)
 
     lines.push(`---`)
     lines.push(`## 2. Acceptance Criteria Verification Checklist\n`)
-    if (options.acceptanceCriteria && options.acceptanceCriteria.length > 0) {
-      for (const ac of options.acceptanceCriteria) {
-        lines.push(`- [x] ${ac}`)
+    if (criteria.length > 0) {
+      for (const ac of criteria) {
+        lines.push(`- [${ac.outcome === 'PASS' ? 'x' : ' '}] **${ac.outcome}** ${ac.criterion}`)
+        lines.push(`  Evidence: ${ac.evidence.length > 0 ? ac.evidence.map(ref => `\`${ref}\``).join(', ') : 'None supplied'}`)
       }
     } else {
-      lines.push(`- [x] Feature implementation adheres strictly to client specification`)
-      lines.push(`- [x] Strict TypeScript types maintained with zero \`any\` escape hatches`)
-      lines.push(`- [x] All automated unit/integration test suites pass 100% green`)
-      lines.push(`- [x] Zero credential leaks or sensitive file mutations`)
+      lines.push(`- [ ] **UNVERIFIED** No acceptance criteria or criterion-specific evidence supplied.`)
     }
 
     lines.push(`\n---`)

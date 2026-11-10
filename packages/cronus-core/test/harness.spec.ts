@@ -36,7 +36,7 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     const res = await pipeline.executeGate2('Build Payment Checkout Slice')
 
     expect(res.adrTitle).toContain('Build Payment Checkout Slice')
-    expect(res.adrContent).toContain('Approved for Implementation')
+    expect(res.adrContent).toContain('Draft — pending plan review')
     expect(res.tasks).toHaveLength(3)
     expect(res.roadmapMarkdown).toContain('slice-1-core')
   })
@@ -119,7 +119,8 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     expect(res.passed).toBe(true)
     expect(fs.existsSync(res.reportPath)).toBe(true)
     expect(res.reportMarkdown).toContain('Validate Core SDLC Gate 4')
-    expect(res.reportMarkdown).toContain('🟢 PASSED & VERIFIED')
+    expect(res.reportMarkdown).toContain('UNVERIFIED')
+    expect(res.reportMarkdown).not.toContain('- [x]')
 
     fs.rmSync(outDir, { recursive: true, force: true })
   })
@@ -133,20 +134,27 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     })
     const pipeline = new DeliveryPipeline(kernel)
 
+    const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-full-loop-'))
     let stepRun = false
-    const result = await pipeline.runFullDeliveryLoop({
-      goal: 'Complete SDLC Full Loop Test',
-      clientName: 'Integration Runner',
-      synthesisSteps: [
-        () => { stepRun = true }
-      ]
-    })
+    try {
+      fs.writeFileSync(path.join(tempDir, 'domain.ts'), 'export interface Domain { id: string }')
+      const result = await pipeline.runFullDeliveryLoop({
+        goal: 'Complete SDLC Full Loop Test',
+        clientName: 'Integration Runner',
+        targetDir: tempDir,
+        synthesisSteps: [
+          () => { stepRun = true }
+        ]
+      })
 
-    expect(result.success).toBe(true)
-    expect(stepRun).toBe(true)
-    expect(result.gate1.report.scannedFilesCount).toBeGreaterThan(0)
-    expect(result.gate2.tasks.length).toBe(3)
-    expect(result.gate4.passed).toBe(true)
+      expect(result.success).toBe(true)
+      expect(stepRun).toBe(true)
+      expect(result.gate1.report.scannedFilesCount).toBeGreaterThan(0)
+      expect(result.gate2.tasks.length).toBe(3)
+      expect(result.gate4.passed).toBe(true)
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 
   it('validates standalone CLI bundle artifact exists and is non-empty', () => {

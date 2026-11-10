@@ -11,6 +11,7 @@ export interface SpecFingerprint {
   astTopologyHash: string
   routesCount: number
   typesCount: number
+  /** Requirement inputs and goal only; implementation topology is separate. */
   combinedHash: string
 }
 
@@ -36,7 +37,7 @@ export class SpecFreshnessEngine {
       'README.md',
       'cronus.config.json',
       '.cronusrc.json',
-      'package.json'
+      '.cronusrc'
     ]
 
     const found: string[] = []
@@ -49,16 +50,14 @@ export class SpecFreshnessEngine {
 
     const docsDir = path.join(targetDir, 'docs')
     if (fs.existsSync(docsDir) && fs.statSync(docsDir).isDirectory()) {
-      try {
-        const docFiles = fs.readdirSync(docsDir)
-        for (const f of docFiles) {
-          if (f.endsWith('.md') || f.endsWith('.txt')) {
-            found.push(path.join('docs', f))
-          }
+      const visit = (dir: string): void => {
+        for (const entry of fs.readdirSync(path.join(targetDir, dir), { withFileTypes: true })) {
+          const rel = path.join(dir, entry.name)
+          if (entry.isDirectory()) visit(rel)
+          else if (entry.name.endsWith('.md') || entry.name.endsWith('.txt')) found.push(rel)
         }
-      } catch {
-        // ignore
       }
+      visit('docs')
     }
 
     return found
@@ -71,8 +70,8 @@ export class SpecFreshnessEngine {
     try {
       const content = fs.readFileSync(filePath)
       return crypto.createHash('sha256').update(content).digest('hex')
-    } catch {
-      return 'UNREADABLE'
+    } catch (err) {
+      throw new Error(`[Cronus Spec Freshness] Cannot read required input ${filePath}: ${String(err)}`, { cause: err })
     }
   }
 
@@ -80,6 +79,23 @@ export class SpecFreshnessEngine {
    * Captures full specification & AST topology fingerprint of target workspace.
    */
   captureFingerprint(targetDir: string = process.cwd(), goal: string = 'Current Task'): SpecFingerprint {
+    const fingerprint = this.computeFingerprint(targetDir, goal)
+    const evDir = path.join(fingerprint.targetDir, '.cronus-evidence')
+    try {
+      fs.mkdirSync(evDir, { recursive: true })
+      const archive = path.join(evDir, 'spec-baselines')
+      fs.mkdirSync(archive, { recursive: true })
+      const archivedPath = path.join(archive, `${fingerprint.combinedHash}.json`)
+      const content = JSON.stringify(fingerprint, null, 2) + '\n'
+      if (!fs.existsSync(archivedPath)) fs.writeFileSync(archivedPath, content, { flag: 'wx' })
+      fs.writeFileSync(path.join(evDir, 'spec-fingerprint.json'), content, 'utf-8')
+    } catch (err) {
+      throw new Error(`[Cronus Spec Freshness] Cannot save requirement baseline: ${String(err)}`, { cause: err })
+    }
+    return fingerprint
+  }
+
+  private computeFingerprint(targetDir: string, goal: string): SpecFingerprint {
     const resolvedDir = path.resolve(targetDir)
     const specFiles = this.findCandidateSpecFiles(resolvedDir)
     const specFilesHash: Record<string, string> = {}
@@ -95,7 +111,6 @@ export class SpecFreshnessEngine {
 
     const combinedHasher = crypto.createHash('sha256')
     combinedHasher.update(goal)
-    combinedHasher.update(astTopologyHash)
     for (const [k, v] of Object.entries(specFilesHash).sort(([a], [b]) => a.localeCompare(b))) {
       combinedHasher.update(`${k}=${v}`)
     }
@@ -112,17 +127,6 @@ export class SpecFreshnessEngine {
       combinedHash
     }
 
-    // Save to .cronus-evidence/spec-fingerprint.json
-    try {
-      const evDir = path.join(resolvedDir, '.cronus-evidence')
-      if (!fs.existsSync(evDir)) {
-        fs.mkdirSync(evDir, { recursive: true })
-      }
-      fs.writeFileSync(path.join(evDir, 'spec-fingerprint.json'), JSON.stringify(fingerprint, null, 2) + '\n', 'utf-8')
-    } catch {
-      // ignore write errors
-    }
-
     return fingerprint
   }
 
@@ -131,7 +135,10 @@ export class SpecFreshnessEngine {
    * Detects requirement drift and AST structural topology changes.
    */
   verifyFreshness(targetDir: string = process.cwd(), baseline: SpecFingerprint): FreshnessVerificationResult {
-    const current = this.captureFingerprint(targetDir, baseline.goal)
+    if (path.resolve(targetDir) !== baseline.targetDir) {
+      throw new Error('[Cronus Spec Freshness] Requirement baseline belongs to a different target directory')
+    }
+    const current = this.computeFingerprint(targetDir, baseline.goal)
     const driftedFiles: string[] = []
 
     // Check spec file changes
@@ -145,18 +152,18 @@ export class SpecFreshnessEngine {
     }
 
     const topologyDrifted = baseline.astTopologyHash !== current.astTopologyHash
-    const fresh = driftedFiles.length === 0 && !topologyDrifted
+    const fresh = driftedFiles.length === 0
 
     const summaryParts: string[] = []
     if (fresh) {
-      summaryParts.push(`✅ Specs and AST baseline match (Fresh, Hash: ${current.combinedHash.slice(0, 8)})`)
+      summaryParts.push(`✅ Requirement baseline matches (Fresh, Hash: ${current.combinedHash.slice(0, 8)})`)
     } else {
       if (driftedFiles.length > 0) {
         summaryParts.push(`⚠️  Drift detected in ${driftedFiles.length} specification file(s): ${driftedFiles.join(', ')}`)
       }
-      if (topologyDrifted) {
-        summaryParts.push(`⚠️  AST structural topology drifted (Routes: ${baseline.routesCount} ➔ ${current.routesCount}, Types: ${baseline.typesCount} ➔ ${current.typesCount})`)
-      }
+    }
+    if (topologyDrifted) {
+      summaryParts.push(`AST implementation topology changed (Routes: ${baseline.routesCount} ➔ ${current.routesCount}, Types: ${baseline.typesCount} ➔ ${current.typesCount}); requirement baseline unchanged by topology.`)
     }
 
     return {

@@ -34,6 +34,7 @@ export interface CodeReviewVerdict {
   findings: CodeReviewFinding[]
   anglesEvaluated: ReviewAngle[]
   summaryMarkdown: string
+  methodology?: 'heuristic'
 }
 
 export class AdversarialReviewEngine {
@@ -145,7 +146,7 @@ export class AdversarialReviewEngine {
       findings.push({
         angle: 'requirement',
         severity: 'info',
-        message: `Working tree diff checked against ${acceptanceCriteria.length} explicit Acceptance Criteria.`
+        message: `${acceptanceCriteria.length} Acceptance Criteria supplied. Heuristic checks do not prove criterion satisfaction.`
       })
     }
 
@@ -154,6 +155,12 @@ export class AdversarialReviewEngine {
     // -------------------------------------------------------------
     for (const file of diff.files) {
       const fullPath = path.resolve(targetDir, file.path)
+      const relativePath = path.relative(path.resolve(targetDir), fullPath)
+      if (relativePath.startsWith(`..${path.sep}`) || relativePath === '..' || path.isAbsolute(relativePath)) {
+        findings.push({ angle: 'security', file: file.path, severity: 'blocker', message: 'Changed path escapes target workspace.' })
+        continue
+      }
+      if (file.status === 'deleted') continue
       if (fs.existsSync(fullPath) && (file.path.endsWith('.ts') || file.path.endsWith('.js') || file.path.endsWith('.tsx'))) {
         try {
           const content = fs.readFileSync(fullPath, 'utf-8')
@@ -180,8 +187,11 @@ export class AdversarialReviewEngine {
               message: 'Promise constructor instantiated without explicit reject handler.'
             })
           }
-        } catch {
-          // ignore read error
+        } catch (err) {
+          findings.push({
+            angle: 'correctness', file: file.path, severity: 'blocker',
+            message: `Cannot inspect changed source: ${String(err)}`
+          })
         }
       }
     }
@@ -189,18 +199,7 @@ export class AdversarialReviewEngine {
     // -------------------------------------------------------------
     // Angle 3: Security & Operations
     // -------------------------------------------------------------
-    const changedPaths = [...diff.files.map(f => f.path)]
-    try {
-      const dirEntries = fs.readdirSync(targetDir)
-      for (const entry of dirEntries) {
-        if (!changedPaths.includes(entry) && !entry.startsWith('.git') && !entry.startsWith('node_modules')) {
-          changedPaths.push(entry)
-        }
-      }
-    } catch {
-      // ignore
-    }
-
+    const changedPaths = diff.files.map(f => f.path)
     const pathCheck = this.ctx.guard.filterFiles(changedPaths)
 
     for (const b of pathCheck.blocked) {
@@ -227,13 +226,14 @@ export class AdversarialReviewEngine {
     const passed = !hasBlockers
 
     const summaryParts: string[] = [
-      `### 🛡️ Adversarial Code Review (3 Angles): ${passed ? 'PASSED ✅' : 'BLOCKERS DETECTED ❌'}`,
+      `### 🛡️ Heuristic Code Review (3 Angles): ${passed ? 'PASSED ✅' : 'BLOCKERS DETECTED ❌'}`,
+      `**Method:** Deterministic path/regex checks; not independent reviewer agents or acceptance verification.`,
       `**Angles Checked:** Requirement Fidelity, Correctness & Boundaries, Security & Operations`,
       `**Total Findings:** ${findings.length} (${findings.filter(f => f.severity === 'blocker').length} blockers, ${findings.filter(f => f.severity === 'warning').length} warnings)`
     ]
 
     if (findings.length === 0) {
-      summaryParts.push(`\n_Clean code review. All 3 angles cleared without warnings or blockers._`)
+      summaryParts.push(`\n_No findings from available heuristic checks. This is not proof of correctness or requirement satisfaction._`)
     } else {
       summaryParts.push(`\n**Findings Breakdown:**`)
       for (const f of findings) {
@@ -250,6 +250,7 @@ export class AdversarialReviewEngine {
       hasBlockers,
       findings,
       anglesEvaluated,
+      methodology: 'heuristic',
       summaryMarkdown: summaryParts.join('\n')
     }
   }

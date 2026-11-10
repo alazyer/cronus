@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
 import {
   createCronusKernel,
   DeliveryPipeline,
@@ -15,7 +14,7 @@ import {
 describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancements', () => {
   describe('Cronus Config Management', () => {
     it('returns default config when no config file exists', () => {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-conf-test-'))
+      const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-conf-test-'))
       try {
         const loaded = loadCronusConfig(tempDir)
         expect(loaded.isDefault).toBe(true)
@@ -27,7 +26,7 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
     })
 
     it('loads and merges custom cronus.config.json', () => {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-conf-custom-'))
+      const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-conf-custom-'))
       try {
         const customConfig = {
           name: 'custom-client-app',
@@ -52,6 +51,23 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
         expect(md).toContain('.custom-evidence')
       } finally {
         fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
+
+    it.each([
+      ['invalid JSON', '{'],
+      ['unknown level', '{"level":"L9"}'],
+      ['null level', '{"level":null}'],
+      ['non-object config', '[]'],
+      ['unknown stage', '{"stages":["unknown"]}']
+    ])('throws explicit errors for %s rather than falling back to defaults', (_label, content) => {
+      const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-invalid-config-'))
+      try {
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), content)
+        fs.writeFileSync(path.join(dir, '.cronusrc.json'), '{"level":"L1"}')
+        expect(() => loadCronusConfig(dir)).toThrow('[Cronus Config] Invalid configuration')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
       }
     })
   })
@@ -113,7 +129,8 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
             ok: false,
             totalDurationMs: 10,
             stages: {
-              typecheck: { stage: 'typecheck', passed: false, durationMs: 10, errorOutput: 'Type error' }
+              typecheck: { stage: 'typecheck', passed: false, durationMs: 10, command: 'tsc --noEmit', exitCode: 1, stdout: '', stderr: 'Type error' },
+              test: { stage: 'test', passed: true, durationMs: 1, command: 'node --test', exitCode: 0, stdout: '', stderr: '' }
             },
             tsDiagnostics: [{ file: 'src/index.ts', line: 1, message: 'Type error' }],
             testFailures: [],
@@ -126,7 +143,8 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
             ok: false,
             totalDurationMs: 10,
             stages: {
-              typecheck: { stage: 'typecheck', passed: false, durationMs: 10, errorOutput: 'Type error' }
+              typecheck: { stage: 'typecheck', passed: false, durationMs: 10, command: 'tsc --noEmit', exitCode: 1, stdout: '', stderr: 'Type error' },
+              test: { stage: 'test', passed: true, durationMs: 1, command: 'node --test', exitCode: 0, stdout: '', stderr: '' }
             },
             tsDiagnostics: [{ file: 'src/index.ts', line: 1, message: 'Type error' }],
             testFailures: [],
@@ -139,7 +157,8 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
             ok: true,
             totalDurationMs: 10,
             stages: {
-              typecheck: { stage: 'typecheck', passed: true, durationMs: 10 }
+              typecheck: { stage: 'typecheck', passed: true, durationMs: 10, command: 'tsc --noEmit', exitCode: 0, stdout: '', stderr: '' },
+              test: { stage: 'test', passed: true, durationMs: 1, command: 'node --test', exitCode: 0, stdout: '', stderr: '' }
             },
             tsDiagnostics: [],
             testFailures: [],
@@ -157,7 +176,7 @@ export const fixed = true;
 \`\`\`
 `)
 
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-loop-repair-'))
+      const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-loop-repair-'))
       try {
         const loopRes = await pipeline.runFullDeliveryLoop({
           goal: 'Test Auto-Repair Feature',

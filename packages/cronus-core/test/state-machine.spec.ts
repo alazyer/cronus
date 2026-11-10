@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
 import {
   StateMachine,
   createDeliveryPipelineStateMachine,
@@ -144,7 +143,7 @@ describe('Cronus State Machines (FSM Engine)', () => {
     let tempDir: string
 
     beforeEach(() => {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-fsm-pipeline-test-'))
+      tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-fsm-pipeline-test-'))
       fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'fsm-test-pkg' }))
     })
 
