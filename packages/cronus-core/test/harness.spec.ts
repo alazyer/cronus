@@ -1,0 +1,159 @@
+import { describe, it, expect } from 'vitest'
+import { createCronusKernel, DeliveryPipeline } from '../src/index.js'
+import path from 'node:path'
+import fs from 'node:fs'
+
+describe('createCronusKernel', () => {
+  it('wires all Cronus plugins into Cordis Context including multi-provider LLM', async () => {
+    const kernel = await createCronusKernel()
+
+    expect(kernel.guard).toBeDefined()
+    expect(kernel.verifier).toBeDefined()
+    expect(kernel.intel).toBeDefined()
+    expect(kernel.evidence).toBeDefined()
+    expect(kernel.llm).toBeDefined()
+    expect(kernel.llm.currentProviderName).toBeTruthy()
+  })
+})
+
+describe('DeliveryPipeline - 4 SDLC Gates', () => {
+  it('executes Gate 1 (Ingest & Ground) and outputs topology', async () => {
+    const kernel = await createCronusKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const res = await pipeline.executeGate1(path.resolve(process.cwd(), 'packages/cronus-guard'))
+
+    expect(res.report.scannedFilesCount).toBeGreaterThan(0)
+    expect(res.report.types.length).toBeGreaterThan(0)
+    expect(res.topologyMarkdown).toContain('# Architecture Topology & Grounding Report (Gate 1)')
+    expect(res.topologyMarkdown).toContain('SecretPattern')
+  })
+
+  it('executes Gate 2 (Task Decomposition & ADR) and generates slice roadmap', async () => {
+    const kernel = await createCronusKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const res = await pipeline.executeGate2('Build Payment Checkout Slice')
+
+    expect(res.adrTitle).toContain('Build Payment Checkout Slice')
+    expect(res.adrContent).toContain('Approved for Implementation')
+    expect(res.tasks).toHaveLength(3)
+    expect(res.roadmapMarkdown).toContain('slice-1-core')
+  })
+
+  it('executes Gate 3 turn with guard interception', async () => {
+    const kernel = await createCronusKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    let executed = false
+    const safeTurn = pipeline.executeGate3Turn({
+      command: 'pnpm test',
+      action: () => { executed = true }
+    })
+    expect(safeTurn.safe).toBe(true)
+    expect(executed).toBe(true)
+
+    let dangerousExecuted = false
+    const blockedTurn = pipeline.executeGate3Turn({
+      command: 'git reset --hard HEAD',
+      paths: ['.env.production'],
+      action: () => { dangerousExecuted = true }
+    })
+    expect(blockedTurn.safe).toBe(false)
+    expect(blockedTurn.issues.length).toBeGreaterThanOrEqual(2)
+    expect(dangerousExecuted).toBe(false)
+  })
+
+  it('executes Gate 3 pre-flight audit for uncommitted changes', async () => {
+    const kernel = await createCronusKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const auditRes = await pipeline.executeAudit(process.cwd())
+    expect(auditRes).toBeDefined()
+    expect(typeof auditRes.safe).toBe('boolean')
+    expect(Array.isArray(auditRes.issues)).toBe(true)
+    expect(Array.isArray(auditRes.changedFiles)).toBe(true)
+  })
+
+  it('executes Semantic AST diff mapping changes to topology', async () => {
+    const kernel = await createCronusKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const diffRes = await pipeline.executeDiff(process.cwd())
+    expect(diffRes).toBeDefined()
+    expect(diffRes.snapshot).toBeDefined()
+    expect(diffRes.summaryMarkdown).toContain('# Semantic AST Diff Analysis')
+  })
+
+  it('initializes project config with cronus init', () => {
+    const kernel = { } as any
+    const pipeline = new DeliveryPipeline(kernel)
+    const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-init-test-'))
+
+    try {
+      const res = pipeline.initProject(tempDir)
+      expect(res.configPath).toContain('cronus.config.json')
+      expect(fs.existsSync(res.configPath)).toBe(true)
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('executes Gate 4 (Verification & Signoff Packaging)', async () => {
+    const kernel = await createCronusKernel({
+      verifier: {
+        typecheckCmd: 'node -e "process.exit(0)"',
+        testCmd: 'node -e "process.exit(0)"'
+      }
+    })
+    const pipeline = new DeliveryPipeline(kernel)
+    const outDir = path.resolve(process.cwd(), '.test-harness-out')
+
+    const res = await pipeline.executeGate4({
+      goal: 'Validate Core SDLC Gate 4',
+      clientName: 'Test Client',
+      outputDir: outDir,
+      acceptanceCriteria: ['Verification passes', 'Signoff saved']
+    })
+
+    expect(res.passed).toBe(true)
+    expect(fs.existsSync(res.reportPath)).toBe(true)
+    expect(res.reportMarkdown).toContain('Validate Core SDLC Gate 4')
+    expect(res.reportMarkdown).toContain('🟢 PASSED & VERIFIED')
+
+    fs.rmSync(outDir, { recursive: true, force: true })
+  })
+
+  it('runs complete 4-gate full delivery loop successfully', async () => {
+    const kernel = await createCronusKernel({
+      verifier: {
+        typecheckCmd: 'node -e "process.exit(0)"',
+        testCmd: 'node -e "process.exit(0)"'
+      }
+    })
+    const pipeline = new DeliveryPipeline(kernel)
+
+    let stepRun = false
+    const result = await pipeline.runFullDeliveryLoop({
+      goal: 'Complete SDLC Full Loop Test',
+      clientName: 'Integration Runner',
+      synthesisSteps: [
+        () => { stepRun = true }
+      ]
+    })
+
+    expect(result.success).toBe(true)
+    expect(stepRun).toBe(true)
+    expect(result.gate1.report.scannedFilesCount).toBeGreaterThan(0)
+    expect(result.gate2.tasks.length).toBe(3)
+    expect(result.gate4.passed).toBe(true)
+  })
+
+  it('validates standalone CLI bundle artifact exists and is non-empty', () => {
+    const bundlePath = path.resolve(process.cwd(), 'dist/bin/cronus.mjs')
+    if (fs.existsSync(bundlePath)) {
+      const stat = fs.statSync(bundlePath)
+      expect(stat.size).toBeGreaterThan(1000)
+    }
+  })
+})

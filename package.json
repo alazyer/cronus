@@ -1,7 +1,7 @@
 {
-  "name": "fde-sdlc-harness",
+  "name": "cronus-sdlc-harness",
   "version": "0.1.0",
-  "description": "FDE Full-Chain SDLC Harness MVP on Cordis micro-kernel",
+  "description": "Cronus Full-Chain SDLC Harness on Cordis micro-kernel",
   "private": true,
   "type": "module",
   "scripts": {

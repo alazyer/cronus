@@ -1,0 +1,120 @@
+import { Context, Service } from 'cordis'
+import { SecretRedactor, SecretPattern, RedactionResult } from './secret-redactor.js'
+import { PathProtector } from './path-protector.js'
+import { CommandGate, CommandRule, CommandCheckResult } from './command-gate.js'
+
+export * from './secret-redactor.js'
+export * from './path-protector.js'
+export * from './command-gate.js'
+
+export interface CronusGuardConfig {
+  secretPatterns?: SecretPattern[]
+  protectedPathPatterns?: RegExp[]
+  destructiveCommandRules?: CommandRule[]
+}
+
+export interface TurnAuditInput {
+  command?: string
+  paths?: string[]
+  content?: string
+}
+
+export interface TurnAuditResult {
+  safe: boolean
+  issues: string[]
+  sanitizedContent?: string
+}
+
+declare module 'cordis' {
+  interface Context {
+    guard: CronusGuardService
+  }
+}
+
+export class CronusGuardService extends Service {
+  static provide = 'guard'
+
+  private redactor: SecretRedactor
+  private pathProtector: PathProtector
+  private commandGate: CommandGate
+
+  constructor(ctx: Context, config: CronusGuardConfig = {}) {
+    super(ctx, 'guard')
+    this.redactor = new SecretRedactor(config.secretPatterns)
+    this.pathProtector = new PathProtector(config.protectedPathPatterns)
+    this.commandGate = new CommandGate(config.destructiveCommandRules)
+  }
+
+  redact(input: string): RedactionResult {
+    return this.redactor.redact(input)
+  }
+
+  containsSecrets(input: string): boolean {
+    return this.redactor.containsSecrets(input)
+  }
+
+  isProtectedPath(path: string): boolean {
+    return this.pathProtector.isProtected(path)
+  }
+
+  assertSafePath(path: string): void {
+    this.pathProtector.assertAllowed(path)
+  }
+
+  filterFiles(files: string[]): { allowed: string[]; blocked: string[] } {
+    const allowed: string[] = []
+    const blocked: string[] = []
+    for (const f of files) {
+      if (this.pathProtector.isProtected(f)) {
+        blocked.push(f)
+      } else {
+        allowed.push(f)
+      }
+    }
+    return { allowed, blocked }
+  }
+
+  checkCommand(command: string): CommandCheckResult {
+    return this.commandGate.check(command)
+  }
+
+  assertSafeCommand(command: string): void {
+    this.commandGate.assertSafe(command)
+  }
+
+  auditTurn(input: TurnAuditInput): TurnAuditResult {
+    const issues: string[] = []
+
+    if (input.command) {
+      const cmdResult = this.commandGate.check(input.command)
+      if (!cmdResult.allowed) {
+        issues.push(`Command rejected: ${cmdResult.reason}`)
+      }
+    }
+
+    if (input.paths) {
+      for (const p of input.paths) {
+        if (this.pathProtector.isProtected(p)) {
+          issues.push(`Access to protected path rejected: ${p}`)
+        }
+      }
+    }
+
+    let sanitizedContent = input.content
+    if (input.content) {
+      const redResult = this.redactor.redact(input.content)
+      if (redResult.redactedCount > 0) {
+        issues.push(`Secrets detected and redacted (${redResult.redactedCount} occurrences)`)
+        sanitizedContent = redResult.text
+      }
+    }
+
+    return {
+      safe: issues.length === 0,
+      issues,
+      sanitizedContent
+    }
+  }
+}
+
+export default CronusGuardService

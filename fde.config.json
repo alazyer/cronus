@@ -1,9 +1,0 @@
-{
-  "name": "fde",
-  "version": "1.0",
-  "stages": [
-    "typecheck",
-    "test"
-  ],
-  "evidenceDir": ".fde-evidence"
-}

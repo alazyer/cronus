@@ -1,10 +1,10 @@
-# FDE SDLC Harness: Master Plan & Architecture Specification
+# Cronus SDLC Harness: Master Plan & Architecture Specification
 
 ## 1. Executive Summary & Vision
 
-As a Forward Deployed Engineer (FDE), client delivery velocity, deterministic execution, and zero-defect deployments define success. 
+As an engineer driving autonomous SDLC delivery, client delivery velocity, deterministic execution, and zero-defect deployments define success. 
 
-This repository (`fde`) houses the **FDE Full-Chain SDLC Harness MVP**, a specialized runtime layer built on top of **DeepSeek Harness (`dsh`)** and **Cordis micro-kernel architecture**.
+This repository houses the **Cronus Full-Chain SDLC Harness**, a specialized runtime layer built on top of **DeepSeek Harness (`dsh`)** and **Cordis micro-kernel architecture**.
 
 The harness acts as a personal force-multiplier workbench:
 1. **Engine Stack:** Pure TypeScript (`Node.js`, `pnpm`, `Cordis`, `TypeScript Compiler API`).
@@ -17,15 +17,15 @@ The harness acts as a personal force-multiplier workbench:
 
 ```mermaid
 flowchart TB
-    subgraph FDE_Workbench ["Layer 1: FDE Tooling Engine (TypeScript / Cordis)"]
+    subgraph Cronus_Workbench ["Layer 1: Cronus Tooling Engine (TypeScript / Cordis)"]
         direction TB
-        CLI["dsh CLI / Web UI"] --> Core["FDE Profile (fde-ts.yaml)"]
+        CLI["Cronus CLI / Web UI"] --> Core["Cronus Profile (cronus-ts.yaml)"]
         Core --> CordisGraph["Cordis Plugin Graph"]
         
-        CordisGraph --> PluginGuard["Plugin: fde-guard\n(Secret Redaction & Destructive Command Gating)"]
-        CordisGraph --> PluginIntel["Plugin: fde-repo-intel\n(AST / Dependency & Route Extraction)"]
-        CordisGraph --> PluginVerifier["Plugin: fde-self-verifier\n(tsc / lint / vitest / jest feedback loop)"]
-        CordisGraph --> PluginEvidence["Plugin: fde-evidence-packager\n(Git Diff / Test Logs / Client Signoff Summary)"]
+        CordisGraph --> PluginGuard["Plugin: cronus-guard\n(Secret Redaction & Destructive Command Gating)"]
+        CordisGraph --> PluginIntel["Plugin: cronus-repo-intel\n(AST / Dependency & Route Extraction)"]
+        CordisGraph --> PluginVerifier["Plugin: cronus-self-verifier\n(tsc / lint / vitest / jest feedback loop)"]
+        CordisGraph --> PluginEvidence["Plugin: cronus-evidence\n(Git Diff / Test Logs / Client Signoff Summary)"]
         
         CordisGraph --> SubagentEngine["Subagent Coordinator (ctx.subagents)"]
         SubagentEngine --> Planner["Architect Subagent\n(DeepSeek-R1: ADR & Planning)"]
@@ -41,7 +41,7 @@ flowchart TB
         TargetWorkspace --> ClientTests["Tests: Vitest / Jest / Playwright"]
     end
 
-    FDE_Workbench -- "Executes, Modifies & Verifies" --> Client_Workspace
+    Cronus_Workbench -- "Executes, Modifies & Verifies" --> Client_Workspace
 ```
 
 ---
@@ -50,37 +50,43 @@ flowchart TB
 
 | Gate | Phase | Mechanism | Observable Deliverable |
 | :--- | :--- | :--- | :--- |
-| **Gate 1** | **Ingest & Ground** | `fde-repo-intel` + DeepSeek-R1 | Architecture topology, data schema models, API endpoints map. |
+| **Gate 1** | **Ingest & Ground** | `cronus-repo-intel` + DeepSeek-R1 | Architecture topology, data schema models, API endpoints map. |
 | **Gate 2** | **Task Decomposition** | DeepSeek-R1 Architect Subagent | Vertical slice roadmap (`TODO.md`) & formal ADRs. |
 | **Gate 3** | **Surgical Synthesis** | DeepSeek-V3 Coder Subagent | Atomic, type-safe commits isolated to feature scope. |
-| **Gate 4** | **Verification & Signoff**| `fde-self-verifier` + `fde-evidence` | Passing test suites (`100% green`), zero lint errors, Markdown audit pack. |
+| **Gate 4** | **Verification & Signoff**| `cronus-self-verifier` + `cronus-evidence` | Passing test suites (`100% green`), zero lint errors, Markdown audit pack. |
 
 ---
 
-## 4. Repository Structure (`/Users/u0047928/Codes/alazyer/fde`)
+## 4. Repository Structure
 
 ```text
-fde/
+cronus/
 ├── README.md                          # Repository overview & setup instructions
 ├── PLAN.md                            # This architectural & execution roadmap
 ├── package.json                       # pnpm monorepo workspace configuration
 ├── pnpm-workspace.yaml                # Workspace packages definition
 ├── tsconfig.json                      # Strict base TypeScript configuration
 ├── profiles/
-│   └── fde-ts.yaml                    # DSH profile configuration for FDE tasks
+│   └── cronus-ts.yaml                 # DSH profile configuration for Cronus tasks
 ├── templates/
 │   └── AGENTS.md                      # Standardized client-repo injection contract
 └── packages/
-    ├── fde-guard/                     # Policy plugin: secret isolation & command guards
+    ├── cronus-guard/                  # Policy plugin: secret isolation & command guards
     │   ├── package.json
     │   └── src/index.ts
-    ├── fde-repo-intel/                # AST inspection & project map extractor
+    ├── cronus-repo-intel/             # AST inspection & project map extractor
     │   ├── package.json
     │   └── src/index.ts
-    ├── fde-self-verifier/             # Auto-feedback loop for tsc, lint, and test suites
+    ├── cronus-self-verifier/          # Auto-feedback loop for tsc, lint, and test suites
     │   ├── package.json
     │   └── src/index.ts
-    └── fde-evidence/                  # Generates client-facing diffs & verification proof
+    ├── cronus-evidence/               # Generates client-facing diffs & verification proof
+    │   ├── package.json
+    │   └── src/index.ts
+    ├── cronus-llm/                    # Multi-provider LLM service with guard sanitization
+    │   ├── package.json
+    │   └── src/index.ts
+    └── cronus-core/                   # Main kernel CLI, pipeline, and engines
         ├── package.json
         └── src/index.ts
 ```
@@ -90,25 +96,30 @@ fde/
 ## 5. Phased Implementation Roadmap
 
 ### Phase 1: Foundation & Monorepo Scaffolding (Day 1)
-- [ ] Initialize `pnpm` monorepo with strict TypeScript defaults.
-- [ ] Scaffold `profiles/fde-ts.yaml` with model routing (`deepseek-reasoner` for planning, `deepseek-chat` for coding).
-- [ ] Craft standardized `templates/AGENTS.md` targeting TypeScript client codebases.
+- [x] Initialize `pnpm` monorepo with strict TypeScript defaults.
+- [x] Scaffold `profiles/cronus-ts.yaml` with model routing (`deepseek-reasoner` for planning, `deepseek-chat` for coding).
+- [x] Craft standardized `templates/AGENTS.md` targeting TypeScript client codebases.
 
 ### Phase 2: Core Guard & Verifier Plugins (Day 2 - 3)
-- [ ] **Build `packages/fde-guard`:**
+- [x] **Build `packages/cronus-guard`:**
   - Prevent reading or emitting credentials (`.env*`, `.npmrc`, private keys).
   - Intercept and require explicit confirmation for destructive actions (`rm -rf`, `git reset`).
-- [ ] **Build `packages/fde-self-verifier`:**
+- [x] **Build `packages/cronus-self-verifier`:**
   - Register `run_verification` tool executing `pnpm tsc --noEmit` and test suites.
   - Parse error tracebacks and inject structured diagnostics back to the agent turn loop.
 
 ### Phase 3: Client Evidence & Intelligence Plugins (Day 4)
-- [ ] **Build `packages/fde-evidence`:**
+- [x] **Build `packages/cronus-evidence`:**
   - Automatically captures git diffs, changed files, and execution logs into a clean client signoff report.
-- [ ] **Build `packages/fde-repo-intel`:**
+- [x] **Build `packages/cronus-repo-intel`:**
   - Lightweight TS AST scanner to list routes, components, and exported types.
 
 ### Phase 4: Integration Validation on Real TS Client Project (Day 5)
-- [ ] Create a realistic mock client application (e.g. Next.js + Fastify full-stack app).
-- [ ] Run an autonomous feature delivery and bug fix using `dsh --profile fde-ts`.
-- [ ] Validate 100% test-passing rate and client delivery packaging.
+- [x] Create a realistic mock client application (e.g. Fastify full-stack app).
+- [x] Run autonomous feature delivery and test suite verification.
+- [x] Validate 100% test-passing rate and client delivery packaging.
+
+### Phase 5: Autonomous Evolution & Packaging
+- [x] Bundled standalone zero-dependency executable (`cronus.mjs`).
+- [x] Packaging engine emitting zero-registry distribution tarball (`cronus-0.1.0.tgz`).
+- [x] Automated self-evolution upgrade engine (`cronus evolve`).

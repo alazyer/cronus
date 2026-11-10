@@ -1,0 +1,26 @@
+{
+  "name": "@cronus/repo-intel",
+  "version": "0.1.0",
+  "description": "Cronus Repo Intel: TypeScript AST scanner for routes, components, and domain types",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "cordis": "^4.0.0-rc.12",
+    "typescript": "^5.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.9"
+  }
+}

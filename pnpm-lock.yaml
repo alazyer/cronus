@@ -46,7 +46,35 @@ importers:
         specifier: ^3.0.7
         version: 3.2.7(@types/node@22.20.5)
 
-  packages/fde-evidence:
+  packages/cronus-core:
+    dependencies:
+      '@cronus/evidence':
+        specifier: workspace:*
+        version: link:../cronus-evidence
+      '@cronus/guard':
+        specifier: workspace:*
+        version: link:../cronus-guard
+      '@cronus/llm':
+        specifier: workspace:*
+        version: link:../cronus-llm
+      '@cronus/repo-intel':
+        specifier: workspace:*
+        version: link:../cronus-repo-intel
+      '@cronus/self-verifier':
+        specifier: workspace:*
+        version: link:../cronus-self-verifier
+      cordis:
+        specifier: ^4.0.0-rc.12
+        version: 4.0.0-rc.12
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.9
+        version: 22.20.5
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
+  packages/cronus-evidence:
     dependencies:
       cordis:
         specifier: ^4.0.0-rc.12
@@ -59,7 +87,7 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
-  packages/fde-guard:
+  packages/cronus-guard:
     dependencies:
       cordis:
         specifier: ^4.0.0-rc.12
@@ -72,11 +100,11 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
-  packages/fde-llm:
+  packages/cronus-llm:
     dependencies:
-      '@fde/guard':
+      '@cronus/guard':
         specifier: workspace:*
-        version: link:../fde-guard
+        version: link:../cronus-guard
       cordis:
         specifier: ^4.0.0-rc.12
         version: 4.0.0-rc.12
@@ -88,7 +116,7 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
-  packages/fde-repo-intel:
+  packages/cronus-repo-intel:
     dependencies:
       cordis:
         specifier: ^4.0.0-rc.12
@@ -101,36 +129,8 @@ importers:
         specifier: ^22.13.9
         version: 22.20.5
 
-  packages/fde-self-verifier:
+  packages/cronus-self-verifier:
     dependencies:
-      cordis:
-        specifier: ^4.0.0-rc.12
-        version: 4.0.0-rc.12
-    devDependencies:
-      '@types/node':
-        specifier: ^22.13.9
-        version: 22.20.5
-      typescript:
-        specifier: ^5.8.2
-        version: 5.9.3
-
-  packages/harness-core:
-    dependencies:
-      '@fde/evidence':
-        specifier: workspace:*
-        version: link:../fde-evidence
-      '@fde/guard':
-        specifier: workspace:*
-        version: link:../fde-guard
-      '@fde/llm':
-        specifier: workspace:*
-        version: link:../fde-llm
-      '@fde/repo-intel':
-        specifier: workspace:*
-        version: link:../fde-repo-intel
-      '@fde/self-verifier':
-        specifier: workspace:*
-        version: link:../fde-self-verifier
       cordis:
         specifier: ^4.0.0-rc.12
         version: 4.0.0-rc.12

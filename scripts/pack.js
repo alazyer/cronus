@@ -9,7 +9,7 @@ async function pack() {
   const distDir = path.resolve(rootDir, 'dist')
   const distBinDir = path.resolve(distDir, 'bin')
   const distPackagesDir = path.resolve(distDir, 'packages')
-  const stagingDir = path.resolve(distDir, 'pack-staging', 'fde')
+  const stagingDir = path.resolve(distDir, 'pack-staging', 'cronus')
 
   fs.mkdirSync(distBinDir, { recursive: true })
   fs.mkdirSync(distPackagesDir, { recursive: true })
@@ -24,24 +24,23 @@ async function pack() {
   execSync('node scripts/bundle.js', { stdio: 'inherit', cwd: rootDir })
 
   // 3. Create standalone distributable npm package (self-contained, zero-registry required)
-  console.log('\n🎁 Step 3: Generating standalone CLI distributable tarball (fde-0.1.0.tgz)...')
-  fs.copyFileSync(path.join(distBinDir, 'fde.mjs'), path.join(stagingDir, 'bin', 'fde.mjs'))
-  fs.chmodSync(path.join(stagingDir, 'bin', 'fde.mjs'), 0o755)
+  console.log('\n🎁 Step 3: Generating standalone CLI distributable tarball (cronus-0.1.0.tgz)...')
+  fs.copyFileSync(path.join(distBinDir, 'cronus.mjs'), path.join(stagingDir, 'bin', 'cronus.mjs'))
+  fs.chmodSync(path.join(stagingDir, 'bin', 'cronus.mjs'), 0o755)
 
   if (fs.existsSync(path.resolve(rootDir, 'DISTRIBUTION.md'))) {
     fs.copyFileSync(path.resolve(rootDir, 'DISTRIBUTION.md'), path.join(stagingDir, 'README.md'))
   }
 
   const standalonePkgJson = {
-    name: 'fde',
+    name: 'cronus',
     version: '0.1.0',
-    description: 'FDE Full-Chain SDLC Harness CLI (Self-Contained Distribution)',
+    description: 'Cronus Full-Chain SDLC Harness CLI (Self-Contained Distribution)',
     type: 'module',
     bin: {
-      fde: './bin/fde.mjs',
-      'fde-harness': './bin/fde.mjs'
+      cronus: './bin/cronus.mjs'
     },
-    files: ['bin/fde.mjs', 'README.md'],
+    files: ['bin/cronus.mjs', 'README.md'],
     dependencies: {
       typescript: '^5.8.2'
     }
@@ -61,12 +60,12 @@ async function pack() {
   // 4. Also package individual internal module tarballs
   console.log('\n🎁 Step 4: Generating internal module tarballs...')
   const packages = [
-    'fde-guard',
-    'fde-self-verifier',
-    'fde-repo-intel',
-    'fde-evidence',
-    'fde-llm',
-    'harness-core'
+    'cronus-guard',
+    'cronus-self-verifier',
+    'cronus-repo-intel',
+    'cronus-evidence',
+    'cronus-llm',
+    'cronus-core'
   ]
 
   for (const pkg of packages) {
@@ -79,19 +78,19 @@ async function pack() {
     }
   }
 
-  // 5. Smoke test: Actually install and execute fde-0.1.0.tgz in clean temp environment
-  console.log('\n🧪 Step 5: Smoke testing clean npm install of fde-0.1.0.tgz...')
+  // 5. Smoke test: Actually install and execute cronus-0.1.0.tgz in clean temp environment
+  console.log('\n🧪 Step 5: Smoke testing clean npm install of cronus-0.1.0.tgz...')
   const tempInstallDir = path.resolve(distDir, '.smoke-test-install')
   fs.rmSync(tempInstallDir, { recursive: true, force: true })
   fs.mkdirSync(tempInstallDir, { recursive: true })
 
-  const tarballPath = path.join(distPackagesDir, 'fde-0.1.0.tgz')
+  const tarballPath = path.join(distPackagesDir, 'cronus-0.1.0.tgz')
   execSync(`npm install -g --prefix "${tempInstallDir}" "${tarballPath}"`, {
     stdio: 'ignore'
   })
 
-  const installedFdeBin = path.join(tempInstallDir, 'bin', 'fde')
-  const testOutput = execSync(`"${installedFdeBin}" ground examples/mock-client`, {
+  const installedCronusBin = path.join(tempInstallDir, 'bin', 'cronus')
+  const testOutput = execSync(`"${installedCronusBin}" ground examples/mock-client`, {
     encoding: 'utf-8',
     cwd: rootDir
   })
@@ -105,10 +104,10 @@ async function pack() {
   const generatedTarballs = fs.readdirSync(distPackagesDir).filter(f => f.endsWith('.tgz'))
 
   console.log('\n==================================================')
-  console.log('✅ Packaging complete! Ready for FDE distribution.')
+  console.log('✅ Packaging complete! Ready for Cronus distribution.')
   console.log('==================================================')
-  console.log(`📁 Standalone Executable: dist/bin/fde.mjs`)
-  console.log(`📦 Primary Tarball (Zero-Registry): dist/packages/fde-0.1.0.tgz`)
+  console.log(`📁 Standalone Executable: dist/bin/cronus.mjs`)
+  console.log(`📦 Primary Tarball (Zero-Registry): dist/packages/cronus-0.1.0.tgz`)
   console.log(`📦 All Tarballs in dist/packages/ (${generatedTarballs.length} packages):`)
   for (const t of generatedTarballs) {
     const size = (fs.statSync(path.join(distPackagesDir, t)).size / 1024).toFixed(1)

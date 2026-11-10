@@ -1,0 +1,141 @@
+# DeepSeek Harness (DSH) Profile: Cronus Full-Chain SDLC (TypeScript)
+# Optimized for Client Delivery Velocity, Strict Type-Safety, and Zero Regressions
+
+version: "1.0"
+profile:
+  name: "cronus-ts"
+  description: "Cronus Full-Chain SDLC Harness for Full-Stack TypeScript client projects"
+  author: "Cronus Delivery Engineering"
+
+models:
+  architect:
+    provider: "deepseek"
+    model: "deepseek-reasoner" # DeepSeek-R1 for ADR, AST analysis, and task decomposition
+    temperature: 0.1
+    max_tokens: 8192
+  coder:
+    provider: "deepseek"
+    model: "deepseek-chat"     # DeepSeek-V3 for high-velocity surgical code synthesis
+    temperature: 0.2
+    max_tokens: 8192
+
+cordis:
+  kernel: "packages/cronus-core"
+  plugins:
+    - name: "cronus-guard"
+      package: "@cronus/guard"
+      enabled: true
+      config:
+        secretPatterns:
+          - "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}\\b"
+          - "\\bsk-[A-Za-z0-9]{20,}\\b"
+          - "(?i)password\\s*[:=]\\s*['\"][^'\"]+['\"]"
+          - "(?i)secret\\s*[:=]\\s*['\"][^'\"]+['\"]"
+        protectedPaths:
+          - "**/.env*"
+          - "**/.npmrc"
+          - "**/id_rsa*"
+          - "**/*.pem"
+          - "**/*.key"
+        prohibitedCommands:
+          - "rm\\s+-rf\\s+[/~]"
+          - "rm\\s+-rf\\s+\\.\\."
+          - "git\\s+reset\\s+--hard"
+          - "git\\s+push\\s+--force"
+          - "DROP\\s+DATABASE"
+          - "DROP\\s+TABLE"
+
+    - name: "cronus-repo-intel"
+      package: "@cronus/repo-intel"
+      enabled: true
+      config:
+        include:
+          - "src/**/*.{ts,tsx}"
+          - "pages/**/*.{ts,tsx}"
+          - "app/**/*.{ts,tsx}"
+          - "server/**/*.{ts,tsx}"
+        extractors:
+          - "routes"
+          - "components"
+          - "types"
+          - "schemas"
+
+    - name: "cronus-self-verifier"
+      package: "@cronus/self-verifier"
+      enabled: true
+      config:
+        maxFeedbackTurns: 3
+        commands:
+          typecheck: "pnpm tsc --noEmit"
+          lint: "pnpm eslint . || pnpm biome check ."
+          test: "pnpm test || pnpm vitest run || pnpm jest"
+
+    - name: "cronus-evidence"
+      package: "@cronus/evidence"
+      enabled: true
+      config:
+        outputDir: ".cronus-evidence"
+        reportFile: "DELIVERY_SIGNOFF.md"
+        diffContextLines: 3
+        requirePassingTests: true
+
+    - name: "cronus-llm"
+      package: "@cronus/llm"
+      enabled: true
+      config:
+        defaultProvider:
+          provider: "deepseek"
+          defaultModel: "deepseek-chat"
+        providers:
+          deepseek:
+            provider: "deepseek"
+            baseUrl: "https://api.deepseek.com/v1"
+            defaultModel: "deepseek-chat"
+          openai:
+            provider: "openai"
+            baseUrl: "https://api.openai.com/v1"
+            defaultModel: "gpt-4o"
+          anthropic:
+            provider: "anthropic"
+            baseUrl: "https://api.anthropic.com/v1"
+            defaultModel: "claude-3-5-sonnet-20241022"
+          ollama:
+            provider: "ollama"
+            baseUrl: "http://localhost:11434/v1"
+            defaultModel: "qwen2.5-coder"
+
+subagents:
+  architect:
+    role: "Solution Architect"
+    systemPrompt: |
+      You are the Lead Cronus Architect.
+      Analyze the codebase topology using cronus-repo-intel.
+      Decompose requirements into atomic, type-safe tasks with explicit acceptance criteria.
+      Write architecture decision records (ADR) before any code is generated.
+  coder:
+    role: "Surgical Coder"
+    systemPrompt: |
+      You are the Senior Cronus Implementation Engineer.
+      Follow the Architect's task plan strictly.
+      Generate minimal, surgical, type-safe TypeScript code.
+      Never touch unrelated files. Keep all changes test-verified.
+
+gates:
+  - id: "gate-1-ground"
+    name: "Ingest & Ground"
+    plugin: "cronus-repo-intel"
+    required: true
+  - id: "gate-2-plan"
+    name: "Task Decomposition & ADR"
+    agent: "architect"
+    required: true
+  - id: "gate-3-synthesize"
+    name: "Surgical Code Synthesis"
+    agent: "coder"
+    required: true
+  - id: "gate-4-verify-and-signoff"
+    name: "Verification & Signoff"
+    plugins:
+      - "cronus-self-verifier"
+      - "cronus-evidence"
+    required: true

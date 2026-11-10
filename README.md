@@ -1,6 +1,6 @@
-# FDE Full-Chain SDLC Harness
+# Cronus Full-Chain SDLC Harness
 
-Autonomous Forward Deployed Engineer (FDE) delivery engine built on top of **DeepSeek Harness (`dsh`)** and **Cordis micro-kernel architecture**.
+Autonomous Full-Chain SDLC delivery engine built on top of **DeepSeek Harness (`dsh`)** and **Cordis micro-kernel architecture**.
 
 Designed for high-velocity, zero-regression software delivery in client-facing enterprise environments, specializing in full-stack TypeScript projects (Next.js/React frontend, Node.js/NestJS/Fastify backend).
 
@@ -27,10 +27,10 @@ flowchart LR
     Fix --> G4
 ```
 
-1. **Gate 1 (Ingest & Ground):** AST inspection extracting routes, types, and architecture topology (`fde ground`).
-2. **Gate 2 (Decomposition & ADR):** Automated architecture decision records and vertical slice task DAGs (`fde plan`).
-3. **Gate 3 (Guarded Execution):** Secret redactor and destructive command interceptor protecting client repositories (`fde audit`).
-4. **Gate 4 (Verification & Signoff):** Strict compiler diagnostics, test suites, and client signoff report packaging (`fde verify`, `fde signoff`).
+1. **Gate 1 (Ingest & Ground):** AST inspection extracting routes, types, and architecture topology (`cronus ground`).
+2. **Gate 2 (Decomposition & ADR):** Automated architecture decision records and vertical slice task DAGs (`cronus plan`).
+3. **Gate 3 (Guarded Execution):** Secret redactor and destructive command interceptor protecting client repositories (`cronus audit`).
+4. **Gate 4 (Verification & Signoff):** Strict compiler diagnostics, test suites, and client signoff report packaging (`cronus verify`, `cronus signoff`).
 
 ---
 
@@ -38,29 +38,29 @@ flowchart LR
 
 | Command | Description |
 | :--- | :--- |
-| `fde doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
-| `fde status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
-| `fde config [targetDir]` | Display active FDE configuration merged from `fde.config.json` |
-| `fde history [targetDir]` | View delivery velocity, pass rate metrics, and historical run logs |
-| `fde watch [targetDir] [--fix]` | Continuous background verification watch mode with optional auto-repair |
-| `fde ci [targetDir]` | Strict headless CI quality gate (GitHub Actions & GitLab CI annotations) |
-| `fde init [targetDir]` | Initialize `fde.config.json` and git pre-push quality gate hook |
-| `fde ground [targetDir]` | Scan codebase AST topology, endpoints, and domain models |
-| `fde diff [targetDir]` | Semantic AST diff mapping uncommitted changes to affected routes & types |
-| `fde plan <goal> [targetDir]` | Formulate ADR and vertical slice delivery roadmap |
-| `fde audit [targetDir]` | Pre-flight audit checking for leaked credentials or protected paths |
-| `fde verify [targetDir]` | Run `tsc --noEmit`, linter, and test suites |
-| `fde fix [targetDir] [retries]` | Autonomous compile & test auto-repair loop driven by LLM |
-| `fde dashboard [targetDir] [port]` | Launch local interactive Web UI dashboard (default port 3030) |
-| `fde hook [install\|uninstall] [type]` | Install/uninstall Git quality gate hook (`pre-push` or `pre-commit`) |
-| `fde signoff <goal> [targetDir]` | Execute Gate 4 and compile client `DELIVERY_SIGNOFF.md` |
-| `fde run <goal> [targetDir] [--fix]` | Execute complete 4-gate SDLC delivery loop (with auto-repair on failure) |
+| `cronus doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
+| `cronus status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
+| `cronus config [targetDir]` | Display active Cronus configuration merged from `cronus.config.json` |
+| `cronus history [targetDir]` | View delivery velocity, pass rate metrics, and historical run logs |
+| `cronus watch [targetDir] [--fix]` | Continuous background verification watch mode with optional auto-repair |
+| `cronus ci [targetDir]` | Strict headless CI quality gate (GitHub Actions & GitLab CI annotations) |
+| `cronus init [targetDir]` | Initialize `cronus.config.json` and git pre-push quality gate hook |
+| `cronus ground [targetDir]` | Scan codebase AST topology, endpoints, and domain models |
+| `cronus diff [targetDir]` | Semantic AST diff mapping uncommitted changes to affected routes & types |
+| `cronus plan <goal> [targetDir]` | Formulate ADR and vertical slice delivery roadmap |
+| `cronus audit [targetDir]` | Pre-flight audit checking for leaked credentials or protected paths |
+| `cronus verify [targetDir]` | Run `tsc --noEmit`, linter, and test suites |
+| `cronus fix [targetDir] [retries]` | Autonomous compile & test auto-repair loop driven by LLM |
+| `cronus dashboard [targetDir] [port]` | Launch local interactive Web UI dashboard (default port 3030) |
+| `cronus hook [install\|uninstall] [type]` | Install/uninstall Git quality gate hook (`pre-push` or `pre-commit`) |
+| `cronus signoff <goal> [targetDir]` | Execute Gate 4 and compile client `DELIVERY_SIGNOFF.md` |
+| `cronus run <goal> [targetDir] [--fix]` | Execute complete 4-gate SDLC delivery loop (with auto-repair on failure) |
 
 ---
 
-## Configuration (`fde.config.json`)
+## Configuration (`cronus.config.json`)
 
-Projects can be customized via `fde.config.json` in project root:
+Projects can be customized via `cronus.config.json` in project root:
 
 ```json
 {
@@ -68,7 +68,7 @@ Projects can be customized via `fde.config.json` in project root:
   "version": "1.0.0",
   "clientName": "Enterprise Client",
   "stages": ["typecheck", "test"],
-  "evidenceDir": ".fde-evidence",
+  "evidenceDir": ".cronus-evidence",
   "autoRepairMaxRetries": 3,
   "llmProvider": "auto",
   "llmModel": "deepseek-chat"

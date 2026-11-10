@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+
+import path from 'node:path'
+import { createCronusKernel } from '../dist/kernel.js'
+import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
+import { AutoRepairEngine } from '../dist/auto-repair.js'
+import { CronusDashboardServer } from '../dist/dashboard.js'
+import { GitHookManager } from '../dist/git-hook.js'
+import { loadCronusConfig, formatConfig } from '../dist/config.js'
+import { CronusDoctor } from '../dist/doctor.js'
+import { WorkspaceStatusInspector } from '../dist/status.js'
+import { DeliveryHistoryTracker } from '../dist/history.js'
+import { CronusCiRunner } from '../dist/ci.js'
+import { CronusWatcher } from '../dist/watcher.js'
+
+async function main() {
+  const args = process.argv.slice(2)
+  const command = args[0] || 'help'
+
+  const kernel = await createCronusKernel()
+  const pipeline = new DeliveryPipeline(kernel)
+
+  switch (command) {
+    case 'init': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`⚡ [Cronus Project Init] Initializing in: ${targetDir}`)
+      const res = pipeline.initProject(targetDir)
+      console.log(`✅ ${res.message}`)
+      break
+    }
+
+    case 'diff': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🔍 [Semantic AST Diff] Inspecting changes against AST in: ${targetDir}`)
+      const res = await pipeline.executeDiff(targetDir)
+      console.log(res.summaryMarkdown)
+      break
+    }
+
+    case 'ground': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🔍 [Gate 1: Ingest & Ground] Scanning target: ${targetDir}`)
+      const res = await pipeline.executeGate1(targetDir)
+      console.log(res.topologyMarkdown)
+      break
+    }
+
+    case 'plan': {
+      const goal = args[1] || 'Autonomous Feature Delivery'
+      const targetDir = path.resolve(process.cwd(), args[2] || '.')
+      console.log(`📋 [Gate 2: Plan & ADR] Decomposing goal: "${goal}"`)
+      const res = await pipeline.executeGate2(goal, { targetDir })
+      console.log(`\n${res.adrContent}\n`)
+      console.log(res.roadmapMarkdown)
+      break
+    }
+
+    case 'audit': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🛡️  [Gate 3: Pre-flight Audit] Checking uncommitted changes in: ${targetDir}`)
+      const res = await pipeline.executeAudit(targetDir)
+      console.log(`\n--- Audit Summary ---`)
+      console.log(`Changed Files (${res.changedFiles.length}): ${res.changedFiles.join(', ') || 'None'}`)
+      if (res.safe) {
+        console.log(`Status: CLEAN ✅ No secrets or protected path violations.`)
+      } else {
+        console.error(`Status: BLOCKED ❌`)
+        for (const issue of res.issues) {
+          console.error(`  - ${issue}`)
+        }
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'verify': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🧪 [Gate 4: Self-Verification] Verifying target: ${targetDir}`)
+      const res = await kernel.verifier.verify({ cwd: targetDir })
+      if (res.ok) {
+        console.log(`\n✅ ${res.summary}`)
+        process.exit(0)
+      } else {
+        console.error(`\n❌ ${res.summary}`)
+        console.error(res.feedbackPrompt)
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'fix': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const maxRetries = parseInt(args[2] || '3', 10)
+      console.log(`🔧 [Auto-Repair Engine] Starting autonomous repair loop for: ${targetDir}`)
+      const engine = new AutoRepairEngine(kernel)
+      const res = await engine.repair({
+        targetDir,
+        maxRetries,
+        onIteration: (iter, msg) => console.log(`  [Iteration ${iter}] ${msg}`)
+      })
+      console.log(`\n--- Auto-Repair Summary ---`)
+      console.log(`Status: ${res.fixed ? 'FIXED ✅' : 'FAILED ❌'}`)
+      console.log(`Summary: ${res.summary}`)
+      if (res.repairedFiles.length > 0) {
+        console.log(`Repaired Files: ${res.repairedFiles.join(', ')}`)
+      }
+      process.exit(res.fixed ? 0 : 1)
+      break
+    }
+
+    case 'dashboard': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const port = parseInt(args[2] || '3030', 10)
+      const server = new CronusDashboardServer(kernel, targetDir)
+      const running = await server.start(port)
+      console.log(`\n==================================================`)
+      console.log(`🚀 Cronus Dashboard active at: ${running.url}`)
+      console.log(`📁 Inspecting project: ${targetDir}`)
+      console.log(`⌨️  Press Ctrl+C to stop dashboard`)
+      console.log(`==================================================\n`)
+      break
+    }
+
+    case 'hook': {
+      const subAction = args[1] || 'install'
+      const hookType = args[2] === 'pre-commit' ? 'pre-commit' : 'pre-push'
+      const targetDir = path.resolve(process.cwd(), args[3] || '.')
+      if (subAction === 'install') {
+        const res = GitHookManager.installHook(targetDir, hookType)
+        console.log(`✅ ${res.message}`)
+      } else if (subAction === 'uninstall') {
+        const res = GitHookManager.uninstallHook(targetDir, hookType)
+        console.log(`🗑️  ${res.message}`)
+      } else {
+        console.error(`Unknown hook action "${subAction}". Use "install" or "uninstall".`)
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'signoff': {
+      const goal = args[1] || 'Cronus Delivery Feature'
+      const targetDir = path.resolve(process.cwd(), args[2] || '.')
+      console.log(`📦 [Gate 4: Evidence Packaging] Compiling signoff for: "${goal}"`)
+      const res = await pipeline.executeGate4({ goal, targetDir })
+      console.log(`\nReport written to: ${res.reportPath}`)
+      console.log(`Pass status: ${res.passed ? 'PASSED' : 'FAILED'}`)
+      break
+    }
+
+    case 'run': {
+      const goal = args[1] || 'Autonomous Feature Delivery'
+      const targetDir = path.resolve(process.cwd(), args[2] || '.')
+      const autoRepair = args.includes('--fix')
+      console.log(`🚀 [Full-Chain SDLC Loop] Starting 4-gate delivery for: "${goal}"${autoRepair ? ' (with auto-repair)' : ''}`)
+      const result = await pipeline.runFullDeliveryLoop({
+        goal,
+        targetDir,
+        autoRepair,
+        onRepairIteration: (iter, msg) => console.log(`  [Auto-Repair ${iter}] ${msg}`)
+      })
+      console.log(`\n--- Delivery Results ---`)
+      console.log(`Gate 1 Grounding: ${result.gate1.report.scannedFilesCount} files analyzed`)
+      console.log(`Gate 2 Tasks Planned: ${result.gate2.tasks.length} tasks`)
+      if (result.autoRepaired) {
+        console.log(`Auto-Repair: ACTIVATED & RESOLVED 🔧`)
+      }
+      console.log(`Gate 4 Verification: ${result.gate4.passed ? 'PASSED ✅' : 'FAILED ❌'}`)
+      console.log(`Signoff Report: ${result.gate4.reportPath}`)
+      if (!result.success) {
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'doctor': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🩺 [Cronus Doctor] Running environment and toolchain diagnosis in: ${targetDir}`)
+      const doctor = new CronusDoctor(kernel)
+      const report = await doctor.diagnose(targetDir)
+      console.log(doctor.formatReport(report))
+      if (report.failCount > 0) {
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'status': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const inspector = new WorkspaceStatusInspector(kernel)
+      const status = await inspector.inspect(targetDir)
+      console.log(inspector.formatStatus(status))
+      break
+    }
+
+    case 'config': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const loaded = loadCronusConfig(targetDir)
+      console.log(formatConfig(loaded))
+      break
+    }
+
+    case 'history': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const summary = DeliveryHistoryTracker.getSummary(targetDir)
+      console.log(DeliveryHistoryTracker.formatSummary(summary))
+      break
+    }
+
+    case 'ci': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const ciRunner = new CronusCiRunner(kernel)
+      const res = await ciRunner.run(targetDir)
+      console.log(`\nCI Gate Status: ${res.passed ? 'PASSED ✅' : 'FAILED ❌'}`)
+      console.log(`Report: ${res.reportPath}`)
+      process.exit(res.passed ? 0 : 1)
+      break
+    }
+
+    case 'watch': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const autoFix = args.includes('--fix')
+      const watcher = new CronusWatcher(kernel, targetDir)
+      console.log(`\n==================================================`)
+      console.log(`👀 Starting Cronus Continuous Verification Watcher`)
+      console.log(`📁 Target: ${targetDir}`)
+      console.log(`🔧 Auto-Fix on failure: ${autoFix ? 'ENABLED' : 'DISABLED'}`)
+      console.log(`⌨️  Press Ctrl+C to stop watcher`)
+      console.log(`==================================================\n`)
+      watcher.start({ autoFix })
+      // Keep process alive
+      await new Promise(() => {})
+      break
+    }
+
+    case 'help':
+    default:
+      console.log(`
+Cronus SDLC Harness CLI (Cordis Micro-Kernel)
+
+Usage:
+  cronus init [targetDir]                Initialize Cronus config (cronus.config.json) & git hook
+  cronus doctor [targetDir]              Diagnose environment, runtime, VCS, and LLM readiness
+  cronus status [targetDir]              Inspect project overview, routes, audit & signoff status
+  cronus config [targetDir]              View active Cronus configuration and settings
+  cronus history [targetDir]             View delivery velocity, pass rate, and execution history
+  cronus watch [targetDir] [--fix]       Continuous verification watch mode (optional auto-fix)
+  cronus ci [targetDir]                  Strict headless CI quality gate (GitHub Actions/GitLab)
+  cronus ground [targetDir]              Execute Gate 1: AST scan & architecture topology
+  cronus diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
+  cronus plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
+  cronus audit [targetDir]               Execute Gate 3: Pre-flight secret & protected path audit
+  cronus verify [targetDir]              Execute Gate 4: tsc, lint & test verification
+  cronus fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop
+  cronus dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
+  cronus hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
+  cronus signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
+  cronus run <goal> [targetDir] [--fix]  Execute complete 4-gate SDLC delivery loop
+`)
+      break
+  }
+}
+
+main().catch(err => {
+  console.error('Fatal Harness Error:', err)
+  process.exit(1)
+})

@@ -5,39 +5,39 @@ import fs from 'node:fs'
 async function evolve() {
   const rootDir = process.cwd()
   const distDir = path.resolve(rootDir, 'dist')
-  const tarballPath = path.resolve(distDir, 'packages', 'fde-0.1.0.tgz')
+  const tarballPath = path.resolve(distDir, 'packages', 'cronus-0.1.0.tgz')
   const localPrefix = path.resolve(process.env.HOME || '', '.local')
 
   console.log(`\n=============================================================`)
-  console.log(`🧬 [FDE Self-Evolution Engine] Starting autonomous upgrade loop`)
+  console.log(`🧬 [Cronus Self-Evolution Engine] Starting autonomous upgrade loop`)
   console.log(`⏰ Time: ${new Date().toISOString()}`)
   console.log(`=============================================================\n`)
 
   // Step 1: Pre-build test & verification
   console.log('🧪 Step 1: Running pre-flight verification...')
-  execSync('node dist/bin/fde.mjs verify .', { stdio: 'inherit', cwd: rootDir })
+  execSync('node dist/bin/cronus.mjs verify .', { stdio: 'inherit', cwd: rootDir })
 
   // Step 2: Build & Pack
   console.log('\n📦 Step 2: Compiling workspace and packing fresh distribution...')
   execSync('node scripts/pack.js', { stdio: 'inherit', cwd: rootDir })
 
   // Step 3: Self-install globally
-  console.log('\n📥 Step 3: Self-installing updated fde package globally...')
+  console.log('\n📥 Step 3: Self-installing updated cronus package globally...')
   execSync(`npm install -g "${tarballPath}"`, { stdio: 'inherit' })
   if (fs.existsSync(localPrefix)) {
     execSync(`npm install -g --prefix "${localPrefix}" "${tarballPath}"`, { stdio: 'inherit' })
   }
 
   // Step 4: Verify installed global CLI
-  console.log('\n🧪 Step 4: Verifying newly installed global fde CLI...')
-  execSync('fde verify .', { stdio: 'inherit', cwd: rootDir })
+  console.log('\n🧪 Step 4: Verifying newly installed global cronus CLI...')
+  execSync('cronus verify .', { stdio: 'inherit', cwd: rootDir })
 
   // Step 5: Signoff
   console.log('\n📦 Step 5: Emitting delivery signoff...')
-  execSync('fde signoff "Autonomous Hourly Self-Evolution" .', { stdio: 'inherit', cwd: rootDir })
+  execSync('cronus signoff "Autonomous Hourly Self-Evolution" .', { stdio: 'inherit', cwd: rootDir })
 
   console.log(`\n=============================================================`)
-  console.log(`✨ FDE successfully self-evolved, packaged, and reinstalled!`)
+  console.log(`✨ Cronus successfully self-evolved, packaged, and reinstalled!`)
   console.log(`=============================================================\n`)
 }
 

@@ -1,6 +1,6 @@
-# FDE SDLC Harness: Distribution & Deployment Guide
+# Cronus SDLC Harness: Distribution & Deployment Guide
 
-This guide describes how to package, distribute, and execute the **FDE Full-Chain SDLC Harness** across client engineering engagements.
+This guide describes how to package, distribute, and execute the **Cronus Full-Chain SDLC Harness** across client engineering engagements.
 
 ---
 
@@ -14,42 +14,42 @@ pnpm run pack
 
 This automates:
 1. Workspace compilation (`tsc -b`).
-2. Bundling standalone executable CLI to `dist/bin/fde.mjs`.
-3. Generating distribution tarballs in `dist/packages/` for `@fde/*`.
+2. Bundling standalone executable CLI to `dist/bin/cronus.mjs`.
+3. Generating distribution tarballs in `dist/packages/` for `@cronus/*`.
 4. Automated smoke testing against the mock client workspace.
 
 ---
 
 ## 2. Distribution Formats
 
-### Option A: Standalone Zero-Dependency Executable (`dist/bin/fde.mjs`)
-Distribute `fde.mjs` directly to any developer machine with Node.js >= 20.
+### Option A: Standalone Zero-Dependency Executable (`dist/bin/cronus.mjs`)
+Distribute `cronus.mjs` directly to any developer machine with Node.js >= 20.
 
 ```bash
 # Direct execution
-node path/to/dist/bin/fde.mjs help
+node path/to/dist/bin/cronus.mjs help
 
 # Or make executable globally:
-sudo cp dist/bin/fde.mjs /usr/local/bin/fde
-chmod +x /usr/local/bin/fde
+sudo cp dist/bin/cronus.mjs /usr/local/bin/cronus
+chmod +x /usr/local/bin/cronus
 
 # Then run anywhere:
-fde ground ./my-client-repo
+cronus ground ./my-client-repo
 ```
 
 ### Option B: Zero-Registry Standalone Tarball (`npm install -g`)
-Distribute `dist/packages/fde-0.1.0.tgz`. This tarball embeds all `@fde/*` modules and Cordis services directly into the CLI binary, so it installs globally without requiring private npm registries or external module resolution:
+Distribute `dist/packages/cronus-0.1.0.tgz`. This tarball embeds all `@cronus/*` modules and Cordis services directly into the CLI binary, so it installs globally without requiring private npm registries or external module resolution:
 
 ```bash
 # Global installation from tarball
-npm install -g dist/packages/fde-0.1.0.tgz
+npm install -g dist/packages/cronus-0.1.0.tgz
 
 # Or with pnpm:
-pnpm add -g dist/packages/fde-0.1.0.tgz
+pnpm add -g dist/packages/cronus-0.1.0.tgz
 
 # Verify installed CLI
-fde help
-fde ground ./my-client-repo
+cronus help
+cronus ground ./my-client-repo
 ```
 
 ---
@@ -67,48 +67,48 @@ The harness auto-detects API credentials from your environment or profile:
 
 ---
 
-## 4. Standard FDE Delivery Workflow
+## 4. Standard Cronus Delivery Workflow
 
 ```bash
 # Day 1: Run diagnostic health check on environment & toolchain
-fde doctor /path/to/client-app
+cronus doctor /path/to/client-app
 
 # Inspect workspace topology, routes, types, and VCS status
-fde status /path/to/client-app
+cronus status /path/to/client-app
 
-# Inspect active project configuration (fde.config.json)
-fde config /path/to/client-app
+# Inspect active project configuration (cronus.config.json)
+cronus config /path/to/client-app
 
 # Gate 1: Ingest & Ground client codebase AST topology
-fde ground /path/to/client-app
+cronus ground /path/to/client-app
 
 # Semantic AST Diff: map uncommitted changes to affected routes & types
-fde diff /path/to/client-app
+cronus diff /path/to/client-app
 
 # Gate 4: Run typecheck and automated test suite verification
-fde verify /path/to/client-app
+cronus verify /path/to/client-app
 
 # Autonomous Auto-Repair: iterate compile and test fixes via LLM
-fde fix /path/to/client-app 3
+cronus fix /path/to/client-app 3
 
 # Visual Delivery Dashboard: inspect AST, routes, types, signoff in browser
-fde dashboard /path/to/client-app 3030
+cronus dashboard /path/to/client-app 3030
 
 # Git Quality Gate Hook: install pre-push or pre-commit verification hook
-fde hook install pre-push /path/to/client-app
+cronus hook install pre-push /path/to/client-app
 
 # Gate 4: Generate client-facing evidence signoff report
-fde signoff "Implement Payment Webhook Idempotency" /path/to/client-app
+cronus signoff "Implement Payment Webhook Idempotency" /path/to/client-app
 
 # Continuous developer watch mode (with autonomous repair on save)
-fde watch /path/to/client-app --fix
+cronus watch /path/to/client-app --fix
 
 # CI/CD Quality Gate (emits GitHub Actions / GitLab annotations and summary)
-fde ci /path/to/client-app
+cronus ci /path/to/client-app
 
 # Inspect delivery velocity and reliability history metrics
-fde history /path/to/client-app
+cronus history /path/to/client-app
 
 # Full 4-Gate Delivery Loop (with automatic repair if Gate 4 fails)
-fde run "Migrate Auth to JWT Session Cookies" /path/to/client-app --fix
+cronus run "Migrate Auth to JWT Session Cookies" /path/to/client-app --fix
 ```

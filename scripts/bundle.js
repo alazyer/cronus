@@ -8,11 +8,11 @@ async function bundle() {
     fs.mkdirSync(outDir, { recursive: true })
   }
 
-  const outfile = path.join(outDir, 'fde.mjs')
-  console.log(`🔨 Bundling standalone FDE CLI to ${outfile}...`)
+  const outfile = path.join(outDir, 'cronus.mjs')
+  console.log(`🔨 Bundling standalone Cronus CLI to ${outfile}...`)
 
   await esbuild.build({
-    entryPoints: ['packages/harness-core/bin/fde.js'],
+    entryPoints: ['packages/cronus-core/bin/cronus.js'],
     bundle: true,
     platform: 'node',
     target: 'node20',

@@ -1,0 +1,9 @@
+{
+  "name": "cronus",
+  "version": "1.0",
+  "stages": [
+    "typecheck",
+    "test"
+  ],
+  "evidenceDir": ".cronus-evidence"
+}

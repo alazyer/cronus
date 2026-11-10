@@ -1,0 +1,27 @@
+{
+  "name": "@cronus/llm",
+  "version": "0.1.0",
+  "description": "Cronus LLM Engine: Multi-provider abstraction for DeepSeek, OpenAI, Anthropic, Ollama & custom endpoints",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cronus/guard": "workspace:*",
+    "cordis": "^4.0.0-rc.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.9",
+    "typescript": "^5.8.2"
+  }
+}
