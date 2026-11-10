@@ -1,5 +1,6 @@
 import { build } from 'esbuild'
 import fs from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,16 +12,42 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const packageRoot = path.join(root, 'packages', `cronus-${host}`)
 const outfile = path.join(packageRoot, 'dist/index.js')
 
-await build({
+const built = await build({
+  absWorkingDir: root,
   entryPoints: [path.join(packageRoot, 'src/index.ts')],
   outfile,
   bundle: true,
   platform: 'node',
   target: 'node20',
   format: 'esm',
+  metafile: true,
   legalComments: 'inline'
 })
+const notices = new Map()
+for (const input of Object.keys(built.metafile.inputs)) {
+  for (let dir = path.dirname(path.resolve(root, input)); dir !== root && path.dirname(dir) !== dir; dir = path.dirname(dir)) {
+    const manifest = path.join(dir, 'package.json')
+    if (!existsSync(manifest)) continue
+    const metadata = JSON.parse(await fs.readFile(manifest, 'utf8'))
+    if (typeof metadata.name !== 'string') continue
+    if (metadata.name.startsWith('@cronus/')) break
+    const id = `${metadata.name}@${metadata.version}`
+    if (notices.has(id)) break
+    const filename = (await fs.readdir(dir)).find(name => /^licen[cs]e(?:\.[\w.-]+)?$/i.test(name))
+    const vendor = id === '@opencode-ai/plugin@1.19.3' ? path.join(root, 'licenses/opencode-plugin-1.19.3.txt') : undefined
+    if (!filename && !vendor) throw new Error(`Missing redistribution notice for ${id}`)
+    notices.set(id, await fs.readFile(filename ? path.join(dir, filename) : vendor, 'utf8'))
+    break
+  }
+}
+if (notices.size > 0) {
+  const text = [...notices].sort(([a], [b]) => a.localeCompare(b)).map(([id, license]) => `${id}\n${license}`).join('\n\n')
+  await fs.appendFile(outfile, `\n/* Third-party redistribution notices:\n${text.replaceAll('*/', '* /')}\n*/\n`)
+}
 const distribution = path.join(root, 'dist/plugins', host, 'index.mjs')
 await fs.mkdir(path.dirname(distribution), { recursive: true })
 await fs.copyFile(outfile, distribution)
+const coreAsset = path.join(root, 'packages/cronus-core/dist/plugins', host, 'index.mjs')
+await fs.mkdir(path.dirname(coreAsset), { recursive: true })
+await fs.copyFile(outfile, coreAsset)
 console.log(`Built self-contained Cronus ${host} native plugin`)

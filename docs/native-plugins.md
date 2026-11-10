@@ -1,0 +1,245 @@
+# Native Cronus delivery
+
+Cronus runs inside the existing coding harness. The host owns the model,
+conversation and tool execution; Cronus owns delivery transitions and current
+verification evidence. Plugin mode never starts the standalone repair agent or
+loads separate model credentials.
+
+This is an opt-in, local L1/L2 workflow. It does not commit, push, create a PR,
+merge or deploy. A successful local signoff is not a production permit.
+See [host compatibility and probe evidence](host-compatibility.md) for tested
+interfaces and limitations.
+
+## Installation
+
+The packaged CLI includes all three self-contained payloads. Installation is a
+read-only preview until `--apply`; uninstall is also preview-first.
+
+```sh
+cronus plugin install pi --project /path/to/repo
+cronus plugin install pi --project /path/to/repo --apply
+cronus plugin doctor pi --project /path/to/repo
+cronus plugin uninstall pi --project /path/to/repo --apply
+
+cronus plugin install opencode --project /path/to/repo --apply
+```
+
+Project files are `.pi/extensions/cronus.js` and
+`.opencode/plugins/cronus.js`. `.mjs` is not autodiscovered at these host pins.
+Existing host JSON/JSONC is never rewritten. Installations have hash-based
+ownership records: unowned targets, symlinked discovery paths and subsequent
+user edits are conflicts, not permission to overwrite/delete. Failed writes
+roll back only files changed by that operation. Uninstall preserves other
+plugins, host settings and delivery evidence.
+
+User scope is explicit and requires an **existing native directory**, not an
+inferred home location:
+
+```sh
+cronus plugin install pi --scope user --config-dir /path/to/pi-agent --apply
+cronus plugin install opencode --scope user --config-dir /path/to/opencode-config --apply
+```
+
+Pi writes `extensions/cronus.js`; OpenCode writes `plugins/cronus.js` beneath
+that directory. Cronus does not change host search paths. Select the directory
+your host actually uses.
+
+DSH requires an existing named native profile:
+
+```sh
+cronus plugin install dsh --profile work --config-dir /path/to/DSH_HOME
+cronus plugin install dsh --profile work --config-dir /path/to/DSH_HOME --apply
+DSH_HOME=/path/to/DSH_HOME dsh --profile work
+```
+
+This owns the profile's `cordis.patch.yml` **only if absent or already
+Cronus-owned**, and loads an absolute self-contained module from its `.cronus`
+directory through the native profile loader. If a user patch already exists,
+installation refuses it. Use explicit `--overlay` instead; the returned
+`activation.args` includes the generated `--patch` path. Pass that flag on each
+launch; an overlay is not automatic persistent profile registration. Do not
+silently replace an existing native patch or switch an rc.5 host to rc.7.
+
+Use the same scope/profile/overlay options for uninstall. Release or settle
+managed work before plugin maintenance, then restart the host. File installation
+does not hot-reload, stop the host, or upgrade its runtime. `plugin doctor`
+checks ownership, expected payload, current Node and exact CLI version only;
+it does not execute live hooks or certify arbitrary plugin composition.
+See [distribution](../DISTRIBUTION.md) for packaged assets and runtime limits.
+
+## Project policy
+
+Create `cronus.native.json` in a Git worktree. Scope explicit product inputs;
+map each acceptance criterion to an intentionally selected check.
+
+```json
+{
+  "requirements": "SPEC.md",
+  "scope": ["src", "test", "package.json"],
+  "checkInputs": ["package.json", "pnpm-lock.yaml", "vitest.config.ts", "test"],
+  "checks": [
+    {
+      "id": "test-ac1",
+      "description": "AC1: reject duplicate requests without repeating the side effect",
+      "command": "pnpm exec vitest run test/idempotency.spec.ts"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "AC1",
+      "description": "Duplicate requests do not repeat the side effect",
+      "checkIds": ["test-ac1"]
+    }
+  ],
+  "protectedPaths": ["secrets"],
+  "evidenceDir": ".cronus-evidence"
+}
+```
+
+Paths are worktree-relative, explicit files/directories rather than glob
+patterns. Symlinked inputs, whole-worktree scope, protected metadata, and output
+paths overlapping inputs are refused. Missing scoped inputs are fingerprinted
+as absent; unreadable inputs fail explicitly. Requirements must exist.
+
+`checkInputs` identifies executable definitions/configuration requiring renewed
+human authorization after edits. Include the scripts and lockfiles your checks
+actually depend on. Dependencies imported by checks are still executable code:
+this declaration is a trust boundary, not a sandbox or proof of complete
+dependency discovery. A configured command is only as meaningful as the checks
+the project owner selected.
+
+## Managed workflow
+
+Launch at the Git worktree root. Pi's native bash has no per-call cwd option;
+subdirectory checks are blocked rather than credited to the wrong root.
+Human-native commands and model tools are separate authority channels.
+The slash commands below apply to **Pi and DSH**.
+
+1. Human runs `/cronus start L1` or `/cronus start L2`. This approves the selected
+   project policy, never the standalone L3 default.
+2. Agent uses `cronus_plan`, providing the current `expectedRevision` and a scoped
+   plan. Human reviews its artifact, then runs `/cronus approve <revision>`.
+3. Agent edits through scoped native tools and calls `cronus_implemented`.
+4. Agent calls `cronus_verify`, then executes each exact requested command through
+   the host's normal shell tool at the worktree root. Host permissions still
+   apply. A denied or unexecuted command is not successful verification.
+5. L2 additionally requires current requirement, correctness and security review.
+   The native baseline uses human review:
+   `/cronus review <dimension> <pass|fail> <revision> <notes>`.
+6. Agent calls `cronus_finalize`. Only structured `success: true` means the
+   requested local endpoint is achieved.
+
+Every transition tool takes `expectedRevision`; refresh it with `cronus_status`.
+`cronus_plan` also takes `content`. `operationId` may be supplied for retry
+idempotency. Reusing an operation ID with different inputs is an error.
+The six common model-facing tools cannot start a run, authorize a plan, waive
+reviews or submit trusted check outcomes.
+
+**OpenCode controls:** request `cronus_control` with the equivalent command
+string, for example `{"command":"start L1"}` or `{"command":"approve 1"}`.
+The human inspects the policy/plan/revision and grants a **native allow-once**
+permission. The adapter matches native asked/replied events by session,
+message, call, nonce, exact scope and request ID, and rechecks scope after the
+decision. Scope includes requirement/input fingerprints for start. Automatic
+allow, permanent allow, denial, missing/mismatched receipts, changed scope and
+aborted prompts cannot authorize a transition. Cronus narrows only its new
+permission to `ask` when safe and preserves explicit denies.
+
+OpenCode slash hooks have no verified human-only/handled-result channel.
+Cronus neither authorizes from them nor hijacks an existing `/cronus` command.
+All `/cronus` recovery/review/check-approval instructions here mean equivalent
+`cronus_control` requests on OpenCode. A model's request is not its approval.
+The native control API and clients capable of replying to permissions are
+trusted host authority, not an OS-level proof of who clicked.
+
+If check scripts/configuration change, inspect those changes and run
+`/cronus approve-checks <revision>`, then request fresh verification.
+Ordinary code changes invalidate affected evidence without being mistaken for
+requirement changes. Changed requirements or policy require a reconciled new
+run; the old requirement fingerprint is retained.
+
+## Status, restart and cancellation
+
+`/cronus status` or `cronus_status` returns stage, revision, blockers, check/AC
+outcomes, current input digest and next required work. Evidence lives beneath
+`.cronus-evidence/runs/<run-id>/`, or the approved custom evidence directory.
+Keep generated evidence out of product input scope and normal source commits.
+
+One canonical worktree has one writer, even if hosts choose different evidence
+directories. Other worktrees are independent. Ownership is not stolen based
+only on a timer or PID.
+
+Use `/cronus release` when idle to leave a recoverable run and restore ordinary
+host behavior. A later host/session needs human `/cronus resume`.
+If interruption left execution uncertain, inspect stopped work and side effects,
+then use `/cronus reconcile <revision>` before requesting new checks. Recovery
+does not automatically replay uncertain commands.
+
+Use `/cronus cancel` or `cronus_cancel` to request cancellation. If native work
+is running, status remains `cancelling` until a terminal host result arrives;
+use the host's native stop control. Cronus does not kill unrelated processes or
+claim that a cooperative cancellation request has already stopped execution.
+Developer changes are preserved. Unloading while idle releases ownership without
+cancelling the run. Pending native checks must settle before unloading/reloading;
+otherwise shutdown reports retained ownership and requires explicit recovery,
+not automatic replay or same-process lock stealing.
+
+## Assurances and limits
+
+PASS/FAIL/UNVERIFIED are evidence outcomes, not statements inferred from agent
+prose. Check evidence comes from bound native invocation/result events. Changing
+approved inputs invalidates current signoff. A historical artifact identifies
+its input revision; it is not proof that later edits are verified.
+
+L2 review is not the existing CLI's heuristic scan renamed as independent
+agents. Separate-context review requires a host bridge that can establish its
+provenance and tool constraints. Without that bridge, use explicit human review;
+self-review alone cannot satisfy independent review.
+
+Native hooks protect supported routes in a cooperative trusted host. Extensions,
+verification scripts and the user share OS permissions. Shell commands are
+restricted to the pending approved checks during a managed run, but those
+scripts can execute arbitrary code. Plugin guards are not OS isolation.
+Recursive content searches over protected metadata or protected descendants
+are blocked; narrow the search path instead. Directory listings remain allowed.
+Other extensions' argument mutation and unsupported execution routes limit
+assurance; see the host-specific compatibility record.
+Do not expose a host's control/permission APIs to untrusted clients or scripts.
+There is no isolation against code already granted the host's OS privileges.
+
+Outside an explicitly active run, Cronus does not govern ordinary sessions.
+Unsupported tools/capabilities inside a managed run produce visible blockers,
+not silent downgrade. Logs are locally bounded and common credential-shaped
+fields redacted; review artifacts before sharing them externally.
+
+The current run baseline stores approved scoped-content fingerprints, not an
+initial Git dirty/untracked attribution inventory. Host capability assurance
+comes from the exact-version integration record and per-invocation proof, not
+an automatic host-wide discovery scan at activation. These narrower guarantees
+supersede neither Git review nor the documented host compatibility boundary.
+
+## Reproducing native integration evidence
+
+Build all packages before the test suite. Pi's tests use its actual SDK loader
+and native dispatcher, with synthetic assistant messages rather than a model.
+DSH needs the inspected built rc.5 checkout. OpenCode needs CLI `1.19.3` and the
+isolated probe dependency bootstrap:
+
+```sh
+rtk proxy pnpm run build
+rtk proxy pnpm test
+rtk proxy env DSH_PROBE_SOURCE=/path/to/inspected/dsh node scripts/smoke-dsh.js
+rtk proxy env DSH_PROBE_SOURCE=/path/to/inspected/dsh node scripts/smoke-dsh.js --l2
+rtk proxy npm install --prefix .task-journal/native-plugins/probes --workspaces=false --ignore-scripts --no-audit --no-fund
+rtk proxy node scripts/smoke-opencode.js
+rtk proxy node scripts/smoke-opencode.js --l2
+rtk proxy node scripts/smoke-opencode.js --auto-allow
+rtk proxy pnpm run pack
+```
+
+DSH exercises actual native profile install/load/uninstall, scoped commands,
+guards and real bash with a minimal agent/session fixture, not a complete model
+turn. OpenCode discovers the emitted plugin and drives the real tool/permission
+pipeline using localhost scripted-provider responses and native permission API
+replies. These are keyless integration fixtures, not a remote-LLM or real-human-
+UI certification. No installed host or global config is changed.

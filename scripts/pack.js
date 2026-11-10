@@ -1,6 +1,9 @@
-import { execSync } from 'node:child_process'
+import assert from 'node:assert/strict'
+import { execSync, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 async function pack() {
   console.log('🚀 [Packaging Engine] Starting distribution build & pack...')
@@ -23,26 +26,38 @@ async function pack() {
   console.log('\n🔨 Step 2: Creating standalone CLI bundle...')
   execSync('node scripts/bundle.js', { stdio: 'inherit', cwd: rootDir })
 
-  // 3. Create standalone distributable npm package (self-contained, zero-registry required)
+  // 3. Include self-contained native adapters alongside the legacy CLI.
   console.log('\n🎁 Step 3: Generating standalone CLI distributable tarball (cronus-0.1.0.tgz)...')
   fs.copyFileSync(path.join(distBinDir, 'cronus.mjs'), path.join(stagingDir, 'bin', 'cronus.mjs'))
   fs.chmodSync(path.join(stagingDir, 'bin', 'cronus.mjs'), 0o755)
+  const hosts = ['pi', 'dsh', 'opencode']
+  for (const host of hosts) {
+    const pluginDir = path.join(stagingDir, 'plugins', host)
+    fs.mkdirSync(pluginDir, { recursive: true })
+    fs.copyFileSync(path.join(distDir, 'plugins', host, 'index.mjs'), path.join(pluginDir, 'index.mjs'))
+  }
+  fs.mkdirSync(path.join(stagingDir, 'docs'), { recursive: true })
+  for (const file of ['native-plugins.md', 'host-compatibility.md']) {
+    fs.copyFileSync(path.join(rootDir, 'docs', file), path.join(stagingDir, 'docs', file))
+  }
 
   if (fs.existsSync(path.resolve(rootDir, 'DISTRIBUTION.md'))) {
     fs.copyFileSync(path.resolve(rootDir, 'DISTRIBUTION.md'), path.join(stagingDir, 'README.md'))
+    fs.copyFileSync(path.resolve(rootDir, 'DISTRIBUTION.md'), path.join(stagingDir, 'DISTRIBUTION.md'))
   }
 
   const standalonePkgJson = {
     name: 'cronus',
     version: '0.1.0',
-    description: 'Cronus Full-Chain SDLC Harness CLI (Self-Contained Distribution)',
+    description: 'Cronus local delivery governance, native plugins and legacy standalone CLI',
     type: 'module',
     bin: {
       cronus: './bin/cronus.mjs'
     },
-    files: ['bin/cronus.mjs', 'README.md'],
+    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`)],
+    engines: { node: '>=20' },
     dependencies: {
-      typescript: '^5.8.2'
+      typescript: JSON.parse(fs.readFileSync(path.join(rootDir, 'node_modules/typescript/package.json'), 'utf8')).version
     }
   }
 
@@ -65,41 +80,71 @@ async function pack() {
     'cronus-repo-intel',
     'cronus-evidence',
     'cronus-llm',
-    'cronus-core'
+    'cronus-core',
+    'cronus-pi',
+    'cronus-dsh',
+    'cronus-opencode'
   ]
 
   for (const pkg of packages) {
     const pkgDir = path.resolve(rootDir, 'packages', pkg)
-    if (fs.existsSync(pkgDir)) {
-      execSync(`pnpm pack --pack-destination "${distPackagesDir}"`, {
-        stdio: 'inherit',
-        cwd: pkgDir
-      })
-    }
+    if (!fs.existsSync(pkgDir)) throw new Error(`Missing distribution package: ${pkg}`)
+    execSync(`pnpm pack --pack-destination "${distPackagesDir}"`, {
+      stdio: 'inherit',
+      cwd: pkgDir
+    })
   }
 
   // 5. Smoke test: Actually install and execute cronus-0.1.0.tgz in clean temp environment
   console.log('\n🧪 Step 5: Smoke testing clean npm install of cronus-0.1.0.tgz...')
-  const tempInstallDir = path.resolve(distDir, '.smoke-test-install')
-  fs.rmSync(tempInstallDir, { recursive: true, force: true })
-  fs.mkdirSync(tempInstallDir, { recursive: true })
-
-  const tarballPath = path.join(distPackagesDir, 'cronus-0.1.0.tgz')
-  execSync(`npm install -g --prefix "${tempInstallDir}" "${tarballPath}"`, {
-    stdio: 'ignore'
-  })
-
-  const installedCronusBin = path.join(tempInstallDir, 'bin', 'cronus')
-  const testOutput = execSync(`"${installedCronusBin}" ground examples/mock-client`, {
-    encoding: 'utf-8',
-    cwd: rootDir
-  })
-
-  if (!testOutput.includes('Gate 1')) {
-    throw new Error('Smoke test failed: binary output did not contain Gate 1 grounding')
+  const smoke = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pack-')))
+  try {
+    const prefix = path.join(smoke, 'cli')
+    execFileSync('npm', ['install', '-g', '--prefix', prefix, path.join(distPackagesDir, 'cronus-0.1.0.tgz'), '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
+    const installedCronusBin = path.join(prefix, 'bin', 'cronus')
+    const worktree = path.join(smoke, 'worktree')
+    fs.mkdirSync(path.join(worktree, '.git'), { recursive: true })
+    fs.writeFileSync(path.join(worktree, 'package.json'), '{"type":"commonjs"}')
+    fs.writeFileSync(path.join(worktree, 'index.ts'), 'export const value: number = 2;\n')
+    const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree })
+    assert.ok(invoke(['ground', worktree]).includes('Gate 1'), 'Legacy grounding must remain available')
+    fs.writeFileSync(path.join(worktree, 'cronus.config.json'), '{invalid legacy config')
+    for (const host of ['pi', 'opencode']) {
+      const args = ['plugin', 'install', host, '--project', worktree]
+      const preview = JSON.parse(invoke(args))
+      assert.equal(preview.apply, false)
+      assert.equal(fs.existsSync(preview.files[0]), false)
+      const installed = JSON.parse(invoke([...args, '--apply']))
+      assert.equal(fs.readFileSync(installed.files[0], 'utf8'), fs.readFileSync(path.join(distDir, 'plugins', host, 'index.mjs'), 'utf8'))
+      if (host === 'pi') {
+        const sdk = path.join(rootDir, 'packages/cronus-pi/node_modules/@earendil-works/pi-coding-agent')
+        const entry = JSON.parse(fs.readFileSync(path.join(sdk, 'package.json'), 'utf8')).exports['.'].import
+        const { discoverAndLoadExtensions } = await import(pathToFileURL(path.resolve(sdk, entry)).href)
+        const agent = path.join(smoke, 'pi-agent')
+        fs.mkdirSync(agent)
+        const loaded = await discoverAndLoadExtensions([], worktree, agent)
+        assert.deepEqual(loaded.errors, [])
+        assert.equal(loaded.extensions.length, 1)
+        assert.ok(loaded.extensions[0].commands.has('cronus'))
+      }
+      invoke(['plugin', 'uninstall', host, '--project', worktree, '--apply'])
+      assert.equal(fs.existsSync(installed.files[0]), false)
+    }
+    for (const host of hosts) {
+      const fixture = path.join(smoke, host)
+      fs.mkdirSync(fixture)
+      fs.writeFileSync(path.join(fixture, 'package.json'), '{"private":true}')
+      execFileSync('npm', ['install', '--offline', '--prefix', fixture, path.join(distPackagesDir, `cronus-${host}-0.1.0.tgz`), '--workspaces=false', '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
+      const packageDir = path.join(fixture, 'node_modules/@cronus', host)
+      const metadata = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'))
+      assert.deepEqual(Object.keys(metadata.dependencies ?? {}), [], `${host} must not resolve private runtime dependencies`)
+      const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
+      assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
+    }
+    console.log('Clean installed CLI previews/applies/uninstalls native files without legacy config or model initialization; installed Pi asset autodiscovers in a CommonJS project. All three adapter tarballs install offline and import without workspace runtime dependencies.')
+  } finally {
+    fs.rmSync(smoke, { recursive: true, force: true })
   }
-
-  fs.rmSync(tempInstallDir, { recursive: true, force: true })
 
   const generatedTarballs = fs.readdirSync(distPackagesDir).filter(f => f.endsWith('.tgz'))
 
@@ -107,7 +152,7 @@ async function pack() {
   console.log('✅ Packaging complete! Ready for Cronus distribution.')
   console.log('==================================================')
   console.log(`📁 Standalone Executable: dist/bin/cronus.mjs`)
-  console.log(`📦 Primary Tarball (Zero-Registry): dist/packages/cronus-0.1.0.tgz`)
+  console.log(`📦 Primary Tarball (no private registry): dist/packages/cronus-0.1.0.tgz`)
   console.log(`📦 All Tarballs in dist/packages/ (${generatedTarballs.length} packages):`)
   for (const t of generatedTarballs) {
     const size = (fs.statSync(path.join(distPackagesDir, t)).size / 1024).toFixed(1)

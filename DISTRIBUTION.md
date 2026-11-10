@@ -1,114 +1,68 @@
-# Cronus SDLC Harness: Distribution & Deployment Guide
+# Cronus distribution
 
-This guide describes how to package, distribute, and execute the **Cronus Full-Chain SDLC Harness** across client engineering engagements.
+Run `pnpm run pack` from the repository root with Node
+`^22.19.0 || >=24.0.0`. It builds all packages, bundles the legacy CLI, copies
+self-contained native adapters and produces ten tarballs in `dist/packages/`.
 
----
+The packaging smoke installs the actual standalone tarball into an isolated
+prefix, checks native preview/apply/uninstall and Pi autodiscovery, and installs
+all three adapter tarballs **offline** without workspace/private runtime
+dependencies. It never changes installed hosts or your global host settings.
 
-## 1. Quick Packaging Command
-
-From the root of this repository, run:
-
-```bash
-pnpm run pack
-```
-
-This automates:
-1. Workspace compilation (`tsc -b`).
-2. Bundling standalone executable CLI to `dist/bin/cronus.mjs`.
-3. Generating distribution tarballs in `dist/packages/` for `@cronus/*`.
-4. Automated smoke testing against the mock client workspace.
-
----
-
-## 2. Distribution Formats
-
-### Option A: Standalone Zero-Dependency Executable (`dist/bin/cronus.mjs`)
-Distribute `cronus.mjs` directly to any developer machine with Node.js >= 20.
+## Standalone CLI plus native assets
 
 ```bash
-# Direct execution
-node path/to/dist/bin/cronus.mjs help
-
-# Or make executable globally:
-sudo cp dist/bin/cronus.mjs /usr/local/bin/cronus
-chmod +x /usr/local/bin/cronus
-
-# Then run anywhere:
-cronus ground ./my-client-repo
+npm install -g ./dist/packages/cronus-0.1.0.tgz
+cronus plugin help
+cronus plugin install pi --project /path/to/repo
+cronus plugin install pi --project /path/to/repo --apply
 ```
 
-### Option B: Zero-Registry Standalone Tarball (`npm install -g`)
-Distribute `dist/packages/cronus-0.1.0.tgz`. This tarball embeds all `@cronus/*` modules and Cordis services directly into the CLI binary, so it installs globally without requiring private npm registries or external module resolution:
+The tarball includes `bin/cronus.mjs` and `plugins/{pi,dsh,opencode}/index.mjs`.
+All internal Cronus modules are embedded. The legacy CLI still depends on the
+public `typescript` package, pinned to the build's version: this is **no-private-
+registry**, not a zero-dependency or fully offline standalone installation.
+The standalone bundle targets Node 20; native host runtime requirements can be
+stricter. Verification here used Node 24.14.0, not every declared engine version.
 
-```bash
-# Global installation from tarball
-npm install -g dist/packages/cronus-0.1.0.tgz
+When distributing loose files, preserve sibling `bin/` and `plugins/` layout
+and make TypeScript available to the CLI. Copying only `cronus.mjs` omits plugin
+payloads. Native payloads are copied into host-owned discovery locations; they
+never point back into this source workspace.
 
-# Or with pnpm:
-pnpm add -g dist/packages/cronus-0.1.0.tgz
+## Native packages
 
-# Verify installed CLI
-cronus help
-cronus ground ./my-client-repo
-```
+| Tarball | Native registration | Exact host target |
+| --- | --- | --- |
+| `cronus-pi-0.1.0.tgz` | Pi `pi.extensions` manifest; bundled `dist/index.js` | Pi coding agent `1.5.1`, Node `>=22.19.0` |
+| `cronus-dsh-0.1.0.tgz` | DSH `dsh.bundle.patch` manifest and `cordis.patch.yml` | Local DSH rc.5 snapshot; Node `^22.19.0 || >=24.0.0` |
+| `cronus-opencode-0.1.0.tgz` | Default plugin factory in bundled `dist/index.js` | OpenCode/SDK `1.19.3`, host-provided Bun runtime |
 
----
+These packages contain no second harness runtime or model client. Host SDK
+types are development dependencies; schema helpers and the governance kernel
+are bundled. Other `@cronus/*` tarballs are internal modular distributions,
+not the offline standalone entry point.
 
-## 3. Environment & LLM Provider Setup
+For safe project/user/profile file installation, rollback, diagnostics and
+owned uninstall use the packaged CLI and [native plugin guide](docs/native-plugins.md).
+User scope requires both `--scope user` and an explicit native `--config-dir`.
+DSH requires an existing explicit `--profile NAME --config-dir DSH_HOME`.
+Existing user patches/configuration are not overwritten or silently merged.
 
-The harness auto-detects API credentials from your environment or profile:
+**DSH limitation:** rc.5 host packages return E404 on npm. A clean adapter
+tarball installation is not a clean DSH-host installation claim. The actual
+local rc.5 profile/Loader is exercised; rc.7 runtime is not certified.
 
-| Provider | Environment Variable | Default Model |
-| :--- | :--- | :--- |
-| **DeepSeek** | `DEEPSEEK_API_KEY` | `deepseek-chat` / `deepseek-reasoner` |
-| **OpenAI** | `OPENAI_API_KEY` | `gpt-4o` |
-| **Anthropic** | `ANTHROPIC_API_KEY` | `claude-3-5-sonnet-20241022` |
-| **Ollama (Local)** | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` (`qwen2.5-coder`) |
+## Native delivery versus legacy standalone
 
----
+Native mode uses the host's credentials and normal tools. Do not configure a
+separate Cronus model provider. Native commands install without creating the
+legacy Cordis kernel, reading its project configuration, or starting repair.
+Current endpoints are local L1 verification and L2 human-reviewed completion.
+No push, PR, hosted-CI success, release or deployment is automated.
 
-## 4. Standard Cronus Delivery Workflow
-
-```bash
-# Day 1: Run diagnostic health check on environment & toolchain
-cronus doctor /path/to/client-app
-
-# Inspect workspace topology, routes, types, and VCS status
-cronus status /path/to/client-app
-
-# Inspect active project configuration (cronus.config.json)
-cronus config /path/to/client-app
-
-# Gate 1: Ingest & Ground client codebase AST topology
-cronus ground /path/to/client-app
-
-# Semantic AST Diff: map uncommitted changes to affected routes & types
-cronus diff /path/to/client-app
-
-# Gate 4: Run typecheck and automated test suite verification
-cronus verify /path/to/client-app
-
-# Autonomous Auto-Repair: iterate compile and test fixes via LLM
-cronus fix /path/to/client-app 3
-
-# Visual Delivery Dashboard: inspect AST, routes, types, signoff in browser
-cronus dashboard /path/to/client-app 3030
-
-# Git Quality Gate Hook: install pre-push or pre-commit verification hook
-cronus hook install pre-push /path/to/client-app
-
-# Gate 4: Generate client-facing evidence signoff report
-cronus signoff "Implement Payment Webhook Idempotency" /path/to/client-app
-
-# Continuous developer watch mode (with autonomous repair on save)
-cronus watch /path/to/client-app --fix
-
-# CI/CD Quality Gate (emits GitHub Actions / GitLab annotations and summary)
-cronus ci /path/to/client-app
-
-# Inspect delivery velocity and reliability history metrics
-cronus history /path/to/client-app
-
-# Full 4-Gate Delivery Loop (with automatic repair if Gate 4 fails)
-cronus run "Migrate Auth to JWT Session Cookies" /path/to/client-app --fix
-```
+The standalone `ground`, `verify`, `fix`, `run`, dashboard and CI commands remain
+a separate compatibility path. Only that legacy model/repair path uses
+`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OLLAMA_BASE_URL`.
+Legacy review is heuristic, not independent-agent review. See
+[host compatibility](docs/host-compatibility.md) for precise evidence and limits.

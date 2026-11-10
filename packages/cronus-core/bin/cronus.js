@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { nativePluginCommand, PLUGIN_HELP } from '../dist/plugin-command.js'
 import { createCronusKernel } from '../dist/kernel.js'
 import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
 import { AutoRepairEngine } from '../dist/auto-repair.js'
@@ -17,6 +19,20 @@ import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
 async function main() {
   const args = process.argv.slice(2)
   const command = args[0] || 'help'
+
+  if (command === 'plugin') {
+    if (!args[1] || args[1] === 'help' || args[1] === '--help') {
+      console.log(PLUGIN_HELP)
+      return
+    }
+    const bin = path.dirname(fileURLToPath(import.meta.url))
+    const result = nativePluginCommand(args.slice(1), {
+      cwd: process.cwd(), assetDirectories: [path.resolve(bin, '../plugins'), path.resolve(bin, '../dist/plugins')]
+    })
+    console.log(JSON.stringify(result, null, 2))
+    if ('ok' in result && !result.ok) process.exitCode = 1
+    return
+  }
 
   const kernel = await createCronusKernel()
   const pipeline = new DeliveryPipeline(kernel)
@@ -281,6 +297,7 @@ async function main() {
 Cronus SDLC Harness CLI (Cordis Micro-Kernel)
 
 Usage:
+  cronus plugin help                    Native Pi/DSH/OpenCode install, uninstall and doctor
   cronus init [targetDir]                Initialize Cronus config (cronus.config.json) & git hook
   cronus doctor [targetDir]              Diagnose environment, runtime, VCS, and LLM readiness
   cronus status [targetDir]              Inspect project overview, routes, audit & signoff status

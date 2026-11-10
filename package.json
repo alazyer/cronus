@@ -4,6 +4,7 @@
   "description": "Cronus Full-Chain SDLC Harness on Cordis micro-kernel",
   "private": true,
   "type": "module",
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
   "scripts": {
     "build": "pnpm -r run build",
     "bundle": "node scripts/bundle.js",

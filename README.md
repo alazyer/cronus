@@ -1,14 +1,21 @@
-# Cronus Full-Chain SDLC Harness
+# Cronus Delivery Governance
 
-Autonomous Full-Chain SDLC delivery engine built on top of **DeepSeek Harness (`dsh`)** and **Cordis micro-kernel architecture**.
+Native delivery plugins for **Pi, DSH and OpenCode**, backed by one host-neutral
+governance kernel. Your harness owns the model, credentials, conversation and
+tools; Cronus owns approvals, durable run state and evidence-backed completion.
 
-Designed for high-velocity, zero-regression software delivery in client-facing enterprise environments, specializing in full-stack TypeScript projects (Next.js/React frontend, Node.js/NestJS/Fastify backend).
+The legacy standalone CLI remains available. It uses Cronus's own unscoped
+Cordis kernel, not an embedded DSH runtime. Native mode never launches a second
+agent/model loop.
 
 ---
 
 ## Quick Navigation
 * [Master Architecture & Phased Roadmap](./PLAN.md)
 * [Distribution & Deployment Guide](./DISTRIBUTION.md)
+* [Native Plugin Installation & Workflow](./docs/native-plugins.md)
+* [Exact Host Contracts & Limitations](./docs/host-compatibility.md)
+* [Native Plugin Design & Self-Grilling](./docs/plans/native-harness-plugins.md)
 * [DSH Profiles](./profiles/)
 * [Client Injection Templates](./templates/)
 * [Mock Client Example](./examples/mock-client/)
@@ -16,7 +23,45 @@ Designed for high-velocity, zero-regression software delivery in client-facing e
 
 ---
 
-## Core SDLC Gates
+## Native plugins (local L1/L2 preview)
+
+Install the packaged CLI, then preview and explicitly apply a native plugin:
+
+```bash
+cronus plugin install pi --project /path/to/repo
+cronus plugin install pi --project /path/to/repo --apply
+cronus plugin doctor pi --project /path/to/repo
+
+cronus plugin install opencode --project /path/to/repo --apply
+```
+
+Create `cronus.native.json` with frozen requirements, explicit product/check
+inputs and acceptance-criterion-to-check mappings. In Pi/DSH, start with human
+`/cronus start L1`; the agent proposes a plan and waits for `/cronus approve
+<revision>`. OpenCode uses `cronus_control` plus a matching native **manual
+allow-once** permission decision, not slash-command provenance or automatic
+allow. See the [complete workflow](./docs/native-plugins.md).
+
+| Host | Exact integration target | Installation |
+| --- | --- | --- |
+| Pi | Coding agent `1.5.1`, TypeBox `1.3.27` | Project `.pi/extensions/cronus.js`, or explicit user agent directory |
+| DSH | Local `0.1.0-rc.5`, source snapshot recorded in compatibility docs | Explicit existing named native profile; owned profile patch or explicit overlay |
+| OpenCode | CLI/plugin SDK `1.19.3` | Project `.opencode/plugins/cronus.js`, or explicit user config directory |
+
+Real keyless native flows exercise scoped edits, shell denial, actual checks
+and L1 completion. This is not a remote-model/autonomous-delivery certification.
+DSH rc.5 is unpublished on npm; rc.7 runtime compatibility is not claimed.
+Source development requires Node `^22.19.0 || >=24.0.0`; host runtime
+requirements still apply.
+
+Native success means `local_verified` (L1) or `review_completed` (L2).
+L2 currently uses explicit human reviews; independent-agent review dispatch is
+not implemented. No commit, push, PR, hosted-CI result, merge or deployment is
+implied. Missing/stale evidence blocks completion. Unknown tools are denied
+inside managed runs; unrelated sessions remain unmanaged. Host plugins,
+approved scripts and control APIs are trusted, not OS-isolated.
+
+## Legacy standalone SDLC gates
 
 ```mermaid
 flowchart LR
@@ -38,6 +83,7 @@ flowchart LR
 
 | Command | Description |
 | :--- | :--- |
+| `cronus plugin install\|uninstall\|doctor <pi\|dsh\|opencode>` | Native file installation/ownership diagnostics; read-only preview unless `--apply` |
 | `cronus doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
 | `cronus status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
 | `cronus config [targetDir]` | Display active Cronus configuration merged from `cronus.config.json` |
@@ -49,11 +95,11 @@ flowchart LR
 | `cronus diff [targetDir]` | Semantic AST diff mapping uncommitted changes to affected routes & types |
 | `cronus plan <goal> [targetDir]` | Formulate ADR and vertical slice delivery roadmap |
 | `cronus audit [targetDir]` | Pre-flight audit checking for leaked credentials or protected paths |
-| `cronus verify [targetDir]` | Run `tsc --noEmit`, linter, and test suites |
+| `cronus verify [targetDir]` | Run configured mandatory checks; missing or empty checks cannot pass |
 | `cronus fix [targetDir] [retries]` | Autonomous compile & test auto-repair loop driven by LLM |
 | `cronus dashboard [targetDir] [port]` | Launch local interactive Web UI dashboard (default port 3030) |
 | `cronus hook [install\|uninstall] [type]` | Install/uninstall Git quality gate hook (`pre-push` or `pre-commit`) |
-| `cronus review [targetDir]` | Run 3-angle adversarial code review (Requirement, Correctness, Security) |
+| `cronus review [targetDir]` | Changed-scope heuristic requirement/correctness/security scan; not independent review |
 | `cronus signoff <goal> [targetDir]` | Execute Gate 4 and compile client `DELIVERY_SIGNOFF.md` |
 | `cronus run <goal> [targetDir] [--level L1..L5] [--fix]` | Execute complete SDLC delivery loop with autonomy level boundaries |
 
@@ -61,23 +107,24 @@ flowchart LR
 
 ## L1–L5 Delivery Autonomy Levels
 
-Inspired by Joycode 2.0 delivery boundaries, Cronus defines five explicit termination points:
+The legacy CLI exposes five gating/reporting endpoints. These are not native
+plugin capabilities or evidence of remote delivery actions:
 
 | Level | Name | Scope & Boundary | Terminal Artifact |
 | :--- | :--- | :--- | :--- |
 | **L1** | Local Development | Implement code and run local verification. Remains local. | Local verified code |
-| **L2** | Code Review | L1 + Multi-angle adversarial review (Requirement, Correctness, Security). | Review verdict |
-| **L3** | PR / Push Ready | L2 + Spec Freshness re-check + atomic git commit and PR artifact. (Default) | `.cronus-evidence/PR_READY.md` |
-| **L4** | CI Verification | L3 + Headless CI gate, secret auditing, and static analysis verification. | `.cronus-evidence/ci-report.json` |
-| **L5** | Release Signoff | L4 + Final client signoff bundle and release candidate packaging. | `.cronus-evidence/DELIVERY_SIGNOFF.md` |
+| **L2** | Code Review | L1 + local heuristic review, not independent-agent review. | Review verdict |
+| **L3** | PR Readiness Report | L2 + requirement freshness and local readiness artifact. No commit, push or PR creation. (Legacy default) | `.cronus-evidence/PR_READY.md` |
+| **L4** | Local CI Checks | L3 + local CI runner; not a hosted CI provider's result. | `.cronus-evidence/ci-report.json` |
+| **L5** | Local Signoff | L4 + evidence report; not release approval or deployment. | `.cronus-evidence/DELIVERY_SIGNOFF.md` |
 
 ---
 
 ## Architectural Enhancements
 
-* **Spec Freshness Engine (`SpecFreshnessEngine`):** Computes SHA-256 fingerprint of specification files (`AGENTS.md`, `README.md`, `cronus.config.json`) and AST topology; verifies zero spec drift pre-synthesis and pre-signoff.
-* **Adversarial Review Engine (`AdversarialReviewEngine`):** Attacks the implementation plan at Gate 2 and conducts a 3-angle code review at Gate 3.5 (Requirement Fidelity, Correctness & Boundaries, Security & Operations).
-* **Structured Decision Cards (`DecisionCardGenerator`):** Provides structured 3-choice decision cards with recommendations and rationale when auto-repair retries exhaust, review blockers occur, or destructive operations are intercepted.
+* **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
+* **Legacy Review Engine (`AdversarialReviewEngine`):** Heuristic plan/changed-scope checks across requirement, correctness and security dimensions. Its class name is not an independent-review guarantee.
+* **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval.
 
 ---
 
@@ -109,7 +156,7 @@ pnpm test
 # Build standalone executable bundle
 pnpm run bundle
 
-# Package zero-registry distribution tarballs
+# Package native adapters and standalone CLI; no private registry needed
 pnpm run pack
 
 # Execute autonomous self-evolution loop
