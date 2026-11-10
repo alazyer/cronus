@@ -4,6 +4,26 @@
 - **Updated**: 2026-11-10T16:40:32.587853
 - **Completion**: 7/8 (87.5%)
 
+## Release boundary
+
+**BLOCKED for full original-plan acceptance; the native local MVP is delivered.**
+Activation-time capability discovery and the initial Git dirty/untracked inventory
+are not implemented. They need a permission-preserving native preflight protocol;
+OpenCode has no verified public native shell dispatcher. No hidden subprocess or
+cosmetic capability declaration was added to disguise these gaps.
+
+The original proposal remains unchanged. Current scope is exact-pin local L1/L2,
+with human-authority review at L2, not independent reviewer dispatch or L3+ delivery.
+Pending native work requires the host's stop control; arbitrary same-process hot
+reload is not certified. Capability evidence comes from actual integration fixtures
+and bound runtime invocation proof, not an activation-wide discovery scan.
+
+The final aggregate new-source line coverage is 86.31%; this is not a per-adapter
+80% claim. Pi integration executes the emitted bundle through the actual SDK, so
+V8 attributes no lines to its TypeScript adapter source. Detailed command logs
+remain locally in `logs/`; reproduction commands are in `docs/native-plugins.md`.
+The built standalone artifact is `dist/packages/cronus-0.1.0.tgz`.
+
 ## Tasks
 
 | ID | Title | Status | Subagent | Retries | Notes |
