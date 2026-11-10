@@ -155,7 +155,7 @@ export function createDeliveryPipelineStateMachine(
       idle: ['grounding', 'verifying', 'failed'],
       grounding: ['planning', 'failed', 'halted'],
       planning: ['reviewing', 'synthesizing', 'verifying', 'failed', 'halted'],
-      reviewing: ['synthesizing', 'verifying', 'completed', 'failed', 'halted'],
+      reviewing: ['synthesizing', 'verifying', 'pr_ready', 'ci_verifying', 'packaging', 'completed', 'failed', 'halted'],
       synthesizing: ['verifying', 'failed', 'halted'],
       verifying: ['reviewing', 'packaging', 'repairing', 'pr_ready', 'ci_verifying', 'completed', 'failed', 'halted'],
       repairing: ['verifying', 'failed', 'halted'],

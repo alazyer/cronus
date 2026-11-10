@@ -10,6 +10,7 @@ import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
 import { CronusCiRunner } from './ci.js'
 import { SpecFreshnessEngine, SpecFingerprint, FreshnessVerificationResult } from './spec-freshness.js'
+import { AdversarialReviewEngine, PlanReviewResult, CodeReviewVerdict } from './adversarial-review.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -35,6 +36,7 @@ export interface Gate2Result {
   adrContent: string
   tasks: Gate2Task[]
   roadmapMarkdown: string
+  planReview?: PlanReviewResult
 }
 
 export interface Gate3Result {
@@ -82,6 +84,8 @@ export interface FullDeliveryResult {
   prReadyPath?: string
   ciReportPath?: string
   freshnessResult?: FreshnessVerificationResult
+  planReview?: PlanReviewResult
+  codeReview?: CodeReviewVerdict
   finalState?: DeliveryPipelineLifecycleState
   stateHistory?: readonly StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>[]
 }
@@ -422,6 +426,11 @@ export class DeliveryPipeline {
         summary: `Grounding completed: ${gate1.report.scannedFilesCount} files scanned, ${gate1.report.routes.length} routes, ${gate1.report.types.length} types.`
       })
 
+      const reviewEngine = new AdversarialReviewEngine(this.ctx)
+      const effectiveAcs = options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+      const planReview = reviewEngine.reviewPlan(gate2, options.goal, effectiveAcs)
+      gate2.planReview = planReview
+
       // Pre-synthesis spec freshness check
       if (gate1.fingerprint) {
         const preSynthesisFreshness = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
@@ -481,6 +490,7 @@ export class DeliveryPipeline {
       let prReadyPath: string | undefined
       let ciReportPath: string | undefined
       let terminalAction: string = levelSpec.terminalState
+      let codeReview: CodeReviewVerdict | undefined
 
       if (gate4.passed) {
         // Level-specific progression:
@@ -489,6 +499,11 @@ export class DeliveryPipeline {
         // L3: Prepares PR readiness artifact.
         // L4: Prepares PR + executes CI quality gate check.
         // L5: Prepares PR + CI check + packaging final release signoff.
+        if (level === 'L2' || level === 'L3' || level === 'L4' || level === 'L5') {
+          this.stateMachine.transition('reviewing', 'Executing 3-Angle Adversarial Code Review')
+          codeReview = await reviewEngine.reviewCode(targetDir, gate4.diffSnapshot, effectiveAcs)
+        }
+
         if (level === 'L3' || level === 'L4' || level === 'L5') {
           this.stateMachine.transition('pr_ready', 'Preparing atomic git commit & pull request readiness summary')
           const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
@@ -543,6 +558,8 @@ export class DeliveryPipeline {
         prReadyPath,
         ciReportPath,
         freshnessResult,
+        planReview,
+        codeReview,
         success: gate4.passed,
         finalState: this.stateMachine.state,
         stateHistory: this.stateMachine.getHistory()
