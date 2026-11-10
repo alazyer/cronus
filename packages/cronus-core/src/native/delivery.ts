@@ -33,6 +33,7 @@ export interface CheckObservation {
 export interface HostToolAction {
   kind: 'cronus' | 'read' | 'write' | 'shell' | 'unknown'
   paths?: string[]
+  recursive?: boolean
   command?: string
   cwd?: string
 }
@@ -467,9 +468,15 @@ export class NativeDelivery {
     protectedPaths.push(state.evidenceRoot)
     for (const target of action.paths) {
       const absolute = path.isAbsolute(target) ? target : path.resolve(this.root, target)
-      if (action.kind === 'read' && absolute === this.root) continue
+      if (action.kind === 'read' && absolute === this.root) {
+        if (action.recursive) return 'Content search overlaps protected Cronus/repository metadata; choose a narrower path'
+        continue
+      }
       const resolved = scopedPath(this.root, path.relative(this.root, absolute))
-      if (protectedPaths.some(p => within(p, resolved))) return 'Tool targets protected Cronus/repository metadata'
+      if (protectedPaths.some(p => within(p, resolved)
+        || (action.kind === 'read' && action.recursive === true && within(resolved, p)))) {
+        return 'Tool targets protected Cronus/repository metadata'
+      }
       if (action.kind === 'write') {
         if (resolved === scopedPath(this.root, state.policy.requirements)
           || (state.policyPath && resolved === scopedPath(this.root, state.policyPath))) {

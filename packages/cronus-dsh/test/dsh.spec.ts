@@ -105,6 +105,7 @@ it('leaves other agent bindings untouched and denies unknown/background paths in
   await f.ready()
   expect(f.guard({ ...f.execution('unknown', {}), agent: { session: { header: { cwd: f.root } } } })).toBeUndefined()
   expect(f.guard(f.execution('unknown', {}))).toContain('Unclassified')
+  expect(f.guard(f.execution('cronus_control', { command: 'approve 1' }))).toContain('Unclassified')
   expect(f.guard(f.execution('bash', { command: 'rtk proxy node --test', run_in_background: true }))).toContain('Background')
   const patch = f.execution('apply_patch', { patch: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: .git/config\n*** End Patch' })
   expect(f.guard(patch)).toContain('protected')

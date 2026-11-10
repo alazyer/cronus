@@ -5,7 +5,7 @@ import { NATIVE_TOOLS } from './session.js'
 import type { HostToolAction } from './delivery.js'
 
 export function nativeToolAction(name: string, value: unknown, directory: string): HostToolAction {
-  if (NATIVE_TOOLS.some(tool => tool.name === name) || name === 'cronus_control') return { kind: 'cronus' }
+  if (NATIVE_TOOLS.some(tool => tool.name === name)) return { kind: 'cronus' }
   const args = isRecord(value) ? value : {}
   const cwd = typeof args.workdir === 'string' ? path.resolve(directory, args.workdir) : directory
   if (name === 'bash') return {
@@ -30,7 +30,10 @@ export function nativeToolAction(name: string, value: unknown, directory: string
     return typeof inputPath === 'string' ? { kind: 'write', paths: [normalize(inputPath)] } : { kind: 'unknown' }
   }
   if (['read', 'read_file', 'list', 'ls', 'glob', 'find', 'grep', 'list_directory'].includes(name)) {
-    return { kind: 'read', paths: [normalize(typeof inputPath === 'string' ? inputPath : '.')] }
+    return {
+      kind: 'read', paths: [normalize(typeof inputPath === 'string' ? inputPath : '.')],
+      ...(name === 'grep' ? { recursive: true } : {})
+    }
   }
   return { kind: 'unknown' }
 }

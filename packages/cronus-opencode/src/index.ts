@@ -123,6 +123,7 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       if (input.tool === 'cronus_control') {
         if (controlCalls.has(input.sessionID)) throw new Error('Concurrent Cronus control requests are not supported')
         controlCalls.set(input.sessionID, { callID: input.callID, argumentsDigest: hash(output.args) })
+        return
       }
       const managed = session(input.sessionID)
       if (!managed.active) return

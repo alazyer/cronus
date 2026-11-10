@@ -52,7 +52,7 @@ export class NativeSession {
     return this.kernel()
   }
 
-  /** Expose exclusively through a human-native command, not a model-facing tool. */
+  /** Requires native human authority, never a model's claimed approval. */
   humanCommand(text: string): NativeStatus {
     const [command = 'status', ...args] = text.trim() ? text.trim().split(/\s+/) : ['status']
     const kernel = this.kernel()

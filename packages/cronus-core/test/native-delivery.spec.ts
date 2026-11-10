@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NativeDelivery, parseNativePolicy } from '../src/native.js'
+import { nativeToolAction } from '../src/native/tools.js'
 import type { NativeLevel, NativePolicy, NativeStatus, ReviewDimension } from '../src/native.js'
 
 const directories: string[] = []
@@ -287,6 +288,21 @@ describe('host-neutral native delivery', () => {
     expect(f.delivery.guard({ kind: 'shell', command: 'rm -rf src' })).toContain('exact pending')
     f.delivery.cancel()
     expect(f.delivery.guard({ kind: 'unknown' })).toBeUndefined()
+  })
+
+  it('blocks recursive content searches over protected descendants without blocking listings or scoped files', () => {
+    const f = fixture()
+    f.delivery.cancel()
+    const delivery = new NativeDelivery(f.root)
+    delivery.start({
+      level: 'L1', policy: { ...f.policy, protectedPaths: ['src/private'] },
+      host: 'fixture', sessionId: 'search'
+    })
+    expect(delivery.guard(nativeToolAction('grep', {}, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('grep', { path: 'src' }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('grep', { path: 'src/index.ts' }, f.root))).toBeUndefined()
+    expect(delivery.guard(nativeToolAction('ls', {}, f.root))).toBeUndefined()
+    delivery.cancel()
   })
 
   it('rejects symlink scope, output overlap, malformed state, and missing requirements', () => {
