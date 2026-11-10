@@ -1,0 +1,72 @@
+import { afterEach, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { NativeSession } from '../src/native.js'
+
+const roots: string[] = []
+function setup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-session-'))
+  roots.push(root)
+  fs.mkdirSync(path.join(root, '.git'))
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.writeFileSync(path.join(root, 'src/index.ts'), 'export const x = 1')
+  fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC: expected output')
+  fs.writeFileSync(path.join(root, 'package.json'), '{}')
+  fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
+    requirements: 'SPEC.md', scope: ['src', 'package.json'], checkInputs: ['package.json'],
+    checks: [{ id: 'test', description: 'Check expected output', command: 'node --test' }],
+    criteria: [{ id: 'AC', description: 'Expected output', checkIds: ['test'] }]
+  }))
+  return new NativeSession(root, 'test', 'session')
+}
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+
+it('preserves ordinary host tools before explicit activation', () => {
+  const session = setup()
+  expect(session.before('normal', { kind: 'unknown' })).toBeUndefined()
+  expect(() => session.tool('cronus_verify', { expectedRevision: 0 })).toThrow('Human')
+  expect(() => session.humanCommand('start L5')).toThrow('L1|L2')
+})
+
+it('separates human authorization from model tools across a full observed check', () => {
+  const session = setup()
+  let state = session.humanCommand('start L1')
+  state = session.tool('cronus_plan', { expectedRevision: state.revision, content: 'Implement and verify AC' })
+  expect(() => session.tool('approve', { expectedRevision: state.revision })).toThrow()
+  state = session.humanCommand(`approve ${state.revision}`)
+  state = session.tool('cronus_implemented', { expectedRevision: state.revision })
+  state = session.tool('cronus_verify', { expectedRevision: state.revision })
+  expect(session.before('bash', { kind: 'shell', command: 'node --test', cwd: session.directory })).toBeUndefined()
+  state = session.after('bash', { passed: true, output: 'Native test output' })!
+  expect(session.after('forged', { passed: true, output: 'PASS' })).toBeUndefined()
+  state = session.tool('cronus_finalize', { expectedRevision: state.revision })
+  expect(state.success).toBe(true)
+})
+
+it('blocks unsupported tools and preserves cancellation while native work runs', () => {
+  const session = setup()
+  let state = session.humanCommand('start L1')
+  expect(session.before('unknown', { kind: 'unknown' })).toContain('Unclassified')
+  state = session.tool('cronus_plan', { expectedRevision: state.revision, content: 'Plan' })
+  state = session.humanCommand(`approve ${state.revision}`)
+  state = session.tool('cronus_implemented', { expectedRevision: state.revision })
+  session.tool('cronus_verify', { expectedRevision: state.revision })
+  session.before('running', { kind: 'shell', command: 'node --test', cwd: session.directory })
+  expect(session.humanCommand('cancel').outcome).toBe('cancelling')
+  expect(() => session.shutdown()).toThrow('not settled')
+  expect(session.after('running', { passed: true, output: 'Late result' })?.outcome).toBe('cancelled')
+  session.shutdown()
+  expect(session.active).toBe(false)
+})
+
+it('preserves an idle run on reload for explicit resume rather than cancelling it', () => {
+  const session = setup()
+  session.humanCommand('start L1')
+  session.shutdown()
+  const reloaded = new NativeSession(session.directory, 'other-host', 'other-session')
+  expect(reloaded.humanCommand('resume').outcome).toBe('blocked')
+  expect(reloaded.active).toBe(true)
+})

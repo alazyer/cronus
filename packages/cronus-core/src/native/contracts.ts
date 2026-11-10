@@ -1,0 +1,183 @@
+export type NativeLevel = 'L1' | 'L2'
+export type NativeStage = 'plan' | 'implement' | 'verify' | 'review' | 'finalize'
+export type NativeOutcome = 'active' | 'blocked' | 'failed' | 'completed' | 'cancelling' | 'cancelled'
+export type ReviewDimension = 'requirement' | 'correctness' | 'security'
+
+export interface NativeCheck {
+  id: string
+  description: string
+  command: string
+}
+
+export interface NativeCriterion {
+  id: string
+  description: string
+  checkIds: string[]
+}
+
+export interface NativePolicy {
+  requirements: string
+  scope: string[]
+  checks: NativeCheck[]
+  checkInputs: string[]
+  criteria: NativeCriterion[]
+  protectedPaths?: string[]
+  evidenceDir?: string
+}
+
+export interface NativeStart {
+  level: NativeLevel
+  policy: NativePolicy
+  policyPath?: string
+  host: string
+  sessionId: string
+}
+
+export interface NativeCheckRecord {
+  id: string
+  status: 'pending' | 'running' | 'passed' | 'failed' | 'unverified' | 'cancelled'
+  invocationId?: string
+  inputDigest?: string
+  artifact?: string
+  reason?: string
+}
+
+export interface NativeReview {
+  dimension: ReviewDimension
+  passed: boolean
+  notes: string
+  reviewer: string
+  provenance: 'human' | 'independent-context'
+  inputDigest: string
+  artifact: string
+}
+
+export interface NativeRunState {
+  schemaVersion: 1
+  id: string
+  root: string
+  evidenceRoot: string
+  host: string
+  sessionId: string
+  level: NativeLevel
+  stage: NativeStage
+  outcome: NativeOutcome
+  revision: number
+  createdAt: string
+  updatedAt: string
+  policy: NativePolicy
+  policyPath?: string
+  policyFileDigest?: string
+  requirementDigest: string
+  baselineInputDigest: string
+  approvedCheckDigest: string
+  verifiedInputDigest?: string
+  plan?: { artifact: string; digest: string; approved: boolean }
+  checks: NativeCheckRecord[]
+  reviews: NativeReview[]
+  blocker?: string
+  operations: { id: string; kind: string; revision: number; requestDigest: string }[]
+  decisions: { kind: string; revision: number; subjectDigest: string; actor: string; at: string }[]
+  recoveryPending?: boolean
+  finalArtifact?: string
+}
+
+export interface NativeStatus {
+  runId: string
+  revision: number
+  stage: NativeStage
+  outcome: NativeOutcome
+  success: boolean
+  level: NativeLevel
+  achieved?: 'local_verified' | 'review_completed'
+  inputDigest?: string
+  finalArtifact?: string
+  plan?: { artifact: string; digest: string; approved: boolean }
+  blocker?: string
+  checks: NativeCheckRecord[]
+  criteria: { id: string; description: string; outcome: 'passed' | 'failed' | 'unverified'; evidence: string[] }[]
+  next: string[]
+}
+
+export type NativeAction =
+  | { kind: 'plan'; content: string; operationId: string; expectedRevision: number }
+  | { kind: 'implementation-complete'; operationId: string; expectedRevision: number }
+  | { kind: 'finalize'; operationId: string; expectedRevision: number }
+
+export class NativeDeliveryError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = 'NativeDeliveryError'
+  }
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function requireString(value: unknown, name: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 200_000) {
+    throw new NativeDeliveryError('INVALID_INPUT', `${name} must be a non-empty string`)
+  }
+  return value
+}
+
+function strings(value: unknown, name: string): string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new NativeDeliveryError('INVALID_INPUT', `${name} must be a non-empty array`)
+  }
+  return value.map((item: unknown) => requireString(item, name))
+}
+
+function identifier(value: unknown, name: string): string {
+  const result = requireString(value, name)
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(result)) {
+    throw new NativeDeliveryError('INVALID_INPUT', `${name} must be an identifier`)
+  }
+  return result
+}
+
+export function parseNativePolicy(value: unknown): NativePolicy {
+  if (!isRecord(value) || !Array.isArray(value.checks) || !Array.isArray(value.criteria)) {
+    throw new NativeDeliveryError('INVALID_INPUT', 'Native policy requires checks and criteria arrays')
+  }
+  const checks = value.checks.map((check: unknown): NativeCheck => {
+    if (!isRecord(check)) throw new NativeDeliveryError('INVALID_INPUT', 'Invalid check')
+    return {
+      id: identifier(check.id, 'check.id'),
+      description: requireString(check.description, 'check.description'),
+      command: requireString(check.command, 'check.command')
+    }
+  })
+  if (checks.length === 0 || new Set(checks.map(c => c.id)).size !== checks.length) {
+    throw new NativeDeliveryError('INVALID_INPUT', 'Checks must be non-empty with unique IDs')
+  }
+  const criteria = value.criteria.map((criterion: unknown): NativeCriterion => {
+    if (!isRecord(criterion)) throw new NativeDeliveryError('INVALID_INPUT', 'Invalid criterion')
+    const checkIds = strings(criterion.checkIds, 'criterion.checkIds')
+    if (checkIds.some(id => !checks.some(c => c.id === id))) {
+      throw new NativeDeliveryError('INVALID_INPUT', 'Criterion references an unknown check')
+    }
+    return {
+      id: identifier(criterion.id, 'criterion.id'),
+      description: requireString(criterion.description, 'criterion.description'),
+      checkIds
+    }
+  })
+  if (criteria.length === 0 || new Set(criteria.map(c => c.id)).size !== criteria.length) {
+    throw new NativeDeliveryError('INVALID_INPUT', 'Criteria must be non-empty with unique IDs')
+  }
+  const result: NativePolicy = {
+    requirements: requireString(value.requirements, 'requirements'),
+    scope: strings(value.scope, 'scope'),
+    checks,
+    checkInputs: strings(value.checkInputs, 'checkInputs'),
+    criteria
+  }
+  if (value.protectedPaths !== undefined) {
+    if (!Array.isArray(value.protectedPaths)) throw new NativeDeliveryError('INVALID_INPUT', 'Invalid protectedPaths')
+    result.protectedPaths = value.protectedPaths.map((v: unknown) => requireString(v, 'protectedPaths'))
+  }
+  if (value.evidenceDir !== undefined) result.evidenceDir = requireString(value.evidenceDir, 'evidenceDir')
+  return result
+}
