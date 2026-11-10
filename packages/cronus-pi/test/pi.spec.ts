@@ -12,7 +12,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
-it('loads the emitted self-contained extension through the pinned Pi autodiscovery loader', async () => {
+it('loads the emitted self-contained extension through pinned Pi autodiscovery in a CommonJS project', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-loader-')))
   roots.push(root)
   const extensions = path.join(root, '.pi/extensions')
@@ -20,7 +20,7 @@ it('loads the emitted self-contained extension through the pinned Pi autodiscove
   fs.mkdirSync(extensions, { recursive: true })
   fs.mkdirSync(agentDir)
   fs.copyFileSync(new URL('../dist/index.js', import.meta.url), path.join(extensions, 'cronus.js'))
-  fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}')
+  fs.writeFileSync(path.join(root, 'package.json'), '{"type":"commonjs"}')
   const loaded = await discoverAndLoadExtensions([], root, agentDir)
   expect(loaded.errors).toEqual([])
   expect(loaded.extensions).toHaveLength(1)
@@ -31,7 +31,7 @@ it('loads the emitted self-contained extension through the pinned Pi autodiscove
   expect(extension.commands.has('cronus')).toBe(true)
 })
 
-it('runs a local delivery through actual Pi native tools and terminal check events without a model call', async () => {
+it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools and terminal events without a model call', async level => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-flow-')))
   roots.push(root)
   const agentDir = path.join(root, 'isolated-agent')
@@ -42,9 +42,9 @@ it('runs a local delivery through actual Pi native tools and terminal check even
   fs.copyFileSync(new URL('../dist/index.js', import.meta.url), path.join(extensionDir, 'cronus.js'))
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}')
   fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1: exported value is 2')
-  fs.writeFileSync(path.join(root, 'src/value.js'), 'export const value = 1;')
+  fs.writeFileSync(path.join(root, 'src/value.ts'), 'export const value: number = 1;')
   fs.writeFileSync(path.join(root, 'test/value.test.mjs'),
-    "import assert from 'node:assert/strict'; import { value } from '../src/value.js'; assert.equal(value, 2);")
+    "import assert from 'node:assert/strict'; import { value } from '../src/value.ts'; assert.equal(value, 2);")
   const command = 'rtk proxy node --test test/value.test.mjs'
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
@@ -77,7 +77,7 @@ it('runs a local delivery through actual Pi native tools and terminal check even
     if (!runner) throw new Error('Pi extension runner missing')
     const control = runner.getCommand('cronus')
     if (!control) throw new Error('Pi Cronus human command missing')
-    await control.handler('start L1', runner.createCommandContext())
+    await control.handler(`start ${level}`, runner.createCommandContext())
     let stimulus = 0
     const execute = async (name: string, args: Record<string, unknown> = {}) => {
       const parentId = `workflow-${++stimulus}`
@@ -102,7 +102,7 @@ it('runs a local delivery through actual Pi native tools and terminal check even
     let status = await call('cronus_status')
     status = await call('cronus_plan', { expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with native node test' })
     await control.handler(`approve ${status.revision}`, runner.createCommandContext())
-    const written = await execute('write', { path: 'src/value.js', content: 'export const value = 2;' })
+    const written = await execute('write', { path: 'src/value.ts', content: 'export const value: number = 2;' })
     expect(written.isError, nativeText(written.result)).toBe(false)
     status = await call('cronus_status')
     status = await call('cronus_implemented', { expectedRevision: status.revision })
@@ -112,9 +112,15 @@ it('runs a local delivery through actual Pi native tools and terminal check even
     const checked = await execute('bash', { command })
     expect(checked.isError, nativeText(checked.result)).toBe(false)
     status = await call('cronus_status')
+    if (level === 'L2') {
+      for (const dimension of ['requirement', 'correctness', 'security']) {
+        await control.handler(`review ${dimension} pass ${status.revision} Native fixture review of current inputs`, runner.createCommandContext())
+        status = await call('cronus_status')
+      }
+    }
     status = await call('cronus_finalize', { expectedRevision: status.revision })
     expect(status.success).toBe(true)
-    expect(status.achieved).toBe('local_verified')
+    expect(status.achieved).toBe(level === 'L1' ? 'local_verified' : 'review_completed')
   } finally {
     session.dispose()
   }

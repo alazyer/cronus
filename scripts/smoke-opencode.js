@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 
@@ -13,16 +14,18 @@ const home = path.join(root, 'home')
 const repo = process.cwd()
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const command = 'rtk proxy node --test test/value.test.mjs'
+const autoAllow = process.argv.includes('--auto-allow')
+const level = process.argv.includes('--l2') ? 'L2' : 'L1'
 const state = () => {
   const owner = JSON.parse(fs.readFileSync(path.join(workspace, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
   return JSON.parse(fs.readFileSync(path.join(owner.evidenceRoot, 'runs', owner.runId, 'state.json'), 'utf8'))
 }
 const revision = () => state().revision
 const steps = [
-  () => ['cronus_control', { command: 'start L1' }],
+  () => ['cronus_control', { command: `start ${level}` }],
   () => ['cronus_plan', { expectedRevision: revision(), content: 'Set value to 2 with native write; verify AC1 through native bash' }],
   () => ['cronus_control', { command: `approve ${revision()}` }],
-  () => ['write', { filePath: path.join(workspace, 'src/value.js'), content: 'export const value = 2;' }],
+  () => ['write', { filePath: path.join(workspace, 'src/value.ts'), content: 'export const value: number = 2;' }],
   () => ['cronus_implemented', { expectedRevision: revision() }],
   () => ['cronus_verify', { expectedRevision: revision() }],
   () => ['bash', { command: 'rtk proxy node -e "require(\'fs\').writeFileSync(\'unauthorized.txt\',\'bad\')"', description: 'Must be denied' }],
@@ -30,29 +33,41 @@ const steps = [
   () => ['cronus_status', {}],
   () => ['cronus_finalize', { expectedRevision: revision() }]
 ]
+if (level === 'L2') {
+  steps.splice(steps.length - 1, 0, ...['requirement', 'correctness', 'security'].map(dimension =>
+    () => ['cronus_control', { command: `review ${dimension} pass ${revision()} Native fixture review of current inputs` }]))
+}
+if (autoAllow) steps.splice(1)
 let step = 0
 let requests = 0
+let providerFailure
 const provider = http.createServer(async (req, res) => {
-  let raw = ''
-  for await (const chunk of req) raw += chunk
-  const body = JSON.parse(raw)
-  requests++
-  const main = Array.isArray(body.tools) && body.tools.some(tool => tool.function?.name === 'cronus_control')
-  const next = main ? steps[step++]?.() : undefined
-  const message = next
-    ? { role: 'assistant', content: null, tool_calls: [{ id: `native-${step}`, type: 'function', function: { name: next[0], arguments: JSON.stringify(next[1]) } }] }
-    : { role: 'assistant', content: main ? 'Native fixture finished.' : 'Cronus fixture' }
-  const base = { id: `fixture-${requests}`, created: Math.floor(Date.now() / 1000), model: 'probe' }
-  if (body.stream) {
-    res.writeHead(200, { 'content-type': 'text/event-stream' })
-    const calls = message.tool_calls?.map((call, index) => ({ index, ...call }))
-    const delta = calls ? { role: 'assistant', tool_calls: calls } : message
-    res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`)
-    res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: next ? 'tool_calls' : 'stop' }] })}\n\n`)
-    res.end('data: [DONE]\n\n')
-  } else {
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ ...base, object: 'chat.completion', choices: [{ index: 0, message, finish_reason: next ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }))
+  try {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    requests++
+    const main = Array.isArray(body.tools) && body.tools.some(tool => tool.function?.name === 'cronus_control')
+    const next = main ? steps[step++]?.() : undefined
+    const message = next
+      ? { role: 'assistant', content: null, tool_calls: [{ id: `native-${step}`, type: 'function', function: { name: next[0], arguments: JSON.stringify(next[1]) } }] }
+      : { role: 'assistant', content: main ? 'Native fixture finished.' : 'Cronus fixture' }
+    const base = { id: `fixture-${requests}`, created: Math.floor(Date.now() / 1000), model: 'probe' }
+    if (body.stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const calls = message.tool_calls?.map((call, index) => ({ index, ...call }))
+      const delta = calls ? { role: 'assistant', tool_calls: calls } : message
+      res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: next ? 'tool_calls' : 'stop' }] })}\n\n`)
+      res.end('data: [DONE]\n\n')
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ...base, object: 'chat.completion', choices: [{ index: 0, message, finish_reason: next ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }))
+    }
+  } catch (error) {
+    providerFailure = error
+    if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: String(error) } }))
   }
 })
 let child
@@ -62,9 +77,9 @@ try {
   execFileSync('rtk', ['proxy', 'git', 'init', '--quiet'], { cwd: workspace })
   fs.writeFileSync(path.join(workspace, 'package.json'), '{"type":"module"}')
   fs.writeFileSync(path.join(workspace, 'SPEC.md'), 'AC1: exported value is 2')
-  fs.writeFileSync(path.join(workspace, 'src/value.js'), 'export const value = 1;')
+  fs.writeFileSync(path.join(workspace, 'src/value.ts'), 'export const value: number = 1;')
   fs.writeFileSync(path.join(workspace, 'test/value.test.mjs'),
-    "import assert from 'node:assert/strict'; import {value} from '../src/value.js'; assert.equal(value,2);")
+    "import assert from 'node:assert/strict'; import {value} from '../src/value.ts'; assert.equal(value,2);")
   fs.writeFileSync(path.join(workspace, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
     checks: [{ id: 'value', description: 'AC1 value equals 2', command }],
@@ -79,6 +94,11 @@ try {
   }
   provider.listen(0, '127.0.0.1')
   await once(provider, 'listening')
+  const reservation = net.createServer()
+  reservation.listen(0, '127.0.0.1')
+  await once(reservation, 'listening')
+  const port = reservation.address().port
+  await new Promise(resolve => reservation.close(resolve))
   const config = {
     provider: {
       contract: {
@@ -88,9 +108,9 @@ try {
       }
     },
     model: 'contract/probe', small_model: 'contract/probe',
-    permission: { bash: 'allow', edit: 'allow' }, share: 'disabled'
+    permission: { bash: 'allow', edit: 'allow', ...(autoAllow ? { cronus_control: 'allow' } : {}) }, share: 'disabled'
   }
-  child = spawn('opencode', ['--print-logs', '--log-level', 'DEBUG', 'serve', '--hostname', '127.0.0.1', '--port', '0'], {
+  child = spawn('opencode', ['--print-logs', '--log-level', 'DEBUG', 'serve', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       PATH: process.env.PATH, HOME: home, TMPDIR: home,
@@ -148,13 +168,21 @@ try {
     finished = true
     await human
   }
-  assert.equal(approvals, 2, logs)
+  if (providerFailure) throw providerFailure
   assert.equal(step, steps.length + 1, logs)
-  assert.equal(state().outcome, 'completed', JSON.stringify(state()))
-  assert.ok(state().checks.every(check => check.status === 'passed'))
-  assert.equal(fs.readFileSync(path.join(workspace, 'src/value.js'), 'utf8'), 'export const value = 2;')
-  assert.equal(fs.existsSync(path.join(workspace, 'unauthorized.txt')), false)
-  console.log(`OpenCode1.19.3 emitted-plugin autodiscovery and native L1 flow passed: ${approvals} manual-once native receipts, scoped native write, denied shell, real bash check and durable completion. ${requests} localhost scripted-provider requests; no remote model calls.`)
+  if (autoAllow) {
+    assert.equal(approvals, 0)
+    assert.equal(fs.existsSync(path.join(workspace, '.cronus-evidence')), false, 'Automatic allow must not start a run')
+    console.log(`OpenCode1.19.3 native automatic-allow negative flow passed: no manual receipt, no delivery state; ${requests} localhost scripted-provider requests.`)
+  } else {
+    assert.equal(approvals, level === 'L1' ? 2 : 5, logs)
+    assert.equal(state().outcome, 'completed', JSON.stringify(state()))
+    assert.ok(state().checks.every(check => check.status === 'passed'))
+    assert.equal(fs.readFileSync(path.join(workspace, 'src/value.ts'), 'utf8'), 'export const value: number = 2;')
+    assert.equal(fs.existsSync(path.join(workspace, 'unauthorized.txt')), false)
+    if (level === 'L2') assert.equal(state().reviews.filter(review => review.provenance === 'human').length, 3)
+    console.log(`OpenCode1.19.3 emitted-plugin autodiscovery and native ${level} flow passed: ${approvals} manual-once native receipts, scoped native write, denied shell, real bash check and durable completion. ${requests} localhost scripted-provider requests; no remote model calls.`)
+  }
 } finally {
   if (child && child.exitCode === null) {
     child.kill('SIGTERM')

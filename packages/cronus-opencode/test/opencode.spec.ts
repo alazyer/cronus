@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +9,7 @@ import { isRecord } from '@cronus/core/native'
 const roots: string[] = []
 const disposers: (() => Promise<void>)[] = []
 afterEach(async () => {
+  vi.useRealTimers()
   for (const dispose of disposers.splice(0)) await dispose()
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
@@ -101,7 +102,8 @@ it('allows controls only after a matching native manual-once receipt and binds c
 it.each(['auto-allow', 'missing-asked', 'wrong-call', 'wrong-nonce', 'wrong-pattern', 'always', 'reject'])(
   'does not let %s authorize model-requested controls', async mode => {
     const f = await fixture()
-    await expect(f.control('start L1', async (request, callID, ctx) => {
+    vi.useFakeTimers()
+    const pending = f.control('start L1', async (request, callID, ctx) => {
       if (mode === 'always' || mode === 'reject') {
         await f.permission(request, callID, ctx.messageID, mode)
         return
@@ -115,20 +117,31 @@ it.each(['auto-allow', 'missing-asked', 'wrong-call', 'wrong-nonce', 'wrong-patt
         })
       }
       await f.event('permission.replied', { sessionID: 'session', requestID: 'wrong', reply: 'once' })
-      const abort = new AbortController()
-      abort.abort()
-      ctx.abort = abort.signal
-    })).rejects.toThrow(/cancelled|manual allow-once/)
+    })
+    const rejected = expect(pending).rejects.toThrow(/No matching manual|manual allow-once/)
+    await vi.advanceTimersByTimeAsync(5000)
+    await rejected
     expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
     expect(await f.control('start L1')).toMatchObject({ revision: 0 })
   })
 
-it('rejects approval if requirements or executable inputs change during the native prompt', async () => {
+it.each(['SPEC.md', 'test/value.test.mjs'])('rejects approval if %s changes during the native prompt', async filename => {
   const f = await fixture()
   await expect(f.control('start L1', async (request, callID, ctx) => {
-    fs.appendFileSync(path.join(f.root, 'SPEC.md'), '\nDifferent requirements')
+    fs.appendFileSync(path.join(f.root, filename), '\nDifferent approved input')
     await f.permission(request, callID, ctx.messageID)
   })).rejects.toThrow('scope/revision changed')
+  expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
+})
+
+it('does not consume even a matching manual receipt after native cancellation', async () => {
+  const f = await fixture()
+  await expect(f.control('start L1', async (request, callID, ctx) => {
+    await f.permission(request, callID, ctx.messageID)
+    const abort = new AbortController()
+    abort.abort()
+    ctx.abort = abort.signal
+  })).rejects.toThrow('cancelled')
   expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
 })
 
