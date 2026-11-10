@@ -1,0 +1,241 @@
+{
+  "schemaVersion": 1,
+  "task": "T0 host-contract-spikes",
+  "observedAt": "2026-11-10T07:36:47Z",
+  "environment": {
+    "platform": "darwin",
+    "node": "24.14.0",
+    "pnpm": "10.30.3"
+  },
+  "command": "rtk proxy npm --prefix .task-journal/native-plugins/probes run probe",
+  "lastRun": {
+    "exitCode": 0,
+    "tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "skipped": 0,
+    "remoteLlmCalls": 0,
+    "userHostSettingsModified": false,
+    "userComposedConfigRead": false
+  },
+  "additionalChecks": [
+    {
+      "command": "rtk proxy pnpm exec tsc --noEmit --skipLibCheck --module NodeNext --target ES2022 --types node .task-journal/native-plugins/probes/pi-extension.ts .task-journal/native-plugins/probes/pi-later-mutator.ts",
+      "exitCode": 0,
+      "level": "published Pi type declarations"
+    }
+  ],
+  "hosts": {
+    "pi": {
+      "package": "@earendil-works/pi-coding-agent",
+      "version": "1.5.1",
+      "schemaPackage": "typebox",
+      "schemaVersion": "1.3.27",
+      "nodeRequirement": ">=22.19.0",
+      "integrity": "sha512-rdu4pRvpQba2ep83nqHaN8L1pvY1OQ3i/2FucogA/eyRxwoUXMUXdk1Z9JnZFJR+9ck9Gs1ajuSb9m7Hz7ejYw==",
+      "loaderEvidence": "real installed internal loadExtensions TS loader plus public SDK session and native nested tool dispatcher",
+      "stimulus": "synthetic assistant message; no model invocation",
+      "probes": {
+        "extensionLoaded": true,
+        "nativeCommandRegisteredAndInvoked": true,
+        "toolRegistered": true,
+        "nativeNestedBash": true,
+        "nativeExitZero": 0,
+        "nativeExitFailure": 7,
+        "failureIsError": true,
+        "permissionHookDenial": true,
+        "denialToolResultHookObserved": false,
+        "denialExecutionEndObserved": true,
+        "denialHasNumericExit": false,
+        "laterPreHookMutatesCommand": true,
+        "mutatedExit": 9,
+        "finalResultInputReflectsMutation": true,
+        "preAbortedIsError": true,
+        "timedOutIsError": true
+      },
+      "shellContract": {
+        "tool": "bash",
+        "commandField": "input.command",
+        "timeoutField": "input.timeout",
+        "timeoutUnits": "seconds",
+        "cwd": "stock tool context ctx.cwd; trusted spawnHook/overrides may change it",
+        "callId": "toolCallId",
+        "nestedParentId": "parentToolCallId",
+        "exitField": "tool_result.structuredContent.exit_code",
+        "errorField": "tool_result.isError",
+        "terminalEvent": "tool_execution_end {toolCallId,toolName,result,isError,durationMs?,parentToolCallId?}",
+        "terminalExitField": "tool_execution_end.result.structuredContent.exit_code",
+        "directDispatch": "ExtensionToolContext.executeTool; only registered tool execution contexts",
+        "bypassNotPermitted": ["pi.exec", "raw createBashTool().execute"]
+      },
+      "limitations": [
+        "loadExtensions is internal; no public package subpath exports it",
+        "pre-input and result are mutable across extension handlers",
+        "no native immutable final observer established",
+        "user_bash path not certified",
+        "real human approval UI and reload/parallel batches untested"
+      ]
+    },
+    "dsh": {
+      "cliVersion": "0.1.0-rc.5",
+      "sourcePath": "/Users/u0047928/Codes/deepseek-harness-master",
+      "sourceCommit": "4c9eaa77503855e92f8ec0fc0da15548ee396ce7",
+      "localPackages": {
+        "@deepseek-ai/dsh-tools": "0.1.0-rc.5",
+        "@deepseek-ai/dsh-commands": "0.1.0-rc.5",
+        "@deepseek-ai/cordis": "4.0.1"
+      },
+      "builtArtifactSha256": {
+        "packages/core/tools/lib/index.js": "8ed3259770865a064279e437e7a15de42c5a7f44b5578f7c0074ad860c3556c9",
+        "vendor/cordis/lib/index.js": "1729cdbf8ee40b17c8839e06bf96491490548559e11ef7e411271e0754e751c5",
+        "packages/shell/tool-bash/lib/index.js": "2ee3eebe0e22ba0bab055edafea0e8907b7ce63b6b8d803d0853a60375a04371",
+        "packages/code-runtime/code-runtime-worker-thread/lib/index.js": "d96c7a2d171174f74ec7ac9ca1916e9e489ff52fd40ad24478a8e1328096f6ed"
+      },
+      "loaderEvidence": "real local built Cordis ctx.plugin; real native loadProfile + app-boot boot + Loader; explicit repo-local profile home",
+      "probes": {
+        "pluginLoaded": true,
+        "typedToolRegistered": true,
+        "canonicalOutputValidated": true,
+        "resultsFrozen": true,
+        "guardSynchronousAndMonotonic": true,
+        "missingApprovalFailsClosed": true,
+        "realWorkerThreadNestedCustomGuardDenied": true,
+        "realWorkerThreadNestedBashGuardDenied": true,
+        "nativeShellExitZero": 0,
+        "nativeShellExitFailure": 7,
+        "nonzeroShellIsError": false,
+        "timedOutShellIsError": false,
+        "timedOutShellValueFlag": true,
+        "timedOutShellExit": null,
+        "preAbortedCode": "ABORTED_BEFORE_DISPATCH",
+        "activeCancellationCode": "ABORTED",
+        "pluginDisposalUnregistersTool": true,
+        "bundleManifestResolved": true,
+        "nativeProfileLoaderActivatedBundle": true,
+        "nativeCommandExecuted": "/cronus-probe status",
+        "nativeCommandResult": {"kind": "success", "text": "status"},
+        "pairedCommandEvents": ["command/run", "command/done"]
+      },
+      "shellContract": {
+        "tool": "bash",
+        "commandField": "exec.arguments.command",
+        "requiredArguments": ["command", "description"],
+        "cwdArgument": "workdir",
+        "cwd": "sandbox policy workspaceRoot or canonical agent session header cwd; relative workdir resolved against it",
+        "timeoutField": "timeoutMs",
+        "timeoutUnits": "milliseconds",
+        "callId": "exec.callId",
+        "correlationToken": "exec.token",
+        "exitField": "tools/result result.value.exitCode",
+        "errorField": "tools/result result.isError",
+        "directDispatch": "ctx.tools.execute({callId,name,arguments,signal,agent?,parent?})",
+        "bypassNotPermitted": ["ctx.shell.run"]
+      },
+      "packaging": {
+        "bundleManifestField": "dsh.bundle.patch",
+        "profileManifestField": "dsh.profile.bundles",
+        "patchShape": [{"insert": [{"id": "cronus", "name": "@cronus/dsh"}]}],
+        "installCommand": "dsh plugin --profile NAME add PACKAGE",
+        "actualCliPluginAddTested": false,
+        "wrapperRead": false,
+        "userConfigDumped": false
+      },
+      "publishedArtifactInspection": {
+        "targetRc5Available": false,
+        "targetRegistryErrors": [
+          "@deepseek-ai/dsh@0.1.0-rc.5: E404",
+          "@deepseek-ai/dsh-tools@0.1.0-rc.5: E404"
+        ],
+        "inspectedPackage": "@deepseek-ai/dsh-tools@0.1.0-rc.7",
+        "integrity": "sha512-7Kq3EEv354aNcxbS0NRfxxyJiZhCsvFV/03a3MdkYO/gG2eM9+E4xQum0N2FL5bw7JiGlgw8jdLMkcNGmavEaA==",
+        "level": "published tarball type inspection only",
+        "runtimeTested": false
+      },
+      "limitations": [
+        "local build not rebuilt to prove source/build identity",
+        "published rc5 clean install impossible with observed registry state",
+        "real human approval UI untested",
+        "tools/result async listeners are not awaited",
+        "canonical result value is live execution-local, not durable transcript evidence"
+      ]
+    },
+    "opencode": {
+      "hostPackage": "opencode-ai",
+      "hostVersion": "1.19.3",
+      "pluginPackage": "@opencode-ai/plugin",
+      "pluginVersion": "1.19.3",
+      "sdkVersion": "1.19.3",
+      "zodVersion": "4.1.8",
+      "integrity": "sha512-FBN2OREfg9xiIvrxrxjZt6CCg6kn8WzKdwsD/6+a10R/M4hrdRTounUgg0LUR4cOXcI/XMKPeIWdfdaXBdmZEw==",
+      "loaderEvidence": "real installed opencode serve CLI; explicit local file plugin URL",
+      "stimulus": "localhost fake OpenAI-compatible provider supplies SSE tool calls; no remote model or credentials",
+      "probes": {
+        "pluginLoaded": true,
+        "toolRegisteredAndExecuted": true,
+        "separateToolFactorySmoke": true,
+        "nativeShellExitZero": 0,
+        "nativeShellExitFailure": 7,
+        "nonzeroToolState": "completed",
+        "permissionDenyState": "error",
+        "preHookThrowState": "error",
+        "denialAfterHookFired": false,
+        "nativeAskRequestCallId": "contract-ask",
+        "nativeAskReply": "reject",
+        "askRejectionState": "error",
+        "legacyPermissionAskHookCalls": 0,
+        "timeoutState": "completed",
+        "timeoutExit": null,
+        "cancelledState": "completed",
+        "cancelledExit": null,
+        "nativeCommandRegistered": true,
+        "commandReturnContinuesModel": true,
+        "commandThrowStopsModel": true,
+        "localhostProviderRequestCount": 16
+      },
+      "shellContract": {
+        "tool": "bash",
+        "arguments": ["command", "workdir?", "timeout?"],
+        "requiredDescription": false,
+        "timeoutUnits": "milliseconds",
+        "cwd": "workdir relative to instance directory; authoritative resolved cwd in shell.env input",
+        "callId": "callID",
+        "sessionId": "sessionID",
+        "exitField": "tool.execute.after output.metadata.exit or completed tool-part state.metadata.exit",
+        "errorField": "tool-part state.status === error",
+        "permissionObservation": ["permission.asked", "permission.replied"],
+        "directPermissionPreservingV1ShellDispatchEstablished": false,
+        "bypassNotPermitted": ["PluginInput.$", "client.session.shell"]
+      },
+      "limitations": [
+        "command.execute.before has no handled-result API and no human-origin proof",
+        "returning from command hook continues model prompt; throwing stops with error",
+        "tool.execute.after is absent for denial/errors",
+        "declared legacy permission.ask hook not invoked by tested modern permission path",
+        "timeout and cancellation have null exit, not distinct boolean status metadata",
+        "no real human UI approval tested",
+        "fixture explicit .mjs URL does not test autodiscovery"
+      ]
+    }
+  },
+  "autodiscovery": {
+    "pi": ".pi/extensions/*.{ts,js}",
+    "opencode": ".opencode/{plugin,plugins}/*.{ts,js}",
+    "mjsAutodiscovered": false,
+    "evidence": "installed Pi loader source; pinned OpenCode v1.19.3 config/plugin.ts"
+  },
+  "initialProbeFailuresResolved": [
+    "Pi native nested dispatch requires assistant-message context; supplied synthetic in-memory assistant stimulus.",
+    "DSH Context has no dispose(); disposed plugin fibers and root fiber.",
+    "OpenCode initial isolated config auto-install timed out; preseeded exact local SDK dependency directories."
+  ],
+  "uncertified": [
+    "built Cronus adapter clean tarball installation",
+    "portable supported host version ranges",
+    "real human UI approvals",
+    "hostile plugin composition",
+    "all alternate/MCP/subagent/user-shell execution paths",
+    "crash/reload and parallel-batch delivery semantics",
+    "DSH published rc7 runtime",
+    "self-contained bundle autodiscovery (separate adapter delivery test)"
+  ]
+}

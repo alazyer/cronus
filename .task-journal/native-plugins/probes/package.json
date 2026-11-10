@@ -1,0 +1,13 @@
+{
+  "name": "cronus-native-host-contract-probes",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe": "node --test ./host-contracts.test.mjs ./opencode-host.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.1",
+    "@opencode-ai/plugin": "1.19.3",
+    "typebox": "1.3.27"
+  }
+}

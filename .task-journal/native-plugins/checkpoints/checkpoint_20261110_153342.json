@@ -1,0 +1,177 @@
+{
+  "timestamp": "2026-11-10T15:33:42.931216",
+  "message": "Parent implemented @cronus/core/native contracts/storage/delivery/session with no LLM initialization; real checks scheduled for normal host shell and trusted native result observation, never hidden subprocess execution. Native kernel/session 24 tests passing; installer primitive 4 tests passing; core scoped typecheck passes. Human approvals require explicit state revision. T0 agent f98947f6-a93b-40af-bcc4-9ab00f93ac27 probing installed host APIs; T1 agent 41bcb29b-2172-402d-bbaa-76ab4a1df2ef repairing existing gate modules. Parent owns new native and installer files, core manifest; agents own only their declared scopes. Accidental RTK filter rewrite emitted 248 source JS/dts outputs; cleaned exact new outputs; always use rtk proxy pnpm henceforth. No commits yet, preexisting .task-journal/REPORT.md untouched.",
+  "state_snapshot": {
+    "goal": "Implement native Cronus plugins per docs/plans/native-harness-plugins.md; truthful local L1/L2, shared durable kernel, Pi/DSH/OpenCode, safe packaging",
+    "max_retries": 3,
+    "created_at": "2026-11-10T15:18:14.433117",
+    "updated_at": "2026-11-10T15:18:14.599168",
+    "status": "running",
+    "tasks": [
+      {
+        "id": "host-contract-spikes",
+        "title": "Verifying native host contracts",
+        "status": "in_progress",
+        "deps": [],
+        "acceptance_criteria": [
+          "Pin actual Pi, DSH and OpenCode interfaces and runtime requirements",
+          "Exercise real available loaders/hooks without changing global host config",
+          "Record unsupported paths and missing capabilities honestly"
+        ],
+        "subagent": "general-purpose",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485954",
+        "started_at": "2026-11-10T15:18:14.537645",
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "truthful-gates",
+        "title": "Repairing delivery completion semantics",
+        "status": "in_progress",
+        "deps": [],
+        "acceptance_criteria": [
+          "Rejected plans, review blockers, stale requirements and failed CI cannot complete",
+          "Empty mandatory checks and unproved acceptance criteria cannot pass",
+          "Malformed configuration is explicit and requirement baseline immutable",
+          "Focused regression tests pass"
+        ],
+        "subagent": "general-purpose",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485964",
+        "started_at": "2026-11-10T15:18:14.599101",
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "shared-run-kernel",
+        "title": "Implementing durable host-neutral delivery",
+        "status": "pending",
+        "deps": [
+          "host-contract-spikes",
+          "truthful-gates"
+        ],
+        "acceptance_criteria": [
+          "Typed native entry point does not initialize LLM or legacy agent loop",
+          "Revision-bound evidence and trusted approval channel control finalization",
+          "Canonical worktree lock, crash recovery, idempotency and cancellation tested",
+          "Host execution permissions cannot be bypassed"
+        ],
+        "subagent": "direct",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485966",
+        "started_at": null,
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "pi-vertical-slice",
+        "title": "Implementing Pi native delivery extension",
+        "status": "pending",
+        "deps": [
+          "shared-run-kernel"
+        ],
+        "acceptance_criteria": [
+          "Native extension registers delivery tools and commands",
+          "Local L1 and evidence-backed L2 complete only with current valid checks",
+          "Unsupported approval/review capabilities block honestly",
+          "Real host loading and focused lifecycle tests pass"
+        ],
+        "subagent": "direct",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485968",
+        "started_at": null,
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "dsh-native-plugin",
+        "title": "Implementing DSH native delivery plugin",
+        "status": "pending",
+        "deps": [
+          "pi-vertical-slice"
+        ],
+        "acceptance_criteria": [
+          "DSH-native tools and scoped synchronous guard registered without Cordis mixing",
+          "Nested dispatch and unload behavior checked on available host",
+          "Second-host shared interface holds without a second model loop"
+        ],
+        "subagent": "direct",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485969",
+        "started_at": null,
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "opencode-native-plugin",
+        "title": "Implementing OpenCode native delivery plugin",
+        "status": "pending",
+        "deps": [
+          "dsh-native-plugin"
+        ],
+        "acceptance_criteria": [
+          "Native plugin tools and permission hooks call shared delivery kernel",
+          "Unavailable approvals, cancellation and hook reload do not produce success",
+          "Host-loader and conformance checks pass"
+        ],
+        "subagent": "direct",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485971",
+        "started_at": null,
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "install-and-package",
+        "title": "Packaging native plugins and safe installation",
+        "status": "pending",
+        "deps": [
+          "dsh-native-plugin",
+          "opencode-native-plugin"
+        ],
+        "acceptance_criteria": [
+          "Tarballs install without workspace source paths",
+          "Preview does not mutate configuration and explicit apply is idempotent",
+          "DSH requires explicit profile and uninstall preserves unrelated changes",
+          "CLI does not acquire mandatory host runtime imports"
+        ],
+        "subagent": "direct",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485972",
+        "started_at": null,
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      },
+      {
+        "id": "host-conformance-and-release",
+        "title": "Verifying native plugins and reconciling delivery",
+        "status": "pending",
+        "deps": [
+          "install-and-package"
+        ],
+        "acceptance_criteria": [
+          "Shared negative scenarios pass across native adapters",
+          "Full tests, typecheck, build and bundle pass",
+          "Actual host smoke evidence and limitations documented",
+          "Compatibility and user documentation match achieved behavior"
+        ],
+        "subagent": "direct",
+        "retries": 0,
+        "created_at": "2026-11-10T15:18:14.485973",
+        "started_at": null,
+        "completed_at": null,
+        "error": null,
+        "notes": null
+      }
+    ],
+    "history": []
+  }
+}
