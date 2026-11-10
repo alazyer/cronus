@@ -1,11 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
-import { loadCronusConfig } from './config.js'
+import { loadCronusConfig, AUTONOMY_LEVELS, AutonomyLevel } from './config.js'
 
 export interface WorkspaceStatus {
   projectName: string
   targetDir: string
+  autonomyLevel?: AutonomyLevel
+  autonomyLevelTitle?: string
   frameworks: string[]
   routesCount: number
   typesCount: number
@@ -25,6 +27,8 @@ export class WorkspaceStatusInspector {
   async inspect(targetDir: string = process.cwd()): Promise<WorkspaceStatus> {
     const resolvedTarget = path.resolve(targetDir)
     const { config } = loadCronusConfig(resolvedTarget)
+    const level: AutonomyLevel = config.level ?? 'L3'
+    const levelSpec = AUTONOMY_LEVELS[level] ?? AUTONOMY_LEVELS.L3
 
     // 1. Repo Intel scan
     const intel = this.ctx.intel.scanDirectory(resolvedTarget)
@@ -65,6 +69,8 @@ export class WorkspaceStatusInspector {
     return {
       projectName: config.name || path.basename(resolvedTarget),
       targetDir: resolvedTarget,
+      autonomyLevel: level,
+      autonomyLevelTitle: levelSpec.title,
       frameworks: intel.topologySummary.frameworksDetected,
       routesCount: intel.routes.length,
       typesCount: intel.types.length,
@@ -84,6 +90,7 @@ export class WorkspaceStatusInspector {
     lines.push(`=============================================================`)
     lines.push(`📊 Cronus Workspace Status: ${status.projectName}`)
     lines.push(`📁 Path: ${status.targetDir}`)
+    lines.push(`🎚️  Autonomy Level: ${status.autonomyLevelTitle ?? status.autonomyLevel ?? 'L3'}`)
     lines.push(`=============================================================\n`)
 
     lines.push(`🏗️  Frameworks Detected : ${status.frameworks.length > 0 ? status.frameworks.join(', ') : 'Node.js / Pure TS'}`)

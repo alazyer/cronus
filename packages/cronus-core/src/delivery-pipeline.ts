@@ -5,9 +5,10 @@ import { ProjectIntelReport } from '@cronus/repo-intel'
 import { VerificationReport } from '@cronus/self-verifier'
 import { GitDiffSnapshot } from '@cronus/evidence'
 import { GitHookManager } from './git-hook.js'
-import { loadCronusConfig, saveCronusConfig } from './config.js'
+import { loadCronusConfig, saveCronusConfig, AutonomyLevel, AUTONOMY_LEVELS } from './config.js'
 import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
+import { CronusCiRunner } from './ci.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -74,6 +75,10 @@ export interface FullDeliveryResult {
   gate2: Gate2Result
   gate4: Gate4Result
   success: boolean
+  level?: AutonomyLevel
+  terminalAction?: string
+  prReadyPath?: string
+  ciReportPath?: string
   finalState?: DeliveryPipelineLifecycleState
   stateHistory?: readonly StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>[]
 }
@@ -378,6 +383,7 @@ export class DeliveryPipeline {
     goal: string
     clientName?: string
     targetDir?: string
+    level?: AutonomyLevel
     acceptanceCriteria?: string[]
     synthesisSteps?: (() => void)[]
     autoRepair?: boolean
@@ -386,8 +392,14 @@ export class DeliveryPipeline {
     onStateTransition?: (event: StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>) => void
   }): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
     const targetDir = options.targetDir ?? process.cwd()
+    const { config } = loadCronusConfig(targetDir)
+    const level: AutonomyLevel = options.level ?? config.level ?? 'L3'
+    const levelSpec = AUTONOMY_LEVELS[level] ?? AUTONOMY_LEVELS.L3
 
     this.stateMachine = createDeliveryPipelineStateMachine(options.goal, targetDir)
+    this.stateMachine.updateContext(ctx => {
+      ctx.level = level
+    })
     if (options.onStateTransition) {
       this.stateMachine.onTransition(options.onStateTransition)
     }
@@ -452,10 +464,52 @@ export class DeliveryPipeline {
         }
       }
 
-      this.stateMachine.transition('packaging', 'Compiling and signing delivery evidence package')
+      let prReadyPath: string | undefined
+      let ciReportPath: string | undefined
+      let terminalAction: string = levelSpec.terminalState
 
       if (gate4.passed) {
-        this.stateMachine.transition('completed', 'SDLC delivery cycle succeeded 100% clean')
+        // Level-specific progression:
+        // L1: Stops at local verified.
+        // L2: Code review completed.
+        // L3: Prepares PR readiness artifact.
+        // L4: Prepares PR + executes CI quality gate check.
+        // L5: Prepares PR + CI check + packaging final release signoff.
+        if (level === 'L3' || level === 'L4' || level === 'L5') {
+          this.stateMachine.transition('pr_ready', 'Preparing atomic git commit & pull request readiness summary')
+          const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
+          if (!fs.existsSync(evidenceDir)) {
+            fs.mkdirSync(evidenceDir, { recursive: true })
+          }
+          prReadyPath = path.join(evidenceDir, 'PR_READY.md')
+          const prContent = [
+            `# Pull Request Ready Summary`,
+            `\n**Goal:** ${options.goal}`,
+            `**Autonomy Level:** ${level} (${levelSpec.title})`,
+            `**Status:** Ready for Peer Review & Merge`,
+            `\n## Verification Proof`,
+            `- Gate 4 Verification: ${gate4.passed ? 'PASSED (100% green)' : 'FAILED'}`,
+            `- Changed Files: ${gate4.diffSnapshot.files.length}`,
+            `\n## Recommended Commit Message`,
+            `\`\`\``,
+            `feat: ${options.goal}`,
+            `\`\`\``
+          ].join('\n')
+          fs.writeFileSync(prReadyPath, prContent, 'utf-8')
+        }
+
+        if (level === 'L4' || level === 'L5') {
+          this.stateMachine.transition('ci_verifying', 'Executing Gate 4 headless CI quality gate')
+          const ciRunner = new CronusCiRunner(this.ctx)
+          const ciRes = await ciRunner.run(targetDir)
+          ciReportPath = ciRes.reportPath
+        }
+
+        if (level === 'L3' || level === 'L4' || level === 'L5') {
+          this.stateMachine.transition('packaging', 'Compiling and signing delivery evidence package')
+        }
+
+        this.stateMachine.transition('completed', `SDLC delivery cycle succeeded at autonomy level ${level} (${terminalAction})`)
       } else {
         this.stateMachine.transition('failed', 'SDLC delivery cycle failed verification gate')
       }
@@ -465,6 +519,10 @@ export class DeliveryPipeline {
         gate2,
         gate4,
         autoRepaired,
+        level,
+        terminalAction,
+        prReadyPath,
+        ciReportPath,
         success: gate4.passed,
         finalState: this.stateMachine.state,
         stateHistory: this.stateMachine.getHistory()

@@ -1,221 +1,112 @@
 {
-  "goal": "Build FDE SDLC Harness MVP with Cordis plugins, DSH profiles, and mock client validation",
+  "goal": "Upgrade Cronus SDLC Harness with Joycode 2.0 Architectural Capabilities: L1-L5 Autonomy Levels, Spec Freshness Engine, Adversarial Multi-Angle Review, and Structured Decision Cards",
   "max_retries": 3,
-  "created_at": "2026-11-06T10:17:17.482223",
-  "updated_at": "2026-11-06T10:32:51.219889",
+  "created_at": "2026-11-10T13:59:39.667695",
+  "updated_at": "2026-11-10T14:03:45.770929",
   "status": "running",
   "tasks": [
     {
-      "id": "monorepo-scaffold",
-      "title": "Scaffold pnpm monorepo with strict TypeScript defaults",
+      "id": "autonomy-levels",
+      "title": "Implement L1-L5 Autonomy Levels in Cronus Config and Pipeline",
       "status": "done",
       "deps": [],
       "acceptance_criteria": [
-        "Root package.json and pnpm-workspace.yaml configured",
-        "Base tsconfig.json with strict typechecking",
-        "Vitest and typescript dev tools configured"
+        "CronusConfig and DeliveryPipeline support L1-L5",
+        "CLI supports --level",
+        "pipeline stops at level boundary with clear status"
       ],
-      "subagent": "direct",
+      "subagent": "general-purpose",
       "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913805",
-      "started_at": "2026-11-06T10:17:48.464443",
-      "completed_at": "2026-11-06T10:18:40.598896",
+      "created_at": "2026-11-10T13:59:48.670355",
+      "started_at": "2026-11-10T13:59:58.474630",
+      "completed_at": "2026-11-10T14:03:45.770899",
       "error": null,
-      "notes": "Root package.json, pnpm-workspace, strict tsconfig, and vitest config created and installed"
+      "notes": "Implemented L1-L5 Autonomy Levels in Cronus Config, State Machine, Pipeline, Status, and CLI"
     },
     {
-      "id": "profiles-and-templates",
-      "title": "Create DSH profile configuration and client injection template",
-      "status": "done",
+      "id": "spec-freshness",
+      "title": "Implement Spec Freshness Engine for drift detection",
+      "status": "pending",
       "deps": [
-        "monorepo-scaffold"
+        "autonomy-levels"
       ],
       "acceptance_criteria": [
-        "profiles/fde-ts.yaml scaffolded with DeepSeek model routing & Cordis plugin config",
-        "templates/AGENTS.md created defining standardized client-repo injection contract"
+        "SpecFingerprint generator hashes requirements and AST topology",
+        "FreshnessVerifier detects drift at Gate 3 and Gate 4"
       ],
-      "subagent": "direct",
+      "subagent": "general-purpose",
       "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913813",
-      "started_at": "2026-11-06T10:18:50.136881",
-      "completed_at": "2026-11-06T10:19:18.182066",
+      "created_at": "2026-11-10T13:59:48.736081",
+      "started_at": null,
+      "completed_at": null,
       "error": null,
-      "notes": "profiles/fde-ts.yaml and templates/AGENTS.md created and validated"
+      "notes": null
     },
     {
-      "id": "fde-guard",
-      "title": "Build fde-guard plugin for secret redaction & destructive command gating",
-      "status": "done",
+      "id": "adversarial-review",
+      "title": "Implement Adversarial Multi-Angle Review Engine",
+      "status": "pending",
       "deps": [
-        "monorepo-scaffold"
+        "autonomy-levels"
       ],
       "acceptance_criteria": [
-        "Secret redaction for credentials, API keys, .env*, .npmrc, private keys",
-        "Destructive command interceptor (rm -rf, git reset, drop db, etc.)",
-        "Cordis plugin integration and unit tests passing"
+        "AdversarialReviewEngine attacks Plan and evaluates Code across Requirement Correctness Security",
+        "produces structured review verdict"
       ],
-      "subagent": "direct",
+      "subagent": "general-purpose",
       "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913816",
-      "started_at": "2026-11-06T10:19:28.622104",
-      "completed_at": "2026-11-06T10:22:28.893233",
+      "created_at": "2026-11-10T13:59:48.802933",
+      "started_at": null,
+      "completed_at": null,
       "error": null,
-      "notes": "Built @fde/guard with SecretRedactor, PathProtector, CommandGate, Cordis Service, and 12 passing tests"
+      "notes": null
     },
     {
-      "id": "fde-self-verifier",
-      "title": "Build fde-self-verifier plugin for automated type & test feedback loops",
-      "status": "done",
+      "id": "decision-cards",
+      "title": "Implement Structured Decision Card (Ask When Uncertain) Engine",
+      "status": "pending",
       "deps": [
-        "monorepo-scaffold"
+        "adversarial-review"
       ],
       "acceptance_criteria": [
-        "Verification runner executing tsc, lint, vitest/jest",
-        "Structured diagnostic parser formatting actionable agent feedback",
-        "Cordis plugin integration and unit tests passing"
+        "DecisionCard generator produces 3 concrete options with recommendation on blockers or review impasse"
       ],
-      "subagent": "direct",
+      "subagent": "general-purpose",
       "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913817",
-      "started_at": "2026-11-06T10:22:38.038642",
-      "completed_at": "2026-11-06T10:23:44.802152",
+      "created_at": "2026-11-10T13:59:48.867954",
+      "started_at": null,
+      "completed_at": null,
       "error": null,
-      "notes": "Built @fde/self-verifier with DiagnosticParser, VerificationRunner, Cordis Service, and 7 passing tests"
+      "notes": null
     },
     {
-      "id": "fde-repo-intel",
-      "title": "Build fde-repo-intel plugin for TypeScript AST & project map extraction",
-      "status": "done",
+      "id": "cli-integration-and-regression",
+      "title": "Integrate features into CLI, Signoff, and run full test regression",
+      "status": "pending",
       "deps": [
-        "monorepo-scaffold"
+        "spec-freshness",
+        "decision-cards"
       ],
       "acceptance_criteria": [
-        "TypeScript compiler API scanner for AST analysis",
-        "Route, component, schema, and exported type extraction",
-        "Cordis plugin integration and unit tests passing"
+        "CLI commands updated",
+        "unit and integration tests written and passing 100%",
+        "full regression green"
       ],
-      "subagent": "direct",
+      "subagent": "general-purpose",
       "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913818",
-      "started_at": "2026-11-06T10:23:54.455128",
-      "completed_at": "2026-11-06T10:25:15.762722",
+      "created_at": "2026-11-10T13:59:48.935493",
+      "started_at": null,
+      "completed_at": null,
       "error": null,
-      "notes": "Built @fde/repo-intel with TypeExtractor, RouteExtractor, ComponentExtractor, AstScanner, Cordis Service, and 5 passing tests"
-    },
-    {
-      "id": "fde-evidence",
-      "title": "Build fde-evidence plugin for git diff & client signoff packager",
-      "status": "done",
-      "deps": [
-        "monorepo-scaffold"
-      ],
-      "acceptance_criteria": [
-        "Git diff and modified files collector",
-        "Verification test log aggregator",
-        "Markdown audit signoff package generator",
-        "Cordis plugin integration and unit tests passing"
-      ],
-      "subagent": "direct",
-      "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913820",
-      "started_at": "2026-11-06T10:25:25.674666",
-      "completed_at": "2026-11-06T10:26:49.829071",
-      "error": null,
-      "notes": "Built @fde/evidence with GitDiffCollector, SignoffGenerator, Cordis Service, and 4 passing tests"
-    },
-    {
-      "id": "harness-core",
-      "title": "Build harness core orchestrator and CLI entrypoint",
-      "status": "done",
-      "deps": [
-        "profiles-and-templates",
-        "fde-guard",
-        "fde-self-verifier",
-        "fde-repo-intel",
-        "fde-evidence"
-      ],
-      "acceptance_criteria": [
-        "Core Cordis application kernel wiring all plugins",
-        "Runner coordinating the 4 SDLC delivery gates",
-        "Executable CLI interface and integration tests passing"
-      ],
-      "subagent": "direct",
-      "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913821",
-      "started_at": "2026-11-06T10:26:59.231026",
-      "completed_at": "2026-11-06T10:28:48.654270",
-      "error": null,
-      "notes": "Built @fde/harness-core with Cordis kernel, 4-gate DeliveryPipeline, CLI binary, and 6 passing tests"
-    },
-    {
-      "id": "mock-client-validation",
-      "title": "End-to-end delivery validation on mock full-stack TS client app",
-      "status": "done",
-      "deps": [
-        "harness-core"
-      ],
-      "acceptance_criteria": [
-        "Mock client project with React frontend & Fastify backend patterns",
-        "Full 4-gate SDLC execution passes (intel -> plan -> verify -> evidence)",
-        "100% green tests across harness and client verification"
-      ],
-      "subagent": "direct",
-      "retries": 0,
-      "created_at": "2026-11-06T10:17:39.913822",
-      "started_at": "2026-11-06T10:29:05.802036",
-      "completed_at": "2026-11-06T10:32:51.219846",
-      "error": null,
-      "notes": "Created mock-client with React + Fastify, verified all 4 SDLC gates with fde CLI, all 37 tests green and zero typecheck errors"
+      "notes": null
     }
   ],
   "history": [
     {
-      "task_id": "monorepo-scaffold",
+      "task_id": "autonomy-levels",
       "action": "completed",
-      "timestamp": "2026-11-06T10:18:40.598902",
-      "notes": "Root package.json, pnpm-workspace, strict tsconfig, and vitest config created and installed"
-    },
-    {
-      "task_id": "profiles-and-templates",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:19:18.182071",
-      "notes": "profiles/fde-ts.yaml and templates/AGENTS.md created and validated"
-    },
-    {
-      "task_id": "fde-guard",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:22:28.893239",
-      "notes": "Built @fde/guard with SecretRedactor, PathProtector, CommandGate, Cordis Service, and 12 passing tests"
-    },
-    {
-      "task_id": "fde-self-verifier",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:23:44.802158",
-      "notes": "Built @fde/self-verifier with DiagnosticParser, VerificationRunner, Cordis Service, and 7 passing tests"
-    },
-    {
-      "task_id": "fde-repo-intel",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:25:15.762735",
-      "notes": "Built @fde/repo-intel with TypeExtractor, RouteExtractor, ComponentExtractor, AstScanner, Cordis Service, and 5 passing tests"
-    },
-    {
-      "task_id": "fde-evidence",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:26:49.829077",
-      "notes": "Built @fde/evidence with GitDiffCollector, SignoffGenerator, Cordis Service, and 4 passing tests"
-    },
-    {
-      "task_id": "harness-core",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:28:48.654277",
-      "notes": "Built @fde/harness-core with Cordis kernel, 4-gate DeliveryPipeline, CLI binary, and 6 passing tests"
-    },
-    {
-      "task_id": "mock-client-validation",
-      "action": "completed",
-      "timestamp": "2026-11-06T10:32:51.219854",
-      "notes": "Created mock-client with React + Fastify, verified all 4 SDLC gates with fde CLI, all 37 tests green and zero typecheck errors"
+      "timestamp": "2026-11-10T14:03:45.770907",
+      "notes": "Implemented L1-L5 Autonomy Levels in Cronus Config, State Machine, Pipeline, Status, and CLI"
     }
   ]
 }

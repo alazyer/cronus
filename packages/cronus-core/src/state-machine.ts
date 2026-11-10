@@ -124,19 +124,25 @@ export type DeliveryPipelineLifecycleState =
   | 'idle'
   | 'grounding'
   | 'planning'
+  | 'reviewing'
   | 'synthesizing'
   | 'verifying'
   | 'repairing'
+  | 'pr_ready'
+  | 'ci_verifying'
   | 'packaging'
   | 'completed'
   | 'failed'
+  | 'halted'
 
 export interface DeliveryPipelineLifecycleContext {
   goal: string
   targetDir: string
+  level?: string
   currentGate?: number
   autoRepaired?: boolean
   error?: string
+  haltReason?: string
 }
 
 export function createDeliveryPipelineStateMachine(
@@ -147,14 +153,18 @@ export function createDeliveryPipelineStateMachine(
     'idle',
     {
       idle: ['grounding', 'verifying', 'failed'],
-      grounding: ['planning', 'failed'],
-      planning: ['synthesizing', 'verifying', 'failed'],
-      synthesizing: ['verifying', 'failed'],
-      verifying: ['packaging', 'repairing', 'failed'],
-      repairing: ['verifying', 'failed'],
-      packaging: ['completed', 'failed'],
+      grounding: ['planning', 'failed', 'halted'],
+      planning: ['reviewing', 'synthesizing', 'verifying', 'failed', 'halted'],
+      reviewing: ['synthesizing', 'verifying', 'completed', 'failed', 'halted'],
+      synthesizing: ['verifying', 'failed', 'halted'],
+      verifying: ['reviewing', 'packaging', 'repairing', 'pr_ready', 'ci_verifying', 'completed', 'failed', 'halted'],
+      repairing: ['verifying', 'failed', 'halted'],
+      pr_ready: ['ci_verifying', 'packaging', 'completed', 'failed', 'halted'],
+      ci_verifying: ['packaging', 'completed', 'failed', 'halted'],
+      packaging: ['completed', 'failed', 'halted'],
       completed: ['idle', 'grounding', 'verifying'],
-      failed: ['idle', 'grounding', 'verifying']
+      failed: ['idle', 'grounding', 'verifying'],
+      halted: ['idle', 'grounding', 'planning', 'synthesizing', 'verifying']
     },
     { goal, targetDir }
   )

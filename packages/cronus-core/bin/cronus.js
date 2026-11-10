@@ -152,10 +152,12 @@ async function main() {
       const goal = args[1] || 'Autonomous Feature Delivery'
       const targetDir = path.resolve(process.cwd(), args[2] || '.')
       const autoRepair = args.includes('--fix')
-      console.log(`🚀 [Full-Chain SDLC Loop] Starting 4-gate delivery for: "${goal}"${autoRepair ? ' (with auto-repair)' : ''}`)
+      const levelArg = args.find(a => a.startsWith('--level='))?.split('=')[1] || (args.includes('--level') ? args[args.indexOf('--level') + 1] : undefined)
+      console.log(`🚀 [Full-Chain SDLC Loop] Starting delivery for: "${goal}" [Level: ${levelArg || 'Default'}]${autoRepair ? ' (with auto-repair)' : ''}`)
       const result = await pipeline.runFullDeliveryLoop({
         goal,
         targetDir,
+        level: levelArg,
         autoRepair,
         onStateTransition: (event) => {
           console.log(`  🔄 [Lifecycle FSM] ${event.from} ➔ ${event.to}${event.reason ? ` (${event.reason})` : ''}`)
@@ -164,8 +166,15 @@ async function main() {
       })
       console.log(`\n--- Delivery Results ---`)
       console.log(`Final FSM State: ${result.finalState ?? 'completed'}`)
+      console.log(`Autonomy Level: ${result.level ?? 'L3'} (${result.terminalAction ?? 'completed'})`)
       console.log(`Gate 1 Grounding: ${result.gate1.report.scannedFilesCount} files analyzed`)
       console.log(`Gate 2 Tasks Planned: ${result.gate2.tasks.length} tasks`)
+      if (result.prReadyPath) {
+        console.log(`PR Ready Artifact: ${result.prReadyPath}`)
+      }
+      if (result.ciReportPath) {
+        console.log(`CI Report: ${result.ciReportPath}`)
+      }
       if (result.autoRepaired) {
         console.log(`Auto-Repair: ACTIVATED & RESOLVED 🔧`)
       }
