@@ -1,0 +1,90 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import {
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord, nativeText, nativeToolAction
+} from '@cronus/core/native'
+
+export default function cronus(pi: ExtensionAPI): void {
+  const sessions = new Map<string, NativeSession>()
+  const finalCommands = new Map<string, string>()
+  const session = (cwd: string, id: string): NativeSession => {
+    let value = sessions.get(id)
+    if (!value) {
+      value = new NativeSession(cwd, 'pi', id)
+      sessions.set(id, value)
+    }
+    return value
+  }
+  const parameters = Type.Object({
+    expectedRevision: Type.Optional(Type.Integer({ minimum: 0 })),
+    content: Type.Optional(Type.String()),
+    operationId: Type.Optional(Type.String())
+  }, { additionalProperties: false })
+
+  pi.registerCommand('cronus', {
+    description: 'Human Cronus controls: start L1|L2, status, approve <revision>, review, cancel, release, resume',
+    handler: async (raw, ctx) => {
+      const state = session(ctx.cwd, ctx.sessionManager.getSessionId()).humanCommand(raw)
+      pi.sendMessage({ customType: 'cronus', content: JSON.stringify(state, null, 2), display: true })
+    }
+  })
+
+  for (const definition of NATIVE_TOOLS) {
+    pi.registerTool({
+      name: definition.name,
+      label: definition.name,
+      description: definition.description,
+      parameters,
+      execute: async (_callId, args, _signal, _update, ctx) => {
+        const status = session(ctx.cwd, ctx.sessionManager.getSessionId()).tool(definition.name, args)
+        return { content: [{ type: 'text', text: JSON.stringify(status) }], details: status }
+      }
+    })
+  }
+
+  pi.on('before_agent_start', (event, ctx) => {
+    if (session(ctx.cwd, ctx.sessionManager.getSessionId()).active) {
+      return { systemPrompt: event.systemPrompt + '\n' + NATIVE_WORKFLOW }
+    }
+    return undefined
+  })
+
+  pi.on('tool_call', (event, ctx) => {
+    const managed = session(ctx.cwd, ctx.sessionManager.getSessionId())
+    if (!managed.active) return undefined
+    try {
+      const action = nativeToolAction(event.toolName, event.input, ctx.cwd)
+      if (action.kind === 'shell') action.cwd = ctx.cwd
+      const denied = managed.before(event.toolCallId, action)
+      return denied ? { block: true, reason: denied } : undefined
+    } catch (error) {
+      return { block: true, reason: String(error) }
+    }
+  })
+
+  pi.on('tool_result', (event, ctx) => {
+    if (event.toolName === 'bash' && isRecord(event.input) && typeof event.input.command === 'string') {
+      finalCommands.set(`${ctx.sessionManager.getSessionId()}:${event.toolCallId}`, event.input.command)
+    }
+  })
+
+  pi.on('tool_execution_end', (event, ctx) => {
+    if (event.toolName !== 'bash') return
+    const id = ctx.sessionManager.getSessionId()
+    const result = isRecord(event.result) ? event.result : {}
+    const structured = isRecord(result.structuredContent) ? result.structuredContent : {}
+    const command = finalCommands.get(`${id}:${event.toolCallId}`)
+    finalCommands.delete(`${id}:${event.toolCallId}`)
+    session(ctx.cwd, id).after(event.toolCallId, {
+      passed: !event.isError && structured.exit_code === 0 && command !== undefined,
+      output: nativeText(result),
+      ...(command !== undefined ? { observedCommand: command } : {})
+    })
+  })
+
+  pi.on('session_shutdown', () => {
+    for (const managed of sessions.values()) managed.shutdown()
+    sessions.clear()
+    finalCommands.clear()
+  })
+}

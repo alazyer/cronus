@@ -153,10 +153,15 @@ export class NativeSession {
     return undefined
   }
 
-  after(invocationId: string, result: { passed: boolean; output: string; cancelled?: boolean }): NativeStatus | undefined {
+  after(invocationId: string, result: { passed: boolean; output: string; cancelled?: boolean; observedCommand?: string }): NativeStatus | undefined {
     const claimed = this.claimed.get(invocationId)
     if (!claimed) return undefined
-    const status = this.kernel().observeCheck({ invocationId, ...claimed, ...result })
+    const changed = result.observedCommand !== undefined && result.observedCommand !== claimed.command
+    const status = this.kernel().observeCheck({
+      invocationId, ...claimed, ...result,
+      passed: result.passed && !changed,
+      output: changed ? 'Native command mutated after authorization; original check not verified\n' + result.output : result.output
+    })
     this.claimed.delete(invocationId)
     return this.present(status)
   }
