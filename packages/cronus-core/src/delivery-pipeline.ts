@@ -9,6 +9,7 @@ import { loadCronusConfig, saveCronusConfig, AutonomyLevel, AUTONOMY_LEVELS } fr
 import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
 import { CronusCiRunner } from './ci.js'
+import { SpecFreshnessEngine, SpecFingerprint, FreshnessVerificationResult } from './spec-freshness.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -20,6 +21,7 @@ import {
 export interface Gate1Result {
   report: ProjectIntelReport
   topologyMarkdown: string
+  fingerprint?: SpecFingerprint
 }
 
 export interface Gate2Task {
@@ -79,6 +81,7 @@ export interface FullDeliveryResult {
   terminalAction?: string
   prReadyPath?: string
   ciReportPath?: string
+  freshnessResult?: FreshnessVerificationResult
   finalState?: DeliveryPipelineLifecycleState
   stateHistory?: readonly StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>[]
 }
@@ -94,10 +97,12 @@ export class DeliveryPipeline {
    * Gate 1: Ingest & Ground
    * Extracts AST topology, routes, components, and domain types.
    */
-  async executeGate1(targetDir: string = process.cwd()): Promise<Gate1Result> {
+  async executeGate1(targetDir: string = process.cwd(), goal: string = 'Delivery Run'): Promise<Gate1Result> {
     const report = this.ctx.intel.scanDirectory(targetDir)
     const topologyMarkdown = this.ctx.intel.generateTopologyMarkdown(report, targetDir)
-    return { report, topologyMarkdown }
+    const freshnessEngine = new SpecFreshnessEngine(this.ctx)
+    const fingerprint = freshnessEngine.captureFingerprint(targetDir, goal)
+    return { report, topologyMarkdown, fingerprint }
   }
 
   /**
@@ -407,7 +412,8 @@ export class DeliveryPipeline {
     try {
       // Gate 1: Ingest & Ground
       this.stateMachine.transition('grounding', 'Executing Gate 1 Ingest & Ground')
-      const gate1 = await this.executeGate1(targetDir)
+      const gate1 = await this.executeGate1(targetDir, options.goal)
+      const freshnessEngine = new SpecFreshnessEngine(this.ctx)
 
       // Gate 2: Task Decomposition & ADR
       this.stateMachine.transition('planning', 'Executing Gate 2 Task Decomposition & ADR')
@@ -415,6 +421,14 @@ export class DeliveryPipeline {
         targetDir,
         summary: `Grounding completed: ${gate1.report.scannedFilesCount} files scanned, ${gate1.report.routes.length} routes, ${gate1.report.types.length} types.`
       })
+
+      // Pre-synthesis spec freshness check
+      if (gate1.fingerprint) {
+        const preSynthesisFreshness = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
+        if (!preSynthesisFreshness.fresh) {
+          console.warn(`[Cronus Spec Freshness] Pre-synthesis drift detected: ${preSynthesisFreshness.summary}`)
+        }
+      }
 
       // Write ADR to disk if in target workspace
       const adrDir = path.join(targetDir, 'docs', 'adr')
@@ -514,6 +528,11 @@ export class DeliveryPipeline {
         this.stateMachine.transition('failed', 'SDLC delivery cycle failed verification gate')
       }
 
+      let freshnessResult: FreshnessVerificationResult | undefined
+      if (gate1.fingerprint) {
+        freshnessResult = freshnessEngine.verifyFreshness(targetDir, gate1.fingerprint)
+      }
+
       return {
         gate1,
         gate2,
@@ -523,6 +542,7 @@ export class DeliveryPipeline {
         terminalAction,
         prReadyPath,
         ciReportPath,
+        freshnessResult,
         success: gate4.passed,
         finalState: this.stateMachine.state,
         stateHistory: this.stateMachine.getHistory()

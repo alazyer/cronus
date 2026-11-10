@@ -10,5 +10,6 @@ export * from './history.js'
 export * from './ci.js'
 export * from './watcher.js'
 export * from './state-machine.js'
+export * from './spec-freshness.js'
 
 
