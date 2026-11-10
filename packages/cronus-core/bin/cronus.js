@@ -12,6 +12,7 @@ import { WorkspaceStatusInspector } from '../dist/status.js'
 import { DeliveryHistoryTracker } from '../dist/history.js'
 import { CronusCiRunner } from '../dist/ci.js'
 import { CronusWatcher } from '../dist/watcher.js'
+import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
 
 async function main() {
   const args = process.argv.slice(2)
@@ -138,6 +139,19 @@ async function main() {
       break
     }
 
+    case 'review': {
+      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      console.log(`🛡️  [Adversarial Review] Inspecting working tree in: ${targetDir}`)
+      const diff = await kernel.evidence.captureSnapshot(targetDir)
+      const reviewEngine = new AdversarialReviewEngine(kernel)
+      const verdict = await reviewEngine.reviewCode(targetDir, diff)
+      console.log(verdict.summaryMarkdown)
+      if (verdict.hasBlockers) {
+        process.exit(1)
+      }
+      break
+    }
+
     case 'signoff': {
       const goal = args[1] || 'Cronus Delivery Feature'
       const targetDir = path.resolve(process.cwd(), args[2] || '.')
@@ -168,7 +182,16 @@ async function main() {
       console.log(`Final FSM State: ${result.finalState ?? 'completed'}`)
       console.log(`Autonomy Level: ${result.level ?? 'L3'} (${result.terminalAction ?? 'completed'})`)
       console.log(`Gate 1 Grounding: ${result.gate1.report.scannedFilesCount} files analyzed`)
+      if (result.freshnessResult) {
+        console.log(`Spec Freshness: ${result.freshnessResult.fresh ? 'FRESH ✅' : 'DRIFT DETECTED ⚠️'}`)
+      }
       console.log(`Gate 2 Tasks Planned: ${result.gate2.tasks.length} tasks`)
+      if (result.planReview) {
+        console.log(`Plan Review: ${result.planReview.approved ? 'APPROVED ✅' : 'CRITIQUES IDENTIFIED ⚠️'}`)
+      }
+      if (result.codeReview) {
+        console.log(`Adversarial Review: ${result.codeReview.passed ? 'PASSED ✅' : 'BLOCKERS DETECTED ❌'}`)
+      }
       if (result.prReadyPath) {
         console.log(`PR Ready Artifact: ${result.prReadyPath}`)
       }
@@ -180,6 +203,9 @@ async function main() {
       }
       console.log(`Gate 4 Verification: ${result.gate4.passed ? 'PASSED ✅' : 'FAILED ❌'}`)
       console.log(`Signoff Report: ${result.gate4.reportPath}`)
+      if (result.decisionCard) {
+        console.log(`\n${result.decisionCard.formattedMarkdown}\n`)
+      }
       if (!result.success) {
         process.exit(1)
       }

@@ -141,6 +141,12 @@ export class AdversarialReviewEngine {
         severity: 'warning',
         message: 'No changed files detected in working tree; verified existing code without modifications.'
       })
+    } else if (acceptanceCriteria.length > 0) {
+      findings.push({
+        angle: 'requirement',
+        severity: 'info',
+        message: `Working tree diff checked against ${acceptanceCriteria.length} explicit Acceptance Criteria.`
+      })
     }
 
     // -------------------------------------------------------------
@@ -183,7 +189,18 @@ export class AdversarialReviewEngine {
     // -------------------------------------------------------------
     // Angle 3: Security & Operations
     // -------------------------------------------------------------
-    const changedPaths = diff.files.map(f => f.path)
+    const changedPaths = [...diff.files.map(f => f.path)]
+    try {
+      const dirEntries = fs.readdirSync(targetDir)
+      for (const entry of dirEntries) {
+        if (!changedPaths.includes(entry) && !entry.startsWith('.git') && !entry.startsWith('node_modules')) {
+          changedPaths.push(entry)
+        }
+      }
+    } catch {
+      // ignore
+    }
+
     const pathCheck = this.ctx.guard.filterFiles(changedPaths)
 
     for (const b of pathCheck.blocked) {

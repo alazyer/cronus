@@ -53,8 +53,31 @@ flowchart LR
 | `cronus fix [targetDir] [retries]` | Autonomous compile & test auto-repair loop driven by LLM |
 | `cronus dashboard [targetDir] [port]` | Launch local interactive Web UI dashboard (default port 3030) |
 | `cronus hook [install\|uninstall] [type]` | Install/uninstall Git quality gate hook (`pre-push` or `pre-commit`) |
+| `cronus review [targetDir]` | Run 3-angle adversarial code review (Requirement, Correctness, Security) |
 | `cronus signoff <goal> [targetDir]` | Execute Gate 4 and compile client `DELIVERY_SIGNOFF.md` |
-| `cronus run <goal> [targetDir] [--fix]` | Execute complete 4-gate SDLC delivery loop (with auto-repair on failure) |
+| `cronus run <goal> [targetDir] [--level L1..L5] [--fix]` | Execute complete SDLC delivery loop with autonomy level boundaries |
+
+---
+
+## L1–L5 Delivery Autonomy Levels
+
+Inspired by Joycode 2.0 delivery boundaries, Cronus defines five explicit termination points:
+
+| Level | Name | Scope & Boundary | Terminal Artifact |
+| :--- | :--- | :--- | :--- |
+| **L1** | Local Development | Implement code and run local verification. Remains local. | Local verified code |
+| **L2** | Code Review | L1 + Multi-angle adversarial review (Requirement, Correctness, Security). | Review verdict |
+| **L3** | PR / Push Ready | L2 + Spec Freshness re-check + atomic git commit and PR artifact. (Default) | `.cronus-evidence/PR_READY.md` |
+| **L4** | CI Verification | L3 + Headless CI gate, secret auditing, and static analysis verification. | `.cronus-evidence/ci-report.json` |
+| **L5** | Release Signoff | L4 + Final client signoff bundle and release candidate packaging. | `.cronus-evidence/DELIVERY_SIGNOFF.md` |
+
+---
+
+## Architectural Enhancements
+
+* **Spec Freshness Engine (`SpecFreshnessEngine`):** Computes SHA-256 fingerprint of specification files (`AGENTS.md`, `README.md`, `cronus.config.json`) and AST topology; verifies zero spec drift pre-synthesis and pre-signoff.
+* **Adversarial Review Engine (`AdversarialReviewEngine`):** Attacks the implementation plan at Gate 2 and conducts a 3-angle code review at Gate 3.5 (Requirement Fidelity, Correctness & Boundaries, Security & Operations).
+* **Structured Decision Cards (`DecisionCardGenerator`):** Provides structured 3-choice decision cards with recommendations and rationale when auto-repair retries exhaust, review blockers occur, or destructive operations are intercepted.
 
 ---
 
