@@ -157,9 +157,13 @@ async function main() {
         goal,
         targetDir,
         autoRepair,
+        onStateTransition: (event) => {
+          console.log(`  🔄 [Lifecycle FSM] ${event.from} ➔ ${event.to}${event.reason ? ` (${event.reason})` : ''}`)
+        },
         onRepairIteration: (iter, msg) => console.log(`  [Auto-Repair ${iter}] ${msg}`)
       })
       console.log(`\n--- Delivery Results ---`)
+      console.log(`Final FSM State: ${result.finalState ?? 'completed'}`)
       console.log(`Gate 1 Grounding: ${result.gate1.report.scannedFilesCount} files analyzed`)
       console.log(`Gate 2 Tasks Planned: ${result.gate2.tasks.length} tasks`)
       if (result.autoRepaired) {

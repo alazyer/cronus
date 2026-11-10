@@ -8,6 +8,13 @@ import { GitHookManager } from './git-hook.js'
 import { loadCronusConfig, saveCronusConfig } from './config.js'
 import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
+import {
+  StateMachine,
+  DeliveryPipelineLifecycleState,
+  DeliveryPipelineLifecycleContext,
+  createDeliveryPipelineStateMachine,
+  StateTransitionEvent
+} from './state-machine.js'
 
 export interface Gate1Result {
   report: ProjectIntelReport
@@ -67,10 +74,16 @@ export interface FullDeliveryResult {
   gate2: Gate2Result
   gate4: Gate4Result
   success: boolean
+  finalState?: DeliveryPipelineLifecycleState
+  stateHistory?: readonly StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>[]
 }
 
 export class DeliveryPipeline {
-  constructor(private ctx: CronusKernelContext) {}
+  public stateMachine: StateMachine<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>
+
+  constructor(private ctx: CronusKernelContext) {
+    this.stateMachine = createDeliveryPipelineStateMachine()
+  }
 
   /**
    * Gate 1: Ingest & Ground
@@ -370,68 +383,97 @@ export class DeliveryPipeline {
     autoRepair?: boolean
     maxRetries?: number
     onRepairIteration?: (iteration: number, message: string) => void
+    onStateTransition?: (event: StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>) => void
   }): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
     const targetDir = options.targetDir ?? process.cwd()
 
-    // Gate 1: Ingest & Ground
-    const gate1 = await this.executeGate1(targetDir)
-
-    // Gate 2: Task Decomposition & ADR
-    const gate2 = await this.executeGate2(options.goal, {
-      targetDir,
-      summary: `Grounding completed: ${gate1.report.scannedFilesCount} files scanned, ${gate1.report.routes.length} routes, ${gate1.report.types.length} types.`
-    })
-
-    // Write ADR to disk if in target workspace
-    const adrDir = path.join(targetDir, 'docs', 'adr')
-    if (!fs.existsSync(adrDir)) {
-      try {
-        fs.mkdirSync(adrDir, { recursive: true })
-      } catch {
-        // ignore
-      }
+    this.stateMachine = createDeliveryPipelineStateMachine(options.goal, targetDir)
+    if (options.onStateTransition) {
+      this.stateMachine.onTransition(options.onStateTransition)
     }
 
-    // Gate 3: Synthesis steps (if provided)
-    if (options.synthesisSteps) {
-      for (const step of options.synthesisSteps) {
-        step()
-      }
-    }
+    try {
+      // Gate 1: Ingest & Ground
+      this.stateMachine.transition('grounding', 'Executing Gate 1 Ingest & Ground')
+      const gate1 = await this.executeGate1(targetDir)
 
-    // Gate 4: Verification & Signoff
-    let gate4 = await this.executeGate4({
-      goal: options.goal,
-      clientName: options.clientName,
-      targetDir,
-      acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
-    })
-
-    let autoRepaired = false
-    if (!gate4.passed && options.autoRepair) {
-      const repairEngine = new AutoRepairEngine(this.ctx)
-      const repairResult = await repairEngine.repair({
+      // Gate 2: Task Decomposition & ADR
+      this.stateMachine.transition('planning', 'Executing Gate 2 Task Decomposition & ADR')
+      const gate2 = await this.executeGate2(options.goal, {
         targetDir,
-        maxRetries: options.maxRetries ?? 3,
-        onIteration: options.onRepairIteration
+        summary: `Grounding completed: ${gate1.report.scannedFilesCount} files scanned, ${gate1.report.routes.length} routes, ${gate1.report.types.length} types.`
       })
-      if (repairResult.fixed) {
-        autoRepaired = true
-        gate4 = await this.executeGate4({
-          goal: options.goal,
-          clientName: options.clientName,
-          targetDir,
-          acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
-        })
-      }
-    }
 
-    return {
-      gate1,
-      gate2,
-      gate4,
-      autoRepaired,
-      success: gate4.passed
+      // Write ADR to disk if in target workspace
+      const adrDir = path.join(targetDir, 'docs', 'adr')
+      if (!fs.existsSync(adrDir)) {
+        try {
+          fs.mkdirSync(adrDir, { recursive: true })
+        } catch {
+          // ignore
+        }
+      }
+
+      // Gate 3: Synthesis steps (if provided)
+      if (options.synthesisSteps && options.synthesisSteps.length > 0) {
+        this.stateMachine.transition('synthesizing', 'Executing Gate 3 Surgical Synthesis')
+        for (const step of options.synthesisSteps) {
+          step()
+        }
+      }
+
+      // Gate 4: Verification & Signoff
+      this.stateMachine.transition('verifying', 'Executing Gate 4 Self-Verification')
+      let gate4 = await this.executeGate4({
+        goal: options.goal,
+        clientName: options.clientName,
+        targetDir,
+        acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+      })
+
+      let autoRepaired = false
+      if (!gate4.passed && options.autoRepair) {
+        this.stateMachine.transition('repairing', 'Verification failed; engaging autonomous auto-repair loop')
+        const repairEngine = new AutoRepairEngine(this.ctx)
+        const repairResult = await repairEngine.repair({
+          targetDir,
+          maxRetries: options.maxRetries ?? 3,
+          onIteration: options.onRepairIteration
+        })
+        if (repairResult.fixed) {
+          autoRepaired = true
+          this.stateMachine.transition('verifying', 'Re-verifying Gate 4 after automated repair')
+          gate4 = await this.executeGate4({
+            goal: options.goal,
+            clientName: options.clientName,
+            targetDir,
+            acceptanceCriteria: options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+          })
+        }
+      }
+
+      this.stateMachine.transition('packaging', 'Compiling and signing delivery evidence package')
+
+      if (gate4.passed) {
+        this.stateMachine.transition('completed', 'SDLC delivery cycle succeeded 100% clean')
+      } else {
+        this.stateMachine.transition('failed', 'SDLC delivery cycle failed verification gate')
+      }
+
+      return {
+        gate1,
+        gate2,
+        gate4,
+        autoRepaired,
+        success: gate4.passed,
+        finalState: this.stateMachine.state,
+        stateHistory: this.stateMachine.getHistory()
+      }
+    } catch (err) {
+      if (this.stateMachine.canTransitionTo('failed')) {
+        this.stateMachine.transition('failed', `Error: ${String(err)}`)
+      }
+      throw err
     }
   }
 }

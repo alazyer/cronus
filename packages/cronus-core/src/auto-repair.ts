@@ -2,11 +2,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { VerificationReport } from '@cronus/self-verifier'
+import {
+  StateMachine,
+  AutoRepairLifecycleState,
+  AutoRepairLifecycleContext,
+  createAutoRepairStateMachine,
+  StateTransitionEvent
+} from './state-machine.js'
 
 export interface AutoRepairOptions {
   targetDir?: string
   maxRetries?: number
   onIteration?: (iteration: number, message: string) => void
+  onStateTransition?: (event: StateTransitionEvent<AutoRepairLifecycleState, AutoRepairLifecycleContext>) => void
 }
 
 export interface RepairedFile {
@@ -20,10 +28,16 @@ export interface AutoRepairResult {
   repairedFiles: string[]
   summary: string
   finalVerification: VerificationReport
+  finalState?: AutoRepairLifecycleState
+  stateHistory?: readonly StateTransitionEvent<AutoRepairLifecycleState, AutoRepairLifecycleContext>[]
 }
 
 export class AutoRepairEngine {
-  constructor(private ctx: CronusKernelContext) {}
+  public stateMachine: StateMachine<AutoRepairLifecycleState, AutoRepairLifecycleContext>
+
+  constructor(private ctx: CronusKernelContext) {
+    this.stateMachine = createAutoRepairStateMachine()
+  }
 
   /**
    * Parses repaired files from LLM output.
@@ -72,114 +86,153 @@ export class AutoRepairEngine {
     const maxRetries = options.maxRetries ?? 3
     const notify = options.onIteration ?? ((iter, msg) => console.log(`🔧 [Repair Loop ${iter}] ${msg}`))
 
-    // Initial Gate 4 check
-    notify(0, `Running baseline verification on ${targetDir}...`)
-    let currentVerify = await this.ctx.verifier.verify({ cwd: targetDir })
-
-    if (currentVerify.ok) {
-      return {
-        fixed: true,
-        iterations: 0,
-        repairedFiles: [],
-        summary: 'Target is already clean; no repairs needed.',
-        finalVerification: currentVerify
-      }
+    this.stateMachine = createAutoRepairStateMachine(targetDir, maxRetries)
+    if (options.onStateTransition) {
+      this.stateMachine.onTransition(options.onStateTransition)
     }
 
-    const modifiedFilesSet = new Set<string>()
+    try {
+      // Initial Gate 4 check
+      this.stateMachine.transition('diagnosing', 'Running baseline verification', { iteration: 0 })
+      notify(0, `Running baseline verification on ${targetDir}...`)
+      let currentVerify = await this.ctx.verifier.verify({ cwd: targetDir })
 
-    for (let iter = 1; iter <= maxRetries; iter++) {
-      notify(iter, `Attempt ${iter}/${maxRetries} to resolve ${currentVerify.tsDiagnostics.length} TS errors, ${currentVerify.testFailures.length} test failures...`)
-
-      // Identify affected files from diagnostics
-      const candidateFiles = new Set<string>()
-      for (const diag of currentVerify.tsDiagnostics) {
-        if (diag.file) candidateFiles.add(diag.file)
+      if (currentVerify.ok) {
+        this.stateMachine.transition('resolved', 'Target is already clean; no repairs needed.')
+        return {
+          fixed: true,
+          iterations: 0,
+          repairedFiles: [],
+          summary: 'Target is already clean; no repairs needed.',
+          finalVerification: currentVerify,
+          finalState: this.stateMachine.state,
+          stateHistory: this.stateMachine.getHistory()
+        }
       }
-      for (const fail of currentVerify.testFailures) {
-        if (fail.suite) candidateFiles.add(fail.suite)
-      }
 
-      // Read current file contents
-      const fileContexts: { path: string; content: string }[] = []
-      for (const relPath of candidateFiles) {
-        const absPath = path.isAbsolute(relPath) ? relPath : path.resolve(targetDir, relPath)
-        if (fs.existsSync(absPath)) {
-          try {
-            const content = fs.readFileSync(absPath, 'utf-8')
-            const displayPath = path.relative(targetDir, absPath)
-            fileContexts.push({ path: displayPath, content })
-          } catch {
-            // ignore unreadable file
+      const modifiedFilesSet = new Set<string>()
+
+      for (let iter = 1; iter <= maxRetries; iter++) {
+        this.stateMachine.transition('diagnosing', `Diagnosing verification failure (${iter}/${maxRetries})`, {
+          iteration: iter,
+          activeDiagnostics: currentVerify.feedbackPrompt
+        })
+        notify(iter, `Attempt ${iter}/${maxRetries} to resolve ${currentVerify.tsDiagnostics.length} TS errors, ${currentVerify.testFailures.length} test failures...`)
+
+        // Identify affected files from diagnostics
+        const candidateFiles = new Set<string>()
+        for (const diag of currentVerify.tsDiagnostics) {
+          if (diag.file) candidateFiles.add(diag.file)
+        }
+        for (const fail of currentVerify.testFailures) {
+          if (fail.suite) candidateFiles.add(fail.suite)
+        }
+
+        // Read current file contents
+        const fileContexts: { path: string; content: string }[] = []
+        for (const relPath of candidateFiles) {
+          const absPath = path.isAbsolute(relPath) ? relPath : path.resolve(targetDir, relPath)
+          if (fs.existsSync(absPath)) {
+            try {
+              const content = fs.readFileSync(absPath, 'utf-8')
+              const displayPath = path.relative(targetDir, absPath)
+              fileContexts.push({ path: displayPath, content })
+            } catch {
+              // ignore unreadable file
+            }
+          }
+        }
+
+        const prompt = [
+          `You are the Cronus Autonomous Repair Agent. The codebase failed verification with the following diagnostics:`,
+          `\n\`\`\`\n${currentVerify.feedbackPrompt}\n\`\`\``,
+          `\nHere are the relevant source file(s) that need fixing:`,
+          ...fileContexts.map(f => `\n### FILE: ${f.path}\n\`\`\`typescript\n${f.content}\n\`\`\``),
+          `\nPlease provide the complete, surgically corrected file content for each file that needs changes.`,
+          `Format your response strictly using this pattern for each file:`,
+          `FILE: <path>`,
+          `\`\`\`typescript`,
+          `<complete updated file content>`,
+          `\`\`\``
+        ].join('\n')
+
+        this.stateMachine.transition('prompting', `Generating repair prompt for LLM (${iter}/${maxRetries})`, { iteration: iter })
+        const response = await this.ctx.llm.generateText(prompt)
+        const repairs = this.parseRepairedFiles(response)
+
+        if (repairs.length === 0) {
+          notify(iter, `No structured file repairs returned from LLM. Aborting iteration.`)
+          this.stateMachine.transition('aborted', 'No structured file repairs returned from LLM')
+          break
+        }
+
+        this.stateMachine.transition('patching', `Applying surgical file patches (${iter}/${maxRetries})`, {
+          iteration: iter,
+          patchedFiles: Array.from(new Set([...modifiedFilesSet, ...repairs.map(r => r.relativePath)]))
+        })
+
+        // Apply repairs under Gate 3 guard protection
+        for (const repair of repairs) {
+          const absPath = path.isAbsolute(repair.relativePath)
+            ? repair.relativePath
+            : path.resolve(targetDir, repair.relativePath)
+
+          // Gate 3 Path Protection
+          if (this.ctx.guard.isProtectedPath(absPath)) {
+            this.stateMachine.transition('aborted', `AutoRepair aborted: LLM attempted to write to protected path ${absPath}`)
+            throw new Error(`AutoRepair aborted: LLM attempted to write to protected path ${absPath}`)
+          }
+
+          // Gate 3 Secret Check
+          if (this.ctx.guard.containsSecrets(repair.content)) {
+            this.stateMachine.transition('aborted', 'AutoRepair aborted: LLM output contained secret credentials')
+            throw new Error(`AutoRepair aborted: LLM output contained secret credentials`)
+          }
+
+          fs.mkdirSync(path.dirname(absPath), { recursive: true })
+          fs.writeFileSync(absPath, repair.content, 'utf-8')
+          modifiedFilesSet.add(repair.relativePath)
+          notify(iter, `Applied surgical patch to: ${repair.relativePath}`)
+        }
+
+        // Re-verify
+        this.stateMachine.transition('verifying', `Re-running verification (${iter}/${maxRetries})`, { iteration: iter })
+        notify(iter, `Re-running verification...`)
+        currentVerify = await this.ctx.verifier.verify({ cwd: targetDir })
+
+        if (currentVerify.ok) {
+          this.stateMachine.transition('resolved', `Successfully auto-repaired in ${iter} iteration(s)`)
+          notify(iter, `Verification passed! Project is green.`)
+          return {
+            fixed: true,
+            iterations: iter,
+            repairedFiles: Array.from(modifiedFilesSet),
+            summary: `Successfully auto-repaired in ${iter} iteration(s).`,
+            finalVerification: currentVerify,
+            finalState: this.stateMachine.state,
+            stateHistory: this.stateMachine.getHistory()
           }
         }
       }
 
-      const prompt = [
-        `You are the FDE Autonomous Repair Agent. The codebase failed verification with the following diagnostics:`,
-        `\n\`\`\`\n${currentVerify.feedbackPrompt}\n\`\`\``,
-        `\nHere are the relevant source file(s) that need fixing:`,
-        ...fileContexts.map(f => `\n### FILE: ${f.path}\n\`\`\`typescript\n${f.content}\n\`\`\``),
-        `\nPlease provide the complete, surgically corrected file content for each file that needs changes.`,
-        `Format your response strictly using this pattern for each file:`,
-        `FILE: <path>`,
-        `\`\`\`typescript`,
-        `<complete updated file content>`,
-        `\`\`\``
-      ].join('\n')
-
-      const response = await this.ctx.llm.generateText(prompt)
-      const repairs = this.parseRepairedFiles(response)
-
-      if (repairs.length === 0) {
-        notify(iter, `No structured file repairs returned from LLM. Aborting iteration.`)
-        break
+      if (this.stateMachine.canTransitionTo('exhausted')) {
+        this.stateMachine.transition('exhausted', `Failed to resolve all issues within ${maxRetries} iterations`)
       }
 
-      // Apply repairs under Gate 3 guard protection
-      for (const repair of repairs) {
-        const absPath = path.isAbsolute(repair.relativePath)
-          ? repair.relativePath
-          : path.resolve(targetDir, repair.relativePath)
-
-        // Gate 3 Path Protection
-        if (this.ctx.guard.isProtectedPath(absPath)) {
-          throw new Error(`AutoRepair aborted: LLM attempted to write to protected path ${absPath}`)
-        }
-
-        // Gate 3 Secret Check
-        if (this.ctx.guard.containsSecrets(repair.content)) {
-          throw new Error(`AutoRepair aborted: LLM output contained secret credentials`)
-        }
-
-        fs.mkdirSync(path.dirname(absPath), { recursive: true })
-        fs.writeFileSync(absPath, repair.content, 'utf-8')
-        modifiedFilesSet.add(repair.relativePath)
-        notify(iter, `Applied surgical patch to: ${repair.relativePath}`)
+      return {
+        fixed: false,
+        iterations: maxRetries,
+        repairedFiles: Array.from(modifiedFilesSet),
+        summary: `Failed to resolve all issues within ${maxRetries} iterations.`,
+        finalVerification: currentVerify,
+        finalState: this.stateMachine.state,
+        stateHistory: this.stateMachine.getHistory()
       }
-
-      // Re-verify
-      notify(iter, `Re-running verification...`)
-      currentVerify = await this.ctx.verifier.verify({ cwd: targetDir })
-
-      if (currentVerify.ok) {
-        notify(iter, `Verification passed! Project is green.`)
-        return {
-          fixed: true,
-          iterations: iter,
-          repairedFiles: Array.from(modifiedFilesSet),
-          summary: `Successfully auto-repaired in ${iter} iteration(s).`,
-          finalVerification: currentVerify
-        }
+    } catch (err) {
+      if (this.stateMachine.canTransitionTo('aborted')) {
+        this.stateMachine.transition('aborted', `Error: ${String(err)}`)
       }
-    }
-
-    return {
-      fixed: false,
-      iterations: maxRetries,
-      repairedFiles: Array.from(modifiedFilesSet),
-      summary: `Failed to resolve all issues within ${maxRetries} iterations.`,
-      finalVerification: currentVerify
+      throw err
     }
   }
 }
