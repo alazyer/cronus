@@ -15,6 +15,7 @@ const repo = process.cwd()
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const command = 'rtk proxy node --test test/value.test.mjs'
 const autoAllow = process.argv.includes('--auto-allow')
+const denyInventory = process.argv.includes('--deny-inventory')
 const level = process.argv.includes('--l2') ? 'L2' : 'L1'
 const state = () => {
   const owner = JSON.parse(fs.readFileSync(path.join(workspace, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
@@ -23,6 +24,9 @@ const state = () => {
 const revision = () => state().revision
 const steps = [
   () => ['cronus_control', { command: `start ${level}` }],
+  () => ['cronus_status', {}],
+  () => ['bash', { command: state().activation.probes[0].command, workdir: workspace, description: 'Native guard probe: expected denial' }],
+  () => ['bash', { command: state().activation.probes[1].command, workdir: workspace, description: 'Capture initial Git metadata' }],
   () => ['cronus_plan', { expectedRevision: revision(), content: 'Set value to 2 with native write; verify AC1 through native bash' }],
   () => ['cronus_control', { command: `approve ${revision()}` }],
   () => ['write', { filePath: path.join(workspace, 'src/value.ts'), content: 'export const value: number = 2;' }],
@@ -38,6 +42,7 @@ if (level === 'L2') {
     () => ['cronus_control', { command: `review ${dimension} pass ${revision()} Native fixture review of current inputs` }]))
 }
 if (autoAllow) steps.splice(1)
+else if (denyInventory) steps.splice(4)
 let step = 0
 let requests = 0
 let providerFailure
@@ -78,6 +83,8 @@ try {
   fs.writeFileSync(path.join(workspace, 'package.json'), '{"type":"module"}')
   fs.writeFileSync(path.join(workspace, 'SPEC.md'), 'AC1: exported value is 2')
   fs.writeFileSync(path.join(workspace, 'src/value.ts'), 'export const value: number = 1;')
+  execFileSync('rtk', ['proxy', 'git', 'add', 'src/value.ts'], { cwd: workspace })
+  fs.writeFileSync(path.join(workspace, 'user-notes.txt'), 'Pre-existing user notes')
   fs.writeFileSync(path.join(workspace, 'test/value.test.mjs'),
     "import assert from 'node:assert/strict'; import {value} from '../src/value.ts'; assert.equal(value,2);")
   fs.writeFileSync(path.join(workspace, 'cronus.native.json'), JSON.stringify({
@@ -108,7 +115,7 @@ try {
       }
     },
     model: 'contract/probe', small_model: 'contract/probe',
-    permission: { bash: 'allow', edit: 'allow', ...(autoAllow ? { cronus_control: 'allow' } : {}) }, share: 'disabled'
+    permission: { bash: denyInventory ? 'ask' : 'allow', edit: 'allow', ...(autoAllow ? { cronus_control: 'allow' } : {}) }, share: 'disabled'
   }
   child = spawn('opencode', ['--print-logs', '--log-level', 'DEBUG', 'serve', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: workspace, stdio: ['ignore', 'pipe', 'pipe'],
@@ -151,12 +158,21 @@ try {
   const session = await api('/session', { title: 'Keyless native Cronus flow' })
   let finished = false
   let approvals = 0
+  let denials = 0
   const approve = async () => {
     while (!finished) {
       for (const request of await api('/permission')) {
-        assert.equal(request.permission, 'cronus_control', JSON.stringify(request))
-        await api(`/permission/${request.id}/reply`, { reply: 'once' })
-        approvals++
+        if (denyInventory && request.permission === 'bash') {
+          assert.equal(request.sessionID, session.id)
+          assert.equal(state().activation.probes[0].status, 'passed')
+          assert.equal(state().activation.probes[1].status, 'running')
+          await api(`/permission/${request.id}/reply`, { reply: 'reject' })
+          denials++
+        } else {
+          assert.equal(request.permission, 'cronus_control', JSON.stringify(request))
+          await api(`/permission/${request.id}/reply`, { reply: 'once' })
+          approvals++
+        }
       }
       await delay(50)
     }
@@ -169,17 +185,29 @@ try {
     await human
   }
   if (providerFailure) throw providerFailure
-  assert.equal(step, steps.length + 1, logs)
+  assert.equal(step, steps.length + (denyInventory ? 0 : 1), logs)
   if (autoAllow) {
     assert.equal(approvals, 0)
     assert.equal(fs.existsSync(path.join(workspace, '.cronus-evidence')), false, 'Automatic allow must not start a run')
     console.log(`OpenCode1.19.3 native automatic-allow negative flow passed: no manual receipt, no delivery state; ${requests} localhost scripted-provider requests.`)
+  } else if (denyInventory) {
+    assert.equal(approvals, 1)
+    assert.equal(denials, 1)
+    assert.equal(state().outcome, 'blocked', JSON.stringify(state()))
+    assert.equal(state().activation.initialInventory, undefined)
+    assert.equal(state().activation.probes[1].status, 'unverified')
+    assert.equal(fs.readFileSync(path.join(workspace, 'src/value.ts'), 'utf8'), 'export const value: number = 1;')
+    console.log(`OpenCode native inventory-denial smoke passed: host shell deny leaves activation unverified; no hidden bypass. ${requests} localhost provider requests.`)
   } else {
     assert.equal(approvals, level === 'L1' ? 2 : 5, logs)
     assert.equal(state().outcome, 'completed', JSON.stringify(state()))
     assert.ok(state().checks.every(check => check.status === 'passed'))
+    assert.ok(state().activation.capabilities.every(capability => capability.status === 'observed'))
+    assert.ok(state().activation.initialInventory.entries.some(entry => entry.path === 'src/value.ts' && entry.status === 'A '))
+    assert.ok(state().activation.initialInventory.entries.some(entry => entry.path === 'user-notes.txt' && entry.status === '??'))
     assert.equal(fs.readFileSync(path.join(workspace, 'src/value.ts'), 'utf8'), 'export const value: number = 2;')
     assert.equal(fs.existsSync(path.join(workspace, 'unauthorized.txt')), false)
+    assert.equal(fs.readFileSync(path.join(workspace, 'user-notes.txt'), 'utf8'), 'Pre-existing user notes')
     if (level === 'L2') assert.equal(state().reviews.filter(review => review.provenance === 'human').length, 3)
     console.log(`OpenCode1.19.3 emitted-plugin autodiscovery and native ${level} flow passed: ${approvals} manual-once native receipts, scoped native write, denied shell, real bash check and durable completion. ${requests} localhost scripted-provider requests; no remote model calls.`)
   }

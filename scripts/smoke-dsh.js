@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { execFileSync } from 'node:child_process'
 
 const source = process.env.DSH_PROBE_SOURCE
 if (!source) throw new Error('DSH_PROBE_SOURCE must point to the inspected rc.5 source checkout; no host is silently substituted')
@@ -13,9 +14,12 @@ let ctx
 
 try {
   for (const dir of ['.git', 'src', 'test', 'spill']) fs.mkdirSync(path.join(root, dir))
+  execFileSync('rtk', ['proxy', 'git', 'init', '--quiet', '--template='], { cwd: root })
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}')
   fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1: exported value is 2')
   fs.writeFileSync(path.join(root, 'src/value.ts'), 'export const value: number = 1;')
+  execFileSync('rtk', ['proxy', 'git', 'add', 'src/value.ts'], { cwd: root })
+  fs.writeFileSync(path.join(root, 'user-notes.txt'), 'Pre-existing user notes')
   fs.writeFileSync(path.join(root, 'test/value.test.mjs'),
     "import assert from 'node:assert/strict'; import {value} from '../src/value.ts'; assert.equal(value,2);")
   const command = 'rtk proxy node --test test/value.test.mjs'
@@ -68,6 +72,18 @@ try {
     return JSON.parse(result.value)
   }
   let state = await human(`start ${level}`)
+  state = await tool('cronus_status')
+  for (const probe of state.activation.probes) {
+    const result = await dispatch('bash', {
+      command: probe.command, description: 'Native Cronus activation probe', workdir: root, run_in_background: false
+    })
+    assert.equal(result.isError, probe.id === 'activation-guard', JSON.stringify(result))
+  }
+  state = await tool('cronus_status')
+  assert.equal(state.stage, 'plan', JSON.stringify(state))
+  assert.ok(state.activation.capabilities.every(capability => capability.status === 'observed'))
+  assert.ok(state.activation.initialInventory.entries.some(entry => entry.path === 'src/value.ts' && entry.status === 'A '))
+  assert.ok(state.activation.initialInventory.entries.some(entry => entry.path === 'user-notes.txt' && entry.status === '??'))
   state = await tool('cronus_plan', { expectedRevision: state.revision, content: 'Set value to 2; verify AC1 through native bash' })
   state = await human(`approve ${state.revision}`)
   ctx.tools.register({
@@ -100,6 +116,7 @@ try {
   state = await tool('cronus_finalize', { expectedRevision: state.revision })
   assert.equal(state.success, true)
   assert.equal(state.achieved, level === 'L1' ? 'local_verified' : 'review_completed')
+  assert.equal(fs.readFileSync(path.join(root, 'user-notes.txt'), 'utf8'), 'Pre-existing user notes')
   await ctx.fiber.dispose()
   ctx = undefined
   nativePluginCommand(['uninstall', ...installArgs, '--apply'], context)

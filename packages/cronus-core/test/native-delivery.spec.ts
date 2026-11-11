@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { NativeDelivery, parseNativePolicy } from '../src/native.js'
 import { nativeToolAction } from '../src/native/tools.js'
+import { activateDelivery } from './native-fixture.js'
 import type { NativeLevel, NativePolicy, NativeStatus, ReviewDimension } from '../src/native.js'
 
 const directories: string[] = []
@@ -24,6 +25,7 @@ function fixture(level: NativeLevel = 'L1', commands = ['node --test'], includeC
   }
   const delivery = new NativeDelivery(root)
   let state = delivery.start({ level, policy, host: 'fixture', sessionId: 'session' })
+  state = activateDelivery(delivery)
   const advance = (kind: 'implementation-complete' | 'finalize'): NativeStatus => {
     state = delivery.advance({ kind, operationId: `${kind}-${delivery.status().revision}`, expectedRevision: delivery.status().revision })
     return state
@@ -63,12 +65,18 @@ describe('host-neutral native delivery', () => {
     expect(status.achieved).toBe('local_verified')
     expect(status.criteria[0]?.outcome).toBe('passed')
     expect(fs.existsSync(path.join(f.root, status.finalArtifact!))).toBe(true)
+    const signoff = JSON.parse(fs.readFileSync(path.join(f.root, status.finalArtifact!), 'utf8'))
+    expect(signoff.activation?.initialInventory).toMatchObject({
+      host: 'fixture', sessionId: 'session',
+      artifact: status.activation!.initialInventory!.artifact,
+      inputDigest: status.activation!.initialInventory!.inputDigest
+    })
   })
 
   it('cannot advance an unapproved or rejected plan', () => {
     const f = fixture()
     expect(() => f.advance('implementation-complete')).toThrow('not been approved')
-    f.delivery.advance({ kind: 'plan', content: 'Unreviewed plan', operationId: 'p', expectedRevision: 0 })
+    f.delivery.advance({ kind: 'plan', content: 'Unreviewed plan', operationId: 'p', expectedRevision: f.delivery.status().revision })
     expect(() => f.advance('implementation-complete')).toThrow('not been approved')
   })
 
@@ -222,7 +230,7 @@ describe('host-neutral native delivery', () => {
     const other = new NativeDelivery(f.root)
     expect(() => other.resume(f.delivery.status().revision)).toThrow('still live')
     f.delivery.detach()
-    expect(other.resume(other.status().revision).outcome).toBe('blocked')
+    expect(other.resume(other.status().revision).activation?.capabilities.find(c => c.name === 'blocking-guard')?.status).toBe('pending')
     expect(() => f.delivery.verify('stale-owner', other.status().revision)).toThrow('Another host')
   })
 
@@ -241,6 +249,7 @@ describe('host-neutral native delivery', () => {
     expect(() => restarted.verify('unsafe-retry', status.revision)).toThrow('reconcile')
     expect(restarted.guard({ kind: 'shell', command: 'node --test' })).toContain('reconciliation')
     status = restarted.reconcile(status.revision)
+    status = activateDelivery(restarted)
     expect(restarted.verify('approved-retry', status.revision).checks[0]?.status).toBe('pending')
   })
 
@@ -268,7 +277,7 @@ describe('host-neutral native delivery', () => {
 
   it('handles repeated requests idempotently and rejects payload/revision conflicts', () => {
     const f = fixture()
-    const request = { kind: 'plan' as const, content: 'Plan', operationId: 'once', expectedRevision: 0 }
+    const request = { kind: 'plan' as const, content: 'Plan', operationId: 'once', expectedRevision: f.delivery.status().revision }
     const result = f.delivery.advance(request)
     expect(f.delivery.advance(request).revision).toBe(result.revision)
     expect(() => f.delivery.advance({ ...request, content: 'Different' })).toThrow('different request')

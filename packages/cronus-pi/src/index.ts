@@ -1,10 +1,13 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord, nativeText, nativeToolAction
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord, nativeText, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
 export default function cronus(pi: ExtensionAPI): void {
+  if (![pi?.on, pi?.registerTool, pi?.registerCommand, pi?.sendMessage].every(value => typeof value === 'function')) {
+    throw new NativeDeliveryError('MISSING_HOST_CAPABILITY', 'Pi required native tool/command/event/message APIs are unavailable')
+  }
   const sessions = new Map<string, NativeSession>()
   const finalCommands = new Map<string, string>()
   const session = (cwd: string, id: string): NativeSession => {

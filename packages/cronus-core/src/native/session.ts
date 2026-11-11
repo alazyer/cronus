@@ -3,10 +3,14 @@ import { NativeDelivery, readNativePolicy } from './delivery.js'
 import type { HostToolAction } from './delivery.js'
 import { NativeDeliveryError, requireString } from './contracts.js'
 import type { NativeStatus, ReviewDimension } from './contracts.js'
+import { GUARD_BLOCK_PREFIX } from './activation.js'
 
 export const NATIVE_WORKFLOW = `Cronus managed delivery:
 1. Human activates /cronus start L1 or L2 using cronus.native.json.
-2. Read cronus_status. Submit scoped implementation/test plan with cronus_plan.
+2. Read cronus_status and complete its exact native activation probes before any
+   edit or plan: the harmless guard probe must be denied; the Git inventory
+   command must return real native evidence. Native permissions still apply.
+   Refresh cronus_status, then submit a scoped plan with cronus_plan.
 3. Wait for human /cronus approve <revision>. Implement with scoped native file tools.
 4. Call cronus_implemented, then cronus_verify. Run each exact requested command
    through the host's normal shell tool at the worktree root. Native result
@@ -120,6 +124,9 @@ export class NativeSession {
   }
 
   tool(name: string, args: { expectedRevision?: number; content?: string; operationId?: string }): NativeStatus {
+    const definition = NATIVE_TOOLS.find(tool => tool.name === name)
+    if (!definition) throw new NativeDeliveryError('INVALID_TOOL', `Unsupported Cronus tool: ${name}`)
+    if (this.managed) this.kernel().observeWorkflowTool(definition.name)
     if (name === 'cronus_status') return this.kernel().status()
     const kernel = this.owned()
     if (name === 'cronus_cancel') return this.present(kernel.cancel())
@@ -147,14 +154,14 @@ export class NativeSession {
     if (!this.managed) return undefined
     const kernel = this.kernel()
     const denied = kernel.guard(action)
-    if (denied) return denied
+    if (denied && !denied.startsWith(GUARD_BLOCK_PREFIX)) return denied
     if (action.kind === 'shell' && action.command) {
       const cwd = action.cwd ?? kernel.root
       if (kernel.claimCheck(invocationId, action.command, cwd)) {
         this.claimed.set(invocationId, { command: action.command, cwd })
       }
     }
-    return undefined
+    return denied
   }
 
   after(invocationId: string, result: { passed: boolean; output: string; cancelled?: boolean; observedCommand?: string }): NativeStatus | undefined {
@@ -163,6 +170,7 @@ export class NativeSession {
     const changed = result.observedCommand !== undefined && result.observedCommand !== claimed.command
     const status = this.kernel().observeCheck({
       invocationId, ...claimed, ...result,
+      commandUnchanged: !changed,
       passed: result.passed && !changed,
       output: changed ? 'Native command mutated after authorization; original check not verified\n' + result.output : result.output
     })

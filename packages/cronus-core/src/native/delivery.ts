@@ -12,6 +12,8 @@ import {
   atomicJSON, canonicalWorktree, digest, fileDigest, inputDigest,
   readJSON, redact, scopedPath, validatePaths, within
 } from './storage.js'
+import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation, parseActivation, readInventoryOutput } from './activation.js'
+import type { NATIVE_TOOLS } from './session.js'
 
 interface Owner {
   runId: string
@@ -28,6 +30,7 @@ export interface CheckObservation {
   passed: boolean
   output: string
   cancelled?: boolean
+  commandUnchanged?: boolean
 }
 
 export interface HostToolAction {
@@ -51,7 +54,7 @@ function integer(value: unknown): number {
 }
 
 function parseState(value: unknown): NativeRunState {
-  if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.checks)
+  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || !Array.isArray(value.checks)
     || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
     throw new NativeDeliveryError('INVALID_RECORD', 'Unsupported or malformed run state')
   }
@@ -79,14 +82,14 @@ function parseState(value: unknown): NativeRunState {
     }
   })
   const state: NativeRunState = {
-    schemaVersion: 1,
+    schemaVersion: value.schemaVersion,
     id: requireString(value.id, 'run.id'),
     root: requireString(value.root, 'run.root'),
     evidenceRoot: requireString(value.evidenceRoot, 'run.evidenceRoot'),
     host: requireString(value.host, 'run.host'),
     sessionId: requireString(value.sessionId, 'run.sessionId'),
     level: enumeration(value.level, ['L1', 'L2'], 'level'),
-    stage: enumeration<NativeStage>(value.stage, ['plan', 'implement', 'verify', 'review', 'finalize'], 'stage'),
+    stage: enumeration<NativeStage>(value.stage, ['understand', 'plan', 'implement', 'verify', 'review', 'finalize'], 'stage'),
     outcome: enumeration<NativeOutcome>(value.outcome, ['active', 'blocked', 'failed', 'completed', 'cancelling', 'cancelled'], 'outcome'),
     revision: integer(value.revision),
     createdAt: requireString(value.createdAt, 'createdAt'),
@@ -118,13 +121,15 @@ function parseState(value: unknown): NativeRunState {
   for (const key of ['policyPath', 'policyFileDigest', 'verifiedInputDigest', 'blocker', 'finalArtifact'] as const) {
     if (value[key] !== undefined) state[key] = requireString(value[key], key)
   }
+  if (value.activation !== undefined) state.activation = parseActivation(value.activation)
+  else if (state.schemaVersion === 2) throw new NativeDeliveryError('INVALID_RECORD', 'Activation evidence is required')
+  if (value.recoveryPending !== undefined) {
+    if (typeof value.recoveryPending !== 'boolean') throw new NativeDeliveryError('INVALID_RECORD', 'Invalid recovery flag')
+    state.recoveryPending = value.recoveryPending
+  }
   if (value.plan !== undefined) {
     if (!isRecord(value.plan) || typeof value.plan.approved !== 'boolean') {
       throw new NativeDeliveryError('INVALID_RECORD', 'Invalid plan')
-    }
-    if (value.recoveryPending !== undefined) {
-      if (typeof value.recoveryPending !== 'boolean') throw new NativeDeliveryError('INVALID_RECORD', 'Invalid recovery flag')
-      state.recoveryPending = value.recoveryPending
     }
     state.plan = {
       artifact: requireString(value.plan.artifact, 'plan.artifact'),
@@ -161,7 +166,8 @@ export function previewNativeStart(directory: string, filename = 'cronus.native.
     policy,
     policyDigest: fileDigest(scopedPath(root, filename)),
     requirementDigest: fileDigest(scopedPath(root, policy.requirements)),
-    inputDigest: inputDigest(root, policy)
+    inputDigest: inputDigest(root, policy),
+    activation: ACTIVATION_PLAN
   }
 }
 
@@ -216,7 +222,9 @@ export class NativeDelivery {
   private artifact(state: NativeRunState, kind: string, data: unknown): string {
     const filename = path.join(state.evidenceRoot, 'runs', state.id, `${kind}-${randomUUID()}.json`)
     atomicJSON(filename, data)
-    return path.relative(this.root, filename)
+    const relative = path.relative(this.root, filename)
+    state.activation?.generatedPaths.push(relative)
+    return relative
   }
 
   private fresh(state: NativeRunState): void {
@@ -244,6 +252,16 @@ export class NativeDelivery {
     if (state.recoveryPending) {
       throw new NativeDeliveryError('RECOVERY_REQUIRED', 'Uncertain prior execution requires human /cronus reconcile <revision>; do not replay it automatically')
     }
+  }
+
+  private activated(state: NativeRunState): void {
+    if (!activationReady(state.activation)) {
+      throw new NativeDeliveryError('ACTIVATION_REQUIRED', 'Native activation probes and the initial Git inventory are required before advancing')
+    }
+  }
+
+  private executionRecords(state: NativeRunState): NativeCheckRecord[] {
+    return [...state.checks, ...(state.activation?.probes ?? [])]
   }
 
   private revision(state: NativeRunState, expected: number): void {
@@ -279,15 +297,20 @@ export class NativeDelivery {
     const evidenceRoot = validatePaths(this.root, policy)
     const now = new Date().toISOString()
     const state: NativeRunState = {
-      schemaVersion: 1, id: `run-${randomUUID()}`, root: this.root, evidenceRoot,
+      schemaVersion: 2, id: `run-${randomUUID()}`, root: this.root, evidenceRoot,
       host: requireString(input.host, 'host'), sessionId: requireString(input.sessionId, 'sessionId'),
-      level, stage: 'plan', outcome: 'active', revision: 0,
+      level, stage: 'understand', outcome: 'active', revision: 0,
       createdAt: now, updatedAt: now, policy,
       requirementDigest: fileDigest(scopedPath(this.root, policy.requirements)),
       baselineInputDigest: inputDigest(this.root, policy),
       approvedCheckDigest: this.checkDigest(policy),
       checks: [], reviews: [], operations: [], decisions: []
     }
+    state.activation = createActivation(state.baselineInputDigest)
+    state.activation.generatedPaths.push(
+      path.relative(this.root, path.join(state.evidenceRoot, 'runs', state.id, 'state.json')),
+      path.relative(this.root, path.join(this.lock, 'owner.json'))
+    )
     if (input.policyPath) {
       state.policyPath = input.policyPath
       state.policyFileDigest = fileDigest(scopedPath(this.root, input.policyPath))
@@ -335,11 +358,29 @@ export class NativeDelivery {
     return this.view(this.load())
   }
 
+  observeWorkflowTool(name: (typeof NATIVE_TOOLS)[number]['name']): void {
+    const state = this.load(true)
+    const capability = state.activation?.capabilities.find(c => c.name === 'workflow-tools')
+    if (!capability || capability.status !== 'pending') return
+    capability.status = 'observed'
+    capability.detail = `Native workflow handler executed: ${name}`
+    this.finishActivation(state)
+    this.save(state)
+  }
+
+  private finishActivation(state: NativeRunState): void {
+    if (!activationReady(state.activation) || state.recoveryPending) return
+    if (state.stage === 'understand') state.stage = 'plan'
+    state.outcome = 'active'
+    delete state.blocker
+  }
+
   advance(action: NativeAction): NativeStatus {
     const state = this.load(true)
     if (this.receipt(state, action)) return this.view(state)
     this.fresh(state)
     this.reconciled(state)
+    this.activated(state)
     if (state.checks.some(c => c.status === 'running')) {
       throw new NativeDeliveryError('BUSY', 'Wait for host-owned checks to settle before changing the workflow')
     }
@@ -386,6 +427,7 @@ export class NativeDelivery {
           requirementDigest: state.requirementDigest, inputDigest: currentDigest,
           achieved: state.level === 'L1' ? 'local_verified' : 'review_completed',
           criteria: status.criteria, checks: state.checks, reviews: state.reviews,
+          activation: state.activation,
           assurance: 'Local cooperative-host verification; not OS isolation or deployment authorization'
         })
         break
@@ -401,6 +443,7 @@ export class NativeDelivery {
     const state = this.load(true)
     this.revision(state, expectedRevision)
     this.fresh(state)
+    this.activated(state)
     if (!state.plan || state.stage !== 'plan') throw new NativeDeliveryError('NO_PLAN', 'Submit a plan before approving it')
     state.plan.approved = true
     this.decision(state, 'approve-plan', state.plan.digest)
@@ -415,6 +458,7 @@ export class NativeDelivery {
     const state = this.load(true)
     this.revision(state, expectedRevision)
     this.fresh(state)
+    this.activated(state)
     if (state.checks.some(c => c.status === 'running')) throw new NativeDeliveryError('BUSY', 'Checks are running')
     state.approvedCheckDigest = this.checkDigest(state.policy)
     this.decision(state, 'approve-checks', state.approvedCheckDigest)
@@ -431,6 +475,7 @@ export class NativeDelivery {
     if (this.receipt(state, request)) return this.view(state)
     this.fresh(state)
     this.reconciled(state)
+    this.activated(state)
     if (!state.plan?.approved || !['verify', 'review', 'finalize'].includes(state.stage)) {
       throw new NativeDeliveryError('INVALID_STAGE', 'Complete the approved implementation before verification')
     }
@@ -454,6 +499,21 @@ export class NativeDelivery {
     if (state.recoveryPending && action.kind !== 'read') return 'Human reconciliation of uncertain execution is required'
     if (state.outcome === 'cancelling') return 'Cronus is waiting for cancellation of host-owned checks'
     this.fresh(state)
+    if (action.kind === 'unknown') return 'Unclassified tool cannot run inside a managed Cronus run'
+    if (!activationReady(state.activation) && action.kind !== 'read') {
+      const activation = state.activation
+      if (action.kind === 'shell' && activation && state.outcome === 'active'
+        && (!action.cwd || fs.realpathSync(action.cwd) === this.root)
+        && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
+        const guard = activation.probes[0]!
+        const inventory = activation.probes[1]!
+        if (guard.status === 'pending' && action.command === guard.command) {
+          return GUARD_BLOCK_PREFIX + activation.nonce + ': expected harmless activation denial'
+        }
+        if (guard.status === 'passed' && inventory.status === 'pending' && action.command === inventory.command) return undefined
+      }
+      return 'Native activation probes and the initial Git inventory are required before implementation'
+    }
     if (action.kind === 'shell') {
       if (this.checkDigest(state.policy) !== state.approvedCheckDigest) return 'Check executable inputs changed; renewed human approval required'
       if (action.cwd && fs.realpathSync(action.cwd) !== this.root) return 'Checks must run at the canonical worktree root'
@@ -461,7 +521,6 @@ export class NativeDelivery {
         ['pending', 'running'].includes(c.status) && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
       return approved ? undefined : 'Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools'
     }
-    if (action.kind === 'unknown') return 'Unclassified tool cannot run inside a managed Cronus run'
     if (!action.paths?.length) return 'Native path information is required for a scoped tool'
     const protectedPaths = ['.git', '.cronus-evidence', '.env', ...(state.policy.protectedPaths ?? [])]
       .map(p => scopedPath(this.root, p))
@@ -496,8 +555,23 @@ export class NativeDelivery {
     if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
       throw new NativeDeliveryError('CHECK_APPROVAL_REQUIRED', 'Check executable inputs changed')
     }
+    if (!activationReady(state.activation) && state.activation) {
+      this.reconciled(state)
+      if (fs.realpathSync(cwd) !== this.root || state.outcome !== 'active'
+        || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest) return false
+      if (state.activation.probes.some(p => p.invocationId === invocationId)) {
+        throw new NativeDeliveryError('DUPLICATE_INVOCATION', 'Activation invocation was already claimed')
+      }
+      const probe = state.activation.probes.find(p => p.command === command && p.status === 'pending')
+      if (!probe || (probe.id === 'activation-inventory' && state.activation.probes[0]?.status !== 'passed')) return false
+      probe.status = 'running'
+      probe.invocationId = requireString(invocationId, 'invocationId')
+      probe.inputDigest = state.activation.baselineInputDigest
+      this.save(state)
+      return true
+    }
     if (fs.realpathSync(cwd) !== this.root || state.stage !== 'verify' || state.outcome !== 'active') return false
-    if (state.checks.some(c => c.invocationId === invocationId)) {
+    if (this.executionRecords(state).some(c => c.invocationId === invocationId)) {
       throw new NativeDeliveryError('DUPLICATE_INVOCATION', 'A native invocation may be claimed only once')
     }
     const check = state.checks.find(c => c.status === 'pending'
@@ -516,6 +590,8 @@ export class NativeDelivery {
       throw new NativeDeliveryError('INVALID_RESULT', 'Native result must contain an explicit Boolean outcome and text output')
     }
     const state = this.load(true)
+    const probe = state.activation?.probes.find(p => p.invocationId === observation.invocationId)
+    if (probe) return this.observeActivation(state, probe, observation)
     const check = state.checks.find(c => c.invocationId === observation.invocationId)
     const definition = state.policy.checks.find(c => c.id === check?.id)
     if (!check || !definition || definition.command !== observation.command
@@ -556,11 +632,79 @@ export class NativeDelivery {
     return this.view(state)
   }
 
+  private observeActivation(state: NativeRunState, probe: NonNullable<NativeRunState['activation']>['probes'][number], observation: CheckObservation): NativeStatus {
+    const activation = state.activation!
+    if (probe.command !== observation.command || fs.realpathSync(observation.cwd) !== this.root) {
+      throw new NativeDeliveryError('UNBOUND_RESULT', 'No matching native activation invocation')
+    }
+    if (probe.status !== 'running') return this.view(state)
+    probe.artifact = this.artifact(state, 'activation-probe', {
+      runId: state.id, host: state.host, sessionId: state.sessionId, invocationId: observation.invocationId,
+      command: probe.command, cwd: this.root, inputDigest: probe.inputDigest,
+      passed: observation.passed, output: redact(observation.output)
+    })
+    const capability = activation.capabilities.find(c => c.name === (probe.id === 'activation-guard' ? 'blocking-guard' : 'native-shell'))!
+    if (state.outcome === 'cancelling' || observation.cancelled) {
+      probe.status = 'cancelled'
+      state.outcome = this.executionRecords(state).some(record => record.status === 'running') ? 'cancelling' : 'cancelled'
+    } else if (inputDigest(this.root, state.policy) !== probe.inputDigest
+      || fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest
+      || (state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest)) {
+      probe.status = 'unverified'
+      probe.reason = 'Approved inputs changed during native activation; cancel and start a new baseline'
+    } else if (probe.id === 'activation-guard') {
+      if (!observation.passed && observation.commandUnchanged !== false
+        && observation.output.includes(GUARD_BLOCK_PREFIX + activation.nonce)) {
+        probe.status = 'passed'
+        capability.status = 'observed'
+        capability.detail = 'Native pipeline stopped the harmless command after the Cronus pre-execution denial'
+      } else {
+        probe.status = 'unverified'
+        probe.reason = 'Native pre-execution denial was not confirmed; managed implementation remains unavailable'
+        capability.status = 'unsupported'
+      }
+    } else if (!observation.passed) {
+      probe.status = 'unverified'
+      probe.reason = 'Native inventory execution was denied, failed or lacked final command/cwd proof'
+    } else {
+      try {
+        const captured = readInventoryOutput(observation.output, activation.nonce, this.root)
+        const details = {
+          capturedAt: captured.capturedAt, host: state.host, sessionId: state.sessionId,
+          invocationId: observation.invocationId, inputDigest: probe.inputDigest!,
+          entries: captured.entries.filter(entry => !activation.generatedPaths.includes(entry.path)),
+          generated: captured.entries.filter(entry => activation.generatedPaths.includes(entry.path))
+        }
+        const snapshot = {
+          ...details, artifact: this.artifact(state, 'git-inventory', { ...details, root: this.root, command: probe.command })
+        }
+        if (activation.initialInventory) activation.currentInventory = snapshot
+        else activation.initialInventory = snapshot
+        probe.status = 'passed'
+        capability.status = 'observed'
+        capability.detail = 'Native shell returned the frozen Git command at the canonical worktree with numeric exit zero and a complete inventory frame'
+      } catch (error) {
+        if (!(error instanceof NativeDeliveryError)) throw error
+        probe.status = 'unverified'
+        probe.reason = error.message
+      }
+    }
+    if (probe.status === 'unverified') {
+      state.outcome = 'blocked'
+      state.blocker = probe.reason
+    }
+    capability.invocationId = observation.invocationId
+    this.finishActivation(state)
+    this.save(state)
+    return this.view(state)
+  }
+
   /** Only a human command or a separately constrained reviewer bridge may call this. */
   recordReview(review: Omit<NativeReview, 'artifact'>, expectedRevision: number): NativeStatus {
     const state = this.load(true)
     this.revision(state, expectedRevision)
     this.fresh(state)
+    this.activated(state)
     const currentDigest = inputDigest(this.root, state.policy)
     if (state.level !== 'L2' || state.stage !== 'review' || state.verifiedInputDigest !== currentDigest
       || review.inputDigest !== currentDigest) throw new NativeDeliveryError('STALE_REVIEW', 'Review requires current completed verification')
@@ -582,8 +726,8 @@ export class NativeDelivery {
   cancel(): NativeStatus {
     const state = this.load(true)
     if (['completed', 'cancelled'].includes(state.outcome)) return this.view(state)
-    for (const check of state.checks) if (check.status === 'pending') check.status = 'cancelled'
-    state.outcome = state.checks.some(c => c.status === 'running') ? 'cancelling' : 'cancelled'
+    for (const check of this.executionRecords(state)) if (check.status === 'pending') check.status = 'cancelled'
+    state.outcome = this.executionRecords(state).some(c => c.status === 'running') ? 'cancelling' : 'cancelled'
     state.blocker = state.outcome === 'cancelling'
       ? 'Waiting for native host cancellation/result; work is not yet confirmed stopped'
       : 'Run cancelled; developer changes preserved'
@@ -594,7 +738,7 @@ export class NativeDelivery {
   detach(): void {
     if (!this.owner) return
     const state = this.load(true)
-    if (state.checks.some(c => c.status === 'running')) {
+    if (this.executionRecords(state).some(c => c.status === 'running')) {
       throw new NativeDeliveryError('BUSY', 'Host-owned work must settle before releasing ownership')
     }
     const owner = this.activeOwner()
@@ -636,7 +780,7 @@ export class NativeDelivery {
       owner.released = false
       atomicJSON(path.join(this.lock, 'owner.json'), owner)
       this.owner = owner
-      for (const check of state.checks) {
+      for (const check of this.executionRecords(state)) {
         if (check.status === 'running') {
           state.recoveryPending = true
           check.status = 'unverified'
@@ -648,6 +792,18 @@ export class NativeDelivery {
         ? 'Uncertain prior execution: human /cronus reconcile <revision> must confirm side effects and stopped work'
         : 'Recovered run; revalidate inputs and explicitly re-request verification'
       this.decision(state, 'resume', inputDigest(this.root, state.policy))
+      if (state.activation) {
+        const previous = state.activation
+        const artifact = this.artifact(state, 'activation-resume', previous)
+        state.activation = createActivation(inputDigest(this.root, state.policy))
+        state.activation.generatedPaths = [...previous.generatedPaths]
+        if (previous.initialInventory) state.activation.initialInventory = previous.initialInventory
+        state.activation.previousArtifact = artifact
+        if (!state.recoveryPending) state.outcome = 'active'
+        state.blocker = state.recoveryPending ? state.blocker : 'Reprobe the current native host before continuing'
+      } else {
+        state.blocker = 'Legacy run has no initial activation inventory; cancel it and start a new managed run'
+      }
       delete state.verifiedInputDigest
       state.reviews = []
       this.save(state)
@@ -665,6 +821,7 @@ export class NativeDelivery {
     this.decision(state, 'reconcile-stopped-work-and-side-effects', inputDigest(this.root, state.policy))
     state.recoveryPending = false
     state.blocker = 'Prior execution reconciled by human; request fresh verification'
+    if (state.activation && !activationReady(state.activation)) state.outcome = 'active'
     this.save(state)
     return this.view(state)
   }
@@ -700,25 +857,46 @@ export class NativeDelivery {
         evidence: records.flatMap(r => r?.artifact ? [r.artifact] : [])
       }
     })
-    const success = state.outcome === 'completed' && !stale
+    const success = state.outcome === 'completed' && !stale && activationReady(state.activation)
       && criteria.every(c => c.outcome === 'passed')
       && (state.level === 'L1' || this.reviewsPassed(state, currentDigest))
     const next: string[] = []
-    if (state.stage === 'plan') next.push(state.plan ? `Human: /cronus approve ${state.revision} after reviewing the plan artifact` : 'Submit a scoped plan with cronus_plan')
-    if (state.stage === 'implement') next.push('Implement using authorized native tools, then cronus_implemented')
-    if (state.stage === 'verify') {
-      if (checks.length === 0 || checks.some(c => ['failed', 'unverified'].includes(c.status))) next.push('Request fresh checks with cronus_verify')
-      for (const check of checks) {
-        const definition = state.policy.checks.find(c => c.id === check.id)
-        if (check.status === 'pending' && definition) next.push(`Run native shell at ${state.root}: ${definition.command}`)
+    const terminal = ['completed', 'cancelled'].includes(state.outcome)
+    if (state.outcome === 'cancelling') {
+      next.push('Use native host stop and wait for terminal evidence before releasing ownership')
+    } else if (state.recoveryPending && !terminal) {
+      next.push(`Human: /cronus reconcile ${state.revision} after inspecting stopped work and side effects`)
+    } else if (!state.activation && !terminal) {
+      next.push('Legacy run has no initial activation inventory; cancel/resume only for inspection, then start a new managed run')
+    } else if (state.activation && !activationReady(state.activation) && !terminal) {
+      const probes = state.activation.probes
+      if (state.outcome === 'blocked' || currentDigest !== state.activation.baselineInputDigest) {
+        next.push('Activation is unverified; inspect the blocker, cancel/release this run and explicitly start a new managed run')
+      } else if (probes.some(probe => probe.status === 'running')) {
+        next.push('Wait for the native activation terminal result; do not replay pending work')
+      } else {
+        next.push('Complete native activation before planning/editing: request cronus_status, then follow the exact native shell work below')
+        const probe = probes.find(candidate => candidate.status === 'pending')
+        if (probe) next.push(`Run native shell at ${state.root}: ${probe.command}`)
       }
+    } else if (activationReady(state.activation) && !terminal) {
+      if (state.stage === 'plan') next.push(state.plan ? `Human: /cronus approve ${state.revision} after reviewing the plan artifact` : 'Submit a scoped plan with cronus_plan')
+      if (state.stage === 'implement') next.push('Implement using authorized native tools, then cronus_implemented')
+      if (state.stage === 'verify') {
+        if (checks.length === 0 || checks.some(c => ['failed', 'unverified'].includes(c.status))) next.push('Request fresh checks with cronus_verify')
+        for (const check of checks) {
+          const definition = state.policy.checks.find(c => c.id === check.id)
+          if (check.status === 'pending' && definition) next.push(`Run native shell at ${state.root}: ${definition.command}`)
+        }
+      }
+      if (state.stage === 'review') next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`)
+      if (state.stage === 'finalize' && !success) next.push('Finalize current evidence with cronus_finalize')
     }
-    if (state.stage === 'review') next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`)
-    if (state.stage === 'finalize' && !success) next.push('Finalize current evidence with cronus_finalize')
     return {
       runId: state.id, revision: state.revision, stage: state.stage,
       outcome: state.outcome === 'completed' && !success ? 'blocked' : state.outcome,
       success, level: state.level, inputDigest: currentDigest, checks, criteria, next,
+      ...(state.activation ? { activation: state.activation } : {}),
       ...(blocker ? { blocker } : {}),
       ...(success ? { achieved: state.level === 'L1' ? 'local_verified' as const : 'review_completed' as const } : {}),
       ...(state.finalArtifact ? { finalArtifact: state.finalArtifact } : {}),

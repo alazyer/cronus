@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NativeSession } from '../src/native.js'
+import { activateSession } from './native-fixture.js'
 
 const roots: string[] = []
 function setup() {
@@ -34,6 +35,7 @@ it('preserves ordinary host tools before explicit activation', () => {
 it('separates human authorization from model tools across a full observed check', () => {
   const session = setup()
   let state = session.humanCommand('start L1')
+  state = activateSession(session)
   state = session.tool('cronus_plan', { expectedRevision: state.revision, content: 'Implement and verify AC' })
   expect(() => session.tool('approve', { expectedRevision: state.revision })).toThrow()
   state = session.humanCommand(`approve ${state.revision}`)
@@ -50,6 +52,7 @@ it('blocks unsupported tools and preserves cancellation while native work runs',
   const session = setup()
   let state = session.humanCommand('start L1')
   expect(session.before('unknown', { kind: 'unknown' })).toContain('Unclassified')
+  state = activateSession(session)
   state = session.tool('cronus_plan', { expectedRevision: state.revision, content: 'Plan' })
   state = session.humanCommand(`approve ${state.revision}`)
   state = session.tool('cronus_implemented', { expectedRevision: state.revision })
@@ -67,6 +70,6 @@ it('preserves an idle run on reload for explicit resume rather than cancelling i
   session.humanCommand('start L1')
   session.shutdown()
   const reloaded = new NativeSession(session.directory, 'other-host', 'other-session')
-  expect(reloaded.humanCommand('resume').outcome).toBe('blocked')
+  expect(reloaded.humanCommand('resume').activation?.capabilities.find(c => c.name === 'blocking-guard')?.status).toBe('pending')
   expect(reloaded.active).toBe(true)
 })

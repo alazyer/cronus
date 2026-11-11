@@ -5,6 +5,8 @@ import path from 'node:path'
 import type { ToolContext } from '@opencode-ai/plugin'
 import cronus from '../src/index.js'
 import { isRecord } from '@cronus/core/native'
+import type { NativeStatus } from '@cronus/core/native'
+import { inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 const disposers: (() => Promise<void>)[] = []
@@ -61,7 +63,7 @@ async function fixture() {
       const result = await definition.execute(args, ctx)
       const output = typeof result === 'string' ? result : result.output
       await hooks['tool.execute.after']?.({ tool: name, sessionID: 'session', callID, args }, { title: name, output, metadata: {} })
-      const parsed: unknown = JSON.parse(output)
+      const parsed = JSON.parse(output) as NativeStatus
       if (!isRecord(parsed) || typeof parsed.revision !== 'number') throw new Error('Invalid Cronus response')
       return parsed
     } catch (error) {
@@ -74,6 +76,31 @@ async function fixture() {
   const control = (command: string, ask?: Parameters<typeof run>[2]) => run('cronus_control', { command }, ask)
   const ready = async () => {
     let status = await control('start L1')
+    status = await run('cronus_status', {})
+    const activation = status.activation!
+    for (const probe of activation.probes) {
+      const callID = `activation-${probe.id}`
+      const args = { command: probe.command, workdir: root }
+      if (probe.id === 'activation-guard') {
+        let denied: unknown
+        try {
+          await hooks['tool.execute.before']?.({ tool: 'bash', sessionID: 'session', callID }, { args })
+        } catch (error) {
+          denied = error
+        }
+        expect(String(denied)).toContain('CRONUS_GUARD_BLOCK')
+        await event('message.part.updated', {
+          part: { type: 'tool', tool: 'bash', sessionID: 'session', callID, state: { status: 'error', error: String(denied) } }
+        })
+      } else {
+        await hooks['tool.execute.before']?.({ tool: 'bash', sessionID: 'session', callID }, { args })
+        await hooks['shell.env']?.({ sessionID: 'session', callID, cwd: root }, { env: {} })
+        await hooks['tool.execute.after']?.(
+          { tool: 'bash', sessionID: 'session', callID, args },
+          { title: 'Git inventory', output: inventoryOutput(activation.nonce, root), metadata: { exit: 0 } })
+      }
+    }
+    status = await run('cronus_status', {})
     status = await run('cronus_plan', { expectedRevision: status.revision, content: 'Keep value 2 and verify AC1' })
     status = await control(`approve ${status.revision}`)
     status = await run('cronus_implemented', { expectedRevision: status.revision })

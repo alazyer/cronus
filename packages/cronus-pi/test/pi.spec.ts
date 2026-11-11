@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import {
   createAgentSession, discoverAndLoadExtensions, SessionManager, SettingsManager
 } from '@earendil-works/pi-coding-agent'
@@ -31,18 +32,24 @@ it('loads the emitted self-contained extension through pinned Pi autodiscovery i
   expect(extension.commands.has('cronus')).toBe(true)
 })
 
-it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools and terminal events without a model call', async level => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-flow-')))
-  roots.push(root)
+it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools in a whitespace-suffixed worktree without a model call', async level => {
+  const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-flow-')))
+  roots.push(temporary)
+  const root = path.join(temporary, ' project ')
+  fs.mkdirSync(root)
   const agentDir = path.join(root, 'isolated-agent')
   const extensionDir = path.join(root, '.pi/extensions')
   for (const dir of ['.git', 'src', 'test', 'isolated-agent', '.pi/extensions']) {
     fs.mkdirSync(path.join(root, dir), { recursive: true })
   }
+  execFileSync('rtk', ['proxy', 'git', 'init', '--quiet', '--template='], { cwd: root })
   fs.copyFileSync(new URL('../dist/index.js', import.meta.url), path.join(extensionDir, 'cronus.js'))
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}')
   fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1: exported value is 2')
   fs.writeFileSync(path.join(root, 'src/value.ts'), 'export const value: number = 1;')
+  execFileSync('rtk', ['proxy', 'git', 'add', 'src/value.ts'], { cwd: root })
+  fs.writeFileSync(path.join(root, 'user-notes.txt'), 'Pre-existing user notes')
+  fs.writeFileSync(path.join(root, ' '), 'Pre-existing whitespace-named file')
   fs.writeFileSync(path.join(root, 'test/value.test.mjs'),
     "import assert from 'node:assert/strict'; import { value } from '../src/value.ts'; assert.equal(value, 2);")
   const command = 'rtk proxy node --test test/value.test.mjs'
@@ -100,6 +107,17 @@ it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools and terminal eve
       return parsed
     }
     let status = await call('cronus_status')
+    if (!isRecord(status.activation) || !Array.isArray(status.activation.probes)) throw new Error('Native activation work missing')
+    for (const probe of status.activation.probes) {
+      if (!isRecord(probe) || typeof probe.command !== 'string') throw new Error('Invalid native activation command')
+      const result = await execute('bash', { command: probe.command })
+      expect(result.isError, nativeText(result.result)).toBe(probe.id === 'activation-guard')
+    }
+    status = await call('cronus_status')
+    if (!isRecord(status.activation) || !isRecord(status.activation.initialInventory)) throw new Error('Native initial inventory missing')
+    expect(status.activation.initialInventory.entries).toContainEqual({ status: 'A ', path: 'src/value.ts' })
+    expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: 'user-notes.txt' })
+    expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: ' ' })
     status = await call('cronus_plan', { expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with native node test' })
     await control.handler(`approve ${status.revision}`, runner.createCommandContext())
     const written = await execute('write', { path: 'src/value.ts', content: 'export const value: number = 2;' })
@@ -121,6 +139,8 @@ it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools and terminal eve
     status = await call('cronus_finalize', { expectedRevision: status.revision })
     expect(status.success).toBe(true)
     expect(status.achieved).toBe(level === 'L1' ? 'local_verified' : 'review_completed')
+    expect(fs.readFileSync(path.join(root, 'user-notes.txt'), 'utf8')).toBe('Pre-existing user notes')
+    expect(fs.readFileSync(path.join(root, ' '), 'utf8')).toBe('Pre-existing whitespace-named file')
   } finally {
     session.dispose()
   }

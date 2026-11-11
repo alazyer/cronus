@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { apply } from '../src/index.js'
 import type { DshHost } from '../src/index.js'
+import type { NativeStatus } from '@cronus/core/native'
+import { inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 type Tool = Parameters<DshHost['tools']['register']>[0]
 type Guard = Parameters<DshHost['tools']['guard']>[0]
@@ -11,6 +13,16 @@ type Execution = Parameters<Guard>[0]
 type Command = Parameters<DshHost['commands']['register']>[0]
 type Listener = Parameters<DshHost['on']>[1]
 const roots: string[] = []
+
+it('refuses missing native guard capabilities before registering human controls', () => {
+  const registrations: string[] = []
+  expect(() => Reflect.apply(apply, undefined, [{
+    tools: { register: () => registrations.push('tool') },
+    commands: { register: () => registrations.push('command') },
+    on() {}, effect() {}
+  }])).toThrow('required native')
+  expect(registrations).toEqual([])
+})
 
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
@@ -49,17 +61,26 @@ function fixture() {
     if (!command) throw new Error('Missing native command')
     const result = command.handler({ agent, rawInput })
     if (result.kind === 'error') throw new Error(result.text)
-    return JSON.parse(result.text) as { revision: number; success: boolean; outcome: string }
+    return JSON.parse(result.text) as NativeStatus
   }
   const tool = async (name: string, args = {}) => {
     const exec = execution(name, args)
     expect(guard(exec)).toBeUndefined()
     const definition = tools.get(name)
     if (!definition) throw new Error('Missing native tool')
-    return JSON.parse(await definition.execute(args, exec)) as { revision: number; success: boolean; outcome: string }
+    return JSON.parse(await definition.execute(args, exec)) as NativeStatus
   }
   const ready = async () => {
     let status = human('start L1')
+    status = await tool('cronus_status')
+    const activation = status.activation!
+    for (const probe of activation.probes) {
+      const exec = execution('bash', { command: probe.command, workdir: root })
+      const denied = guard(exec)
+      listener(exec, denied ? { isError: true, error: { message: denied } }
+        : { isError: false, value: { kind: 'foreground', exitCode: 0, stdout: { text: inventoryOutput(activation.nonce, root) } } })
+    }
+    status = await tool('cronus_status')
     status = await tool('cronus_plan', { expectedRevision: status.revision, content: 'Implement and check AC1' })
     status = human(`approve ${status.revision}`)
     status = await tool('cronus_implemented', { expectedRevision: status.revision })

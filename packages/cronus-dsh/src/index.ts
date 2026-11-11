@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord,
-  nativeText, nativeToolAction
+  nativeText, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
 interface DshAgent {
@@ -53,6 +53,10 @@ export const name = 'cronus'
 export const inject = ['tools', 'commands']
 
 export function apply(ctx: DshHost): void {
+  if (![ctx?.tools?.register, ctx?.tools?.guard, ctx?.commands?.register, ctx?.on, ctx?.effect]
+    .every(value => typeof value === 'function')) {
+    throw new NativeDeliveryError('MISSING_HOST_CAPABILITY', 'DSH required native tool/command/guard/result/lifecycle APIs are unavailable')
+  }
   const bindings = new WeakMap<object, NativeSession>()
   const sessions = new Set<NativeSession>()
   const invocations = new Map<unknown, { id: string; session: NativeSession }>()
@@ -122,7 +126,7 @@ export function apply(ctx: DshHost): void {
       if (execution.token === undefined) return 'DSH execution identity is required for governed calls'
       const id = randomUUID()
       const denied = session.before(id, action)
-      if (!denied && action.kind === 'shell') invocations.set(execution.token, { id, session })
+      if (action.kind === 'shell') invocations.set(execution.token, { id, session })
       return denied
     } catch (error) {
       return String(error)
@@ -138,10 +142,11 @@ export function apply(ctx: DshHost): void {
     const stdout = isRecord(value.stdout) && typeof value.stdout.text === 'string' ? value.stdout.text : ''
     const stderr = isRecord(value.stderr) && typeof value.stderr.text === 'string' ? value.stderr.text : ''
     const args = isRecord(execution.arguments) ? execution.arguments : {}
+    const error = isRecord(result.error) ? result.error : {}
     invocation.session.after(invocation.id, {
       passed: result.isError === false && value.kind === 'foreground' && value.exitCode === 0
         && !value.timedOut && !value.aborted && !value.signal && !sandbox.denied && !sandbox.runnerFailed,
-      output: stdout + stderr || nativeText(result),
+      output: stdout + stderr || (typeof error.message === 'string' ? error.message : nativeText(result)),
       ...(typeof args.command === 'string' ? { observedCommand: args.command } : {})
     })
     invocations.delete(execution.token)

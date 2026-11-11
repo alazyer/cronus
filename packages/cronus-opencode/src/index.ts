@@ -85,7 +85,7 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       const managed = session(ctx.sessionID)
       const snapshot = () => command.trim().startsWith('start ')
         ? previewNativeStart(directory, command.trim().split(/\s+/)[2] ?? 'cronus.native.json')
-        : managed.tool('cronus_status', {})
+        : managed.humanCommand('status')
       const before = snapshot()
       const receipt: HumanReceipt = {
         callID: call.callID, messageID: ctx.messageID, nonce: randomUUID(),
@@ -129,10 +129,10 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       if (!managed.active) return
       const action = nativeToolAction(input.tool, output.args, directory)
       const denied = managed.before(input.callID, action)
-      if (denied) throw new Error(denied)
       if (action.kind === 'shell' && action.command) {
         bashCalls.set(`${input.sessionID}:${input.callID}`, { command: action.command, cwdVerified: false })
       }
+      if (denied) throw new Error(denied)
     },
     'shell.env': async ({ cwd, sessionID, callID }) => {
       if (!sessionID || !callID || !bashCalls.has(`${sessionID}:${callID}`)) return

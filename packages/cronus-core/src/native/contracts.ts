@@ -1,5 +1,5 @@
 export type NativeLevel = 'L1' | 'L2'
-export type NativeStage = 'plan' | 'implement' | 'verify' | 'review' | 'finalize'
+export type NativeStage = 'understand' | 'plan' | 'implement' | 'verify' | 'review' | 'finalize'
 export type NativeOutcome = 'active' | 'blocked' | 'failed' | 'completed' | 'cancelling' | 'cancelled'
 export type ReviewDimension = 'requirement' | 'correctness' | 'security'
 
@@ -52,8 +52,43 @@ export interface NativeReview {
   artifact: string
 }
 
-export interface NativeRunState {
+export interface NativeGitEntry {
+  status: string
+  path: string
+  originalPath?: string
+}
+
+export interface NativeInventory {
+  capturedAt: string
+  entries: NativeGitEntry[]
+  generated: NativeGitEntry[]
+  artifact: string
+  host: string
+  sessionId: string
+  invocationId: string
+  inputDigest: string
+}
+
+export interface NativeActivation {
   schemaVersion: 1
+  nonce: string
+  baselineInputDigest: string
+  capabilities: {
+    name: 'human-control' | 'workflow-tools' | 'blocking-guard' | 'native-shell'
+    status: 'pending' | 'observed' | 'unsupported'
+    detail: string
+    invocationId?: string
+  }[]
+  limitations: string[]
+  probes: (NativeCheckRecord & { command: string })[]
+  generatedPaths: string[]
+  initialInventory?: NativeInventory
+  currentInventory?: NativeInventory
+  previousArtifact?: string
+}
+
+export interface NativeRunState {
+  schemaVersion: 1 | 2
   id: string
   root: string
   evidenceRoot: string
@@ -71,6 +106,7 @@ export interface NativeRunState {
   requirementDigest: string
   baselineInputDigest: string
   approvedCheckDigest: string
+  activation?: NativeActivation
   verifiedInputDigest?: string
   plan?: { artifact: string; digest: string; approved: boolean }
   checks: NativeCheckRecord[]
@@ -97,6 +133,7 @@ export interface NativeStatus {
   checks: NativeCheckRecord[]
   criteria: { id: string; description: string; outcome: 'passed' | 'failed' | 'unverified'; evidence: string[] }[]
   next: string[]
+  activation?: NativeActivation
 }
 
 export type NativeAction =
