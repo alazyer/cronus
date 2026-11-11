@@ -37,7 +37,8 @@ cronus plugin install opencode --project /path/to/repo --apply
 
 Create `cronus.native.json` with frozen requirements, explicit product/check
 inputs and acceptance-criterion-to-check mappings. In Pi/DSH, start with human
-`/cronus start L1`; the agent proposes a plan and waits for `/cronus approve
+`/cronus start L1`; the agent completes native guard/Git-inventory activation
+probes from `cronus_status`, proposes a plan and waits for `/cronus approve
 <revision>`. OpenCode uses `cronus_control` plus a matching native **manual
 allow-once** permission decision, not slash-command provenance or automatic
 allow. See the [complete workflow](./docs/native-plugins.md).

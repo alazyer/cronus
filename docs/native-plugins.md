@@ -116,17 +116,24 @@ Human-native commands and model tools are separate authority channels.
 The slash commands below apply to **Pi and DSH**.
 
 1. Human runs `/cronus start L1` or `/cronus start L2`. This approves the selected
-   project policy, never the standalone L3 default.
-2. Agent uses `cronus_plan`, providing the current `expectedRevision` and a scoped
+   project policy and read-only activation metadata scope, never the standalone
+   L3 default. The run stays in `understand`; edits and planning remain blocked.
+2. Agent calls `cronus_status`, then follows its exact native shell work in order.
+   The harmless guard probe must receive Cronus's native denial. Refresh status;
+   execute the requested Git inventory command through the host's normal shell
+   at the worktree root. Native permissions still apply. A denied command,
+   mutated input, incomplete output or missing terminal proof blocks activation;
+   no hidden subprocess fallback exists. Refresh status after activation.
+3. Agent uses `cronus_plan`, providing the current `expectedRevision` and a scoped
    plan. Human reviews its artifact, then runs `/cronus approve <revision>`.
-3. Agent edits through scoped native tools and calls `cronus_implemented`.
-4. Agent calls `cronus_verify`, then executes each exact requested command through
+4. Agent edits through scoped native tools and calls `cronus_implemented`.
+5. Agent calls `cronus_verify`, then executes each exact requested command through
    the host's normal shell tool at the worktree root. Host permissions still
    apply. A denied or unexecuted command is not successful verification.
-5. L2 additionally requires current requirement, correctness and security review.
+6. L2 additionally requires current requirement, correctness and security review.
    The native baseline uses human review:
    `/cronus review <dimension> <pass|fail> <revision> <notes>`.
-6. Agent calls `cronus_finalize`. Only structured `success: true` means the
+7. Agent calls `cronus_finalize`. Only structured `success: true` means the
    requested local endpoint is achieved.
 
 Every transition tool takes `expectedRevision`; refresh it with `cronus_status`.
@@ -161,7 +168,8 @@ run; the old requirement fingerprint is retained.
 ## Status, restart and cancellation
 
 `/cronus status` or `cronus_status` returns stage, revision, blockers, check/AC
-outcomes, current input digest and next required work. Evidence lives beneath
+outcomes, activation capability/inventory evidence, current input digest and
+executable next required work. Evidence lives beneath
 `.cronus-evidence/runs/<run-id>/`, or the approved custom evidence directory.
 Keep generated evidence out of product input scope and normal source commits.
 
@@ -173,7 +181,15 @@ Use `/cronus release` when idle to leave a recoverable run and restore ordinary
 host behavior. A later host/session needs human `/cronus resume`.
 If interruption left execution uncertain, inspect stopped work and side effects,
 then use `/cronus reconcile <revision>` before requesting new checks. Recovery
-does not automatically replay uncertain commands.
+does not automatically replay uncertain commands. Every resumed host/session
+must complete fresh activation probes. The original initial inventory remains
+immutable; a new capture is stored separately as `currentInventory`, with an
+artifact retaining prior activation provenance.
+
+Schema-1 runs remain inspectable/recoverable but have no provable initial Git
+inventory. Cancel/release the old run and explicitly start a new managed run;
+Cronus does not fabricate the missing original snapshot. A failed activation
+likewise needs inspection and explicit cancellation/restart, not automatic retry.
 
 Use `/cronus cancel` or `cronus_cancel` to request cancellation. If native work
 is running, status remains `cancelling` until a terminal host result arrives;
@@ -212,11 +228,23 @@ Unsupported tools/capabilities inside a managed run produce visible blockers,
 not silent downgrade. Logs are locally bounded and common credential-shaped
 fields redacted; review artifacts before sharing them externally.
 
-The current run baseline stores approved scoped-content fingerprints, not an
-initial Git dirty/untracked attribution inventory. Host capability assurance
-comes from the exact-version integration record and per-invocation proof, not
-an automatic host-wide discovery scan at activation. These narrower guarantees
-supersede neither Git review nor the documented host compatibility boundary.
+Activation records four required bridge capabilities: human control, native
+workflow-tool invocation, effective blocking guard and native shell result
+observation. Only real native probe evidence unlocks planning. Required Pi/DSH
+registration/lifecycle APIs are checked before registering anything. Status also
+records absent independent-review/OS-containment backends and host-owned stop
+semantics. This is actual Cronus bridge assurance, not discovery or certification
+of every feature, extension, execution route or stop UI in the host framework.
+
+The initial native Git capture records canonical root, time, invocation,
+host/session, frozen input digest and NUL-parsed staged/unstaged/untracked paths,
+including rename origins, before Cronus permits implementation. It records
+metadata, not file contents, and never resets or attributes pre-existing changes
+to Cronus. Only exact registered generated-artifact paths are excluded; unrelated
+files inside evidence directories remain in the inventory. A separate immutable
+artifact preserves the full parsed inventory even when presentation logs are
+bounded. Final signoff also retains its activation/inventory provenance.
+Missing, oversized, malformed or truncated metadata cannot pass.
 
 ## Reproducing native integration evidence
 
@@ -233,13 +261,20 @@ rtk proxy env DSH_PROBE_SOURCE=/path/to/inspected/dsh node scripts/smoke-dsh.js 
 rtk proxy npm install --prefix .task-journal/native-plugins/probes --workspaces=false --ignore-scripts --no-audit --no-fund
 rtk proxy node scripts/smoke-opencode.js
 rtk proxy node scripts/smoke-opencode.js --l2
+rtk proxy node scripts/smoke-opencode.js --deny-inventory
 rtk proxy node scripts/smoke-opencode.js --auto-allow
 rtk proxy pnpm run pack
 ```
 
 DSH exercises actual native profile install/load/uninstall, scoped commands,
-guards and real bash with a minimal agent/session fixture, not a complete model
+guards, actual Git activation and real bash with a minimal agent/session fixture,
+not a complete model
 turn. OpenCode discovers the emitted plugin and drives the real tool/permission
 pipeline using localhost scripted-provider responses and native permission API
 replies. These are keyless integration fixtures, not a remote-LLM or real-human-
-UI certification. No installed host or global config is changed.
+UI certification. The denied-inventory fixture proves native bash permission
+denial leaves activation unverified, without inventory fallback or a product
+write. Pi L1/L2 also exercise a legal whitespace-suffixed worktree and a
+whitespace-only filename. Every positive
+flow preserves pre-existing staged source and unrelated untracked user notes.
+No installed host or global config is changed.

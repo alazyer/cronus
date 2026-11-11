@@ -2,8 +2,8 @@
   "goal": "Implement native Cronus plugins per docs/plans/native-harness-plugins.md; truthful local L1/L2, shared durable kernel, Pi/DSH/OpenCode, safe packaging",
   "max_retries": 3,
   "created_at": "2026-11-10T15:18:14.433117",
-  "updated_at": "2026-11-10T16:40:32.587853",
-  "status": "blocked",
+  "updated_at": "2026-11-11T13:00:18.258787",
+  "status": "completed",
   "tasks": [
     {
       "id": "host-contract-spikes",
@@ -150,9 +150,10 @@
     {
       "id": "host-conformance-and-release",
       "title": "Verifying native plugins and reconciling delivery",
-      "status": "blocked",
+      "status": "done",
       "deps": [
-        "install-and-package"
+        "install-and-package",
+        "activation-package-and-reconcile"
       ],
       "acceptance_criteria": [
         "Shared negative scenarios pass across native adapters",
@@ -163,10 +164,70 @@
       "subagent": "direct",
       "retries": 0,
       "created_at": "2026-11-10T15:18:14.485973",
-      "started_at": "2026-11-10T16:40:32.587819",
-      "completed_at": null,
-      "error": "Native local MVP is verified, but full approved-plan release is blocked: activation-time capability discovery and initial Git dirty/untracked inventory are not implemented. A permission-preserving native preflight protocol is needed; OpenCode has no verified public native shell dispatcher. Do not replace these requirements with cosmetic capability flags, hidden subprocesses or silent scope reduction.",
-      "notes": "Final emitted bundles and ten tarballs pass clean-install packaging and full workspace typecheck. 195 tests across24 files pass; measured new-source line coverage86.31% (1463/1695), branch81.50%. All three actual pinned hosts perform TypeScript edits and real native bash checks at L1 and human-review L2. OpenCode uses2/5 matching manual-once receipts and11/14 localhost provider requests; automatic-allow negative uses2 and creates no delivery. Pi uses actual SDK dispatch with synthetic assistant stimuli; DSH uses native named-profile composition/Loader with a minimal agent fixture. No remote model or real-human UI certification. Fixed host-specific control classification and recursive protected-content-search overlap; negative approval tests wait for actual receipt timeouts. Pending native checks require native host stop and must settle before reload; arbitrary same-process hot reload and independent reviewer dispatch remain unsupported. docs/native-plugins.md discloses the narrower MVP guarantees; the original proposal is preserved unchanged."
+      "started_at": "2026-11-11T11:36:50.298471",
+      "completed_at": "2026-11-11T13:00:18.258746",
+      "error": null,
+      "notes": "Original two full-plan blockers closed by99a108d: live required-bridge activation evidence and initial staged/dirty/untracked Git inventory through normal native shell permissions. Final212 tests/25 files, full workspace typecheck/build, ten reproducible clean-installed packages, all three pinned actual hosts at L1/L2 and actual OpenCode inventory-reject/automatic-allow negatives pass. Keyless native fixtures, not remote autonomous delivery or real-human UI certification. L2 human-review fallback, host-owned stop/settlement, no OS isolation, exact-pin compatibility and uncertified arbitrary hot reload remain explicit boundaries, not fabricated support. Native guides/report and task prerequisites match achieved behavior; historical proposal and unrelated root report unchanged."
+    },
+    {
+      "id": "activation-preflight",
+      "title": "Implementing native activation evidence and Git inventory",
+      "status": "done",
+      "deps": [
+        "shared-run-kernel"
+      ],
+      "acceptance_criteria": [
+        "Activation remains read-only until actual native guard/result probes pass",
+        "Git dirty/untracked inventory is captured by authorized native execution with immutable provenance",
+        "Denied, stale, interrupted, malformed or missing evidence cannot unlock implementation"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-11T11:47:09.062244",
+      "started_at": "2026-11-11T11:47:09.239693",
+      "completed_at": "2026-11-11T12:09:47.515493",
+      "error": null,
+      "notes": "41 core/session tests pass including13 focused activation cases. Human-only activation queues an intentionally denied harmless guard probe, then an exact native Git metadata command. No kernel subprocess execution. Native results bind nonce/root/command/input revision; malformed or denied inventory blocks writes. Initial inventory is immutable with exact owned-artifact exclusions; resume reprobes the current host without overwriting the original inventory; pending cancellation awaits real terminal evidence. Core typecheck passes."
+    },
+    {
+      "id": "activation-host-conformance",
+      "title": "Verifying activation on all native hosts",
+      "status": "done",
+      "deps": [
+        "activation-preflight"
+      ],
+      "acceptance_criteria": [
+        "Actual Pi/DSH/OpenCode activation probes and L1/L2 flows pass",
+        "Missing registration or denied permissions never fabricate capability evidence",
+        "Native errors/cancellation and final arguments remain observable"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-11T11:47:09.126973",
+      "started_at": "2026-11-11T12:03:59.750081",
+      "completed_at": "2026-11-11T12:33:41.165113",
+      "error": null,
+      "notes": "Final Pi actual SDK L1/L2 pass in whitespace-suffixed Git worktrees. Final DSH native named-profile Loader and OpenCode emitted-plugin flows pass L1/L2 with actual denied guard and Git inventory, preserving staged source and untracked user notes. OpenCode native ask/reject inventory negative leaves activation unverified with no fallback/product write (4 localhost requests); automatic-allow negative creates no run (2). L1/L2 use14/17 localhost requests and2/5 manual-once control receipts. All required bridge observations are actual host events, not unit stubs. No remote model or real-human UI claim."
+    },
+    {
+      "id": "activation-package-and-reconcile",
+      "title": "Packaging and reconciling original activation requirements",
+      "status": "done",
+      "deps": [
+        "activation-host-conformance"
+      ],
+      "acceptance_criteria": [
+        "Workspace regression/typecheck/package gates pass",
+        "Shipped documentation no longer claims activation/inventory are missing",
+        "Original requirement evidence and durable report match actual native results"
+      ],
+      "subagent": "direct",
+      "retries": 0,
+      "created_at": "2026-11-11T11:47:09.186198",
+      "started_at": "2026-11-11T12:33:41.208814",
+      "completed_at": "2026-11-11T13:00:18.207483",
+      "error": null,
+      "notes": "Implementation snapshot99a108d. Final212 tests/25 files, workspace typecheck/build and clean-installed ten-tarball packaging pass. Native statement coverage92.18% (1284/1393), branch88.54%; whole core statements87.08%, branch81.99%. Pi actual L1/L2 covers legal whitespace-suffixed roots and whitespace-only Git filenames. Immutable full initial inventory, exact generated-artifact exclusions, activation provenance in signoff, fresh-host resume, interrupted understand-stage reconciliation and legacy no-fabrication behavior covered. Shipped guides now describe native preflight and preserve the historical proposal. Original activation/inventory gaps are implemented without new credentials or hidden execution. Own test artifacts cleaned; unrelated root report preserved."
     }
   ],
   "history": [
@@ -218,6 +279,30 @@
       "action": "completed",
       "timestamp": "2026-11-10T16:40:32.536064",
       "notes": "19 installation tests and actual DSHrc5 named-profile/YAML/Loader install+L1+uninstall pass. Fullpack rebuilt10 tarballs; real cleaninstalledCLI preview/apply/uninstall preservesinvalidlegacyconfig and neverinitializeskernel; installed Pi asset autodiscovers inCommonJS. All3 adaptertarballs installoffline and importwithoutprivate/workspace runtimedeps. ESM-onlySDKresolution fixed; nativebundles carrycomplete redistributionnotices. Sourceengines and publicTypeScript runtime dependency documented. Fullworkspace typecheck and firstfullcoverage run pass."
+    },
+    {
+      "task_id": "activation-preflight",
+      "action": "completed",
+      "timestamp": "2026-11-11T12:09:47.515502",
+      "notes": "41 core/session tests pass including13 focused activation cases. Human-only activation queues an intentionally denied harmless guard probe, then an exact native Git metadata command. No kernel subprocess execution. Native results bind nonce/root/command/input revision; malformed or denied inventory blocks writes. Initial inventory is immutable with exact owned-artifact exclusions; resume reprobes the current host without overwriting the original inventory; pending cancellation awaits real terminal evidence. Core typecheck passes."
+    },
+    {
+      "task_id": "activation-host-conformance",
+      "action": "completed",
+      "timestamp": "2026-11-11T12:33:41.165119",
+      "notes": "Final Pi actual SDK L1/L2 pass in whitespace-suffixed Git worktrees. Final DSH native named-profile Loader and OpenCode emitted-plugin flows pass L1/L2 with actual denied guard and Git inventory, preserving staged source and untracked user notes. OpenCode native ask/reject inventory negative leaves activation unverified with no fallback/product write (4 localhost requests); automatic-allow negative creates no run (2). L1/L2 use14/17 localhost requests and2/5 manual-once control receipts. All required bridge observations are actual host events, not unit stubs. No remote model or real-human UI claim."
+    },
+    {
+      "task_id": "activation-package-and-reconcile",
+      "action": "completed",
+      "timestamp": "2026-11-11T13:00:18.207488",
+      "notes": "Implementation snapshot99a108d. Final212 tests/25 files, workspace typecheck/build and clean-installed ten-tarball packaging pass. Native statement coverage92.18% (1284/1393), branch88.54%; whole core statements87.08%, branch81.99%. Pi actual L1/L2 covers legal whitespace-suffixed roots and whitespace-only Git filenames. Immutable full initial inventory, exact generated-artifact exclusions, activation provenance in signoff, fresh-host resume, interrupted understand-stage reconciliation and legacy no-fabrication behavior covered. Shipped guides now describe native preflight and preserve the historical proposal. Original activation/inventory gaps are implemented without new credentials or hidden execution. Own test artifacts cleaned; unrelated root report preserved."
+    },
+    {
+      "task_id": "host-conformance-and-release",
+      "action": "completed",
+      "timestamp": "2026-11-11T13:00:18.258751",
+      "notes": "Original two full-plan blockers closed by99a108d: live required-bridge activation evidence and initial staged/dirty/untracked Git inventory through normal native shell permissions. Final212 tests/25 files, full workspace typecheck/build, ten reproducible clean-installed packages, all three pinned actual hosts at L1/L2 and actual OpenCode inventory-reject/automatic-allow negatives pass. Keyless native fixtures, not remote autonomous delivery or real-human UI certification. L2 human-review fallback, host-owned stop/settlement, no OS isolation, exact-pin compatibility and uncertified arbitrary hot reload remain explicit boundaries, not fabricated support. Native guides/report and task prerequisites match achieved behavior; historical proposal and unrelated root report unchanged."
     }
   ]
 }

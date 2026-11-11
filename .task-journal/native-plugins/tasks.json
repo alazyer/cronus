@@ -83,12 +83,45 @@
   {
     "id": "host-conformance-and-release",
     "title": "Verifying native plugins and reconciling delivery",
-    "deps": ["install-and-package"],
+    "deps": ["install-and-package", "activation-package-and-reconcile"],
     "acceptance_criteria": [
       "Shared negative scenarios pass across native adapters",
       "Full tests, typecheck, build and bundle pass",
       "Actual host smoke evidence and limitations documented",
       "Compatibility and user documentation match achieved behavior"
+    ],
+    "subagent": "direct"
+  },
+  {
+    "id": "activation-preflight",
+    "title": "Implementing native activation evidence and Git inventory",
+    "deps": ["shared-run-kernel"],
+    "acceptance_criteria": [
+      "Activation remains read-only until actual native guard/result probes pass",
+      "Git dirty/untracked inventory is captured by authorized native execution with immutable provenance",
+      "Denied, stale, interrupted, malformed or missing evidence cannot unlock implementation"
+    ],
+    "subagent": "direct"
+  },
+  {
+    "id": "activation-host-conformance",
+    "title": "Verifying activation on all native hosts",
+    "deps": ["activation-preflight"],
+    "acceptance_criteria": [
+      "Actual Pi/DSH/OpenCode activation probes and L1/L2 flows pass",
+      "Missing registration or denied permissions never fabricate capability evidence",
+      "Native errors/cancellation and final arguments remain observable"
+    ],
+    "subagent": "direct"
+  },
+  {
+    "id": "activation-package-and-reconcile",
+    "title": "Packaging and reconciling original activation requirements",
+    "deps": ["activation-host-conformance"],
+    "acceptance_criteria": [
+      "Workspace regression/typecheck/package gates pass",
+      "Shipped documentation no longer claims activation/inventory are missing",
+      "Original requirement evidence and durable report match actual native results"
     ],
     "subagent": "direct"
   }

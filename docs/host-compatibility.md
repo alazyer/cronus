@@ -7,9 +7,9 @@ Subsequent checks use the emitted self-contained Cronus adapters:
 
 | Host | Product integration exercised | Remaining boundary |
 | --- | --- | --- |
-| Pi `1.5.1` | Actual autodiscovery in CommonJS/ESM projects and SDK native dispatch: human controls, TypeScript edit, denied shell, actual bash, L1 completion and L2 with three human review receipts | Synthetic assistant stimulus, no provider/model call; arbitrary permission extensions/user shell not certified |
-| DSH local rc.5 | CLI-owned native named-profile install, unchanged YAML through `loadProfile`/composition/Loader, commands, guarded TypeScript edit, actual bash, L1/L2 human-review completion and owned uninstall | Minimal agent/session fixture; no full model/approval UI turn; rc.5 publishing gap remains |
-| OpenCode `1.19.3` | Emitted `.js` autodiscovery; real tool loop with TypeScript edit, denied shell, actual bash and L1/L2 completion; two/five matching native allow-once receipts | Eleven/fourteen localhost scripted-provider requests; permission API replies, not real-human UI clicks; no remote LLM |
+| Pi `1.5.1` | Actual autodiscovery in CommonJS/ESM projects and SDK native dispatch: human controls, denied activation guard, real Git inventory in whitespace-suffixed worktrees, TypeScript edit, denied shell, actual bash, L1 completion and L2 with three human review receipts | Synthetic assistant stimulus, no provider/model call; arbitrary permission extensions/user shell not certified |
+| DSH local rc.5 | CLI-owned native named-profile install, unchanged YAML through `loadProfile`/composition/Loader, commands, denied activation guard, real Git inventory, guarded TypeScript edit, actual bash, L1/L2 human-review completion and owned uninstall | Minimal agent/session fixture; no full model/approval UI turn; rc.5 publishing gap remains |
+| OpenCode `1.19.3` | Emitted `.js` autodiscovery; real tool loop with denied activation guard, actual Git inventory, TypeScript edit, denied shell, actual bash and L1/L2 completion; two/five matching native allow-once receipts; native inventory permission-denial negative case | Fourteen/seventeen localhost scripted-provider requests for L1/L2; permission API replies, not real-human UI clicks; no remote LLM |
 
 Adapter boundary cases also cover nonzero/null exits, denial/error events,
 command/cwd mutation or missing proof, cancelled/mismatched/automatic/permanent
@@ -21,6 +21,14 @@ The installer owns new autodiscovery files or a new DSH profile patch. It never
 merges existing user JSONC/YAML. Explicit overlay mode is an opt-in launch flag,
 not automatic profile registration. Doctor is filesystem/version diagnostics,
 not a live-hook capability probe.
+
+Managed activation is now a live capability probe: no plan/edit can advance
+until actual native guard denial and shell inventory results bind to the current
+host/session, invocation, command, root and frozen inputs. Initial staged and
+untracked user metadata is preserved separately from Cronus-generated evidence.
+Recovery re-probes the new bridge without replacing that original inventory.
+Unavailable reviewer/containment backends and host-owned cancellation are
+recorded explicitly; this is not a host-wide capability catalogue.
 
 Reproduction and workflow:
 [`native-plugins.md`](native-plugins.md), `scripts/smoke-dsh.js`,
