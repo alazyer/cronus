@@ -22,6 +22,31 @@ merges existing user JSONC/YAML. Explicit overlay mode is an opt-in launch flag,
 not automatic profile registration. Doctor is filesystem/version diagnostics,
 not a live-hook capability probe.
 
+## Optional knowledge branch evidence
+
+Verified 2026-11-12 against the same exact host pins. The new
+`cronus_knowledge` tool is separate from the six delivery-transition tools;
+knowledge policy is off unless explicitly enabled. None of these checks
+certifies model judgment, semantic usefulness, complete secret detection,
+host-wide isolation, global memory, or automatic documentation changes.
+
+| Host | Knowledge flow exercised | Evidence limits |
+| --- | --- | --- |
+| Pi `1.5.1` | Emitted extension autodiscovery and actual SDK L1/L2 dispatch in whitespace-suffixed worktrees; proposal, forged/premature acceptance denial, terminal write-authority denial, human acceptance, explicit maintenance, scoped lookup and deprecation | Synthetic assistant stimulus; no provider/model call |
+| DSH local rc.5 | `scripts/smoke-dsh.js --knowledge` with and without `--l2`: native profile installation, actual guard/shell checks, proposal, premature/agent acceptance denial, human decisions, maintenance, lookup and deprecation | Minimal native agent fixture; rc.5 publishing gap unchanged |
+| OpenCode `1.19.3` | `scripts/smoke-opencode.js --knowledge` with and without `--l2`: actual CLI tool loop, six/nine matching manual-once permission receipts, proposal, terminal write denial, acceptance, maintenance, applicable lookup and deprecation | 22/25 localhost scripted-provider requests; permission API replies, not human UI clicks; no remote model |
+
+Adapter tests also reject permanent knowledge approval and target changes
+during the OpenCode permission prompt. Core tests cover zero-candidate
+completion, immutable final evidence, corrupt/fabricated source artifacts,
+source-bound human previews, original-request replay, storage faults and writer
+contention, historical sources after owner replacement, stale applicability
+renewal, and resumed-host original inventory provenance.
+
+Rebuild emitted adapters before host tests. `pnpm run pack` exercises clean
+packaged imports and Pi discovery; knowledge smoke flags exercise the shipped
+native tool branch rather than treating successful packaging as runtime proof.
+
 Managed activation is now a live capability probe: no plan/edit can advance
 until actual native guard denial and shell inventory results bind to the current
 host/session, invocation, command, root and frozen inputs. Initial staged and

@@ -6,6 +6,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
+import { pathToFileURL } from 'node:url'
 
 assert.equal(execFileSync('opencode', ['--version'], { encoding: 'utf8' }).trim(), '1.19.3', 'Only the inspected OpenCode pin is certified')
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-opencode-native-')))
@@ -17,6 +18,11 @@ const command = 'rtk proxy node --test test/value.test.mjs'
 const autoAllow = process.argv.includes('--auto-allow')
 const denyInventory = process.argv.includes('--deny-inventory')
 const level = process.argv.includes('--l2') ? 'L2' : 'L1'
+const knowledge = process.argv.includes('--knowledge')
+assert.ok(!knowledge || (!autoAllow && !denyInventory), 'Knowledge smoke needs the completed native flow')
+const { KnowledgeStore } = await import(pathToFileURL(path.join(repo, 'packages/cronus-core/dist/native.js')).href)
+const knowledgePreview = id => new KnowledgeStore(workspace).preview(id)
+let knowledgeId
 const state = () => {
   const owner = JSON.parse(fs.readFileSync(path.join(workspace, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
   return JSON.parse(fs.readFileSync(path.join(owner.evidenceRoot, 'runs', owner.runId, 'state.json'), 'utf8'))
@@ -41,6 +47,32 @@ if (level === 'L2') {
   steps.splice(steps.length - 1, 0, ...['requirement', 'correctness', 'security'].map(dimension =>
     () => ['cronus_control', { command: `review ${dimension} pass ${revision()} Native fixture review of current inputs` }]))
 }
+if (knowledge) {
+  steps.splice(steps.length - 1, 0,
+    () => ['cronus_knowledge', {
+      action: 'propose', expectedRevision: revision(), operationId: 'opencode-native-lesson',
+      content: JSON.stringify({
+        claim: 'Bind an OpenCode check to the resolved native cwd, not only the supplied workdir.',
+        reuseWhen: 'When diagnosing native OpenCode checks after workdir changes.',
+        reasonToKeep: 'Avoids crediting a successful result from a different worktree.',
+        evidenceRefs: [state().checks[0].artifact], appliesTo: ['src/value.ts']
+      })
+    }])
+  const decision = action => {
+    assert.equal(typeof knowledgeId, 'string', 'Native proposal response must supply a record ID')
+    const preview = knowledgePreview(knowledgeId)
+    return ['cronus_control', { command: `knowledge ${action} ${knowledgeId} ${preview.revision} ${preview.digest}` }]
+  }
+  steps.push(
+    () => ['cronus_knowledge', { action: 'propose', content: '{}' }],
+    () => decision('accept'),
+    () => ['cronus_control', { command: `knowledge open ${state().id}` }],
+    () => ['cronus_knowledge', { action: 'lookup', content: '{"query":"resolved native cwd","paths":["src/value.ts"]}' }],
+    () => decision('deprecate'),
+    () => ['cronus_knowledge', { action: 'lookup', content: '{"query":"resolved native cwd","paths":["src/value.ts"]}' }],
+    () => ['cronus_control', { command: 'knowledge close' }]
+  )
+}
 if (autoAllow) steps.splice(1)
 else if (denyInventory) steps.splice(4)
 let step = 0
@@ -52,6 +84,18 @@ const provider = http.createServer(async (req, res) => {
     for await (const chunk of req) raw += chunk
     const body = JSON.parse(raw)
     requests++
+    if (knowledge && Array.isArray(body.messages)) {
+      for (const message of body.messages) {
+        if (message.role !== 'tool') continue
+        const text = typeof message.content === 'string' ? message.content
+          : Array.isArray(message.content) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('') : ''
+        if (text.includes('"outcome":"proposed"')) {
+          const proposal = JSON.parse(text)
+          assert.equal(typeof proposal.record?.id, 'string')
+          knowledgeId = proposal.record.id
+        }
+      }
+    }
     const main = Array.isArray(body.tools) && body.tools.some(tool => tool.function?.name === 'cronus_control')
     const next = main ? steps[step++]?.() : undefined
     const message = next
@@ -90,7 +134,8 @@ try {
   fs.writeFileSync(path.join(workspace, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
     checks: [{ id: 'value', description: 'AC1 value equals 2', command }],
-    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }]
+    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }],
+    ...(knowledge ? { knowledge: { mode: 'suggest' } } : {})
   }))
   fs.copyFileSync(path.join(repo, 'packages/cronus-opencode/dist/index.js'), path.join(workspace, '.opencode/plugins/cronus.js'))
   for (const dir of [path.join(home, 'config/opencode'), path.join(home, 'config-only'), path.join(workspace, '.opencode')]) {
@@ -199,7 +244,7 @@ try {
     assert.equal(fs.readFileSync(path.join(workspace, 'src/value.ts'), 'utf8'), 'export const value: number = 1;')
     console.log(`OpenCode native inventory-denial smoke passed: host shell deny leaves activation unverified; no hidden bypass. ${requests} localhost provider requests.`)
   } else {
-    assert.equal(approvals, level === 'L1' ? 2 : 5, logs)
+    assert.equal(approvals, (level === 'L1' ? 2 : 5) + (knowledge ? 4 : 0), logs)
     assert.equal(state().outcome, 'completed', JSON.stringify(state()))
     assert.ok(state().checks.every(check => check.status === 'passed'))
     assert.ok(state().activation.capabilities.every(capability => capability.status === 'observed'))
@@ -209,7 +254,18 @@ try {
     assert.equal(fs.existsSync(path.join(workspace, 'unauthorized.txt')), false)
     assert.equal(fs.readFileSync(path.join(workspace, 'user-notes.txt'), 'utf8'), 'Pre-existing user notes')
     if (level === 'L2') assert.equal(state().reviews.filter(review => review.provenance === 'human').length, 3)
-    console.log(`OpenCode1.19.3 emitted-plugin autodiscovery and native ${level} flow passed: ${approvals} manual-once native receipts, scoped native write, denied shell, real bash check and durable completion. ${requests} localhost scripted-provider requests; no remote model calls.`)
+    if (knowledge) {
+      assert.equal(knowledgePreview(knowledgeId).record.status, 'deprecated')
+      const messages = await api(`/session/${session.id}/message`)
+      const outputs = messages.flatMap(message => message.parts).filter(part =>
+        part.type === 'tool' && part.tool === 'cronus_knowledge' && part.state?.status === 'completed')
+        .map(part => JSON.parse(part.state.output))
+      assert.ok(outputs.some(output => output.outcome === 'found' && output.records?.some(record => record.id === knowledgeId)), JSON.stringify(outputs))
+      assert.ok(outputs.some(output => output.outcome === 'found' && output.records?.length === 0), JSON.stringify(outputs))
+    } else {
+      assert.equal(fs.existsSync(path.join(workspace, '.cronus-evidence/knowledge')), false)
+    }
+    console.log(`OpenCode1.19.3 emitted-plugin autodiscovery and native ${level}${knowledge ? ' knowledge' : ''} flow passed: ${approvals} manual-once native receipts, scoped native write, denied shell, real bash check and durable completion. ${requests} localhost scripted-provider requests; no remote model calls.`)
   }
 } finally {
   if (child && child.exitCode === null) {

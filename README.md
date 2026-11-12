@@ -62,6 +62,12 @@ implied. Missing/stale evidence blocks completion. Unknown tools are denied
 inside managed runs; unrelated sessions remain unmanaged. Host plugins,
 approved scripts and control APIs are trusted, not OS-isolated.
 
+Project knowledge is optional: explicitly enable `knowledge.mode: "suggest"`
+in native policy to propose evidence-backed reusable insights and retrieve
+human-accepted records. No candidate means no knowledge file or forced recap.
+Knowledge never blocks delivery, grants permissions, or edits global rules.
+See [knowledge workflow and controls](docs/native-plugins.md#optional-project-knowledge).
+
 ## Legacy standalone SDLC gates
 
 ```mermaid

@@ -10,6 +10,7 @@ if (!source) throw new Error('DSH_PROBE_SOURCE must point to the inspected rc.5 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-dsh-native-')))
 const repo = process.cwd()
 const level = process.argv.includes('--l2') ? 'L2' : 'L1'
+const knowledge = process.argv.includes('--knowledge')
 let ctx
 
 try {
@@ -26,7 +27,8 @@ try {
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
     checks: [{ id: 'value', description: 'AC1 exported value', command }],
-    criteria: [{ id: 'AC1', description: 'Exported value is 2', checkIds: ['value'] }]
+    criteria: [{ id: 'AC1', description: 'Exported value is 2', checkIds: ['value'] }],
+    ...(knowledge ? { knowledge: { mode: 'suggest' } } : {})
   }))
   const home = path.join(root, 'home')
   const profileDir = path.join(home, 'profiles/fixture')
@@ -113,15 +115,58 @@ try {
       state = await human(`review ${dimension} pass ${state.revision} Native fixture review of current inputs`)
     }
   }
+  let store
+  let recordId
+  const candidate = {
+    claim: 'A foreground DSH result needs numeric zero exit; successful transport alone is insufficient.',
+    reuseWhen: 'When diagnosing native DSH check output.',
+    reasonToKeep: 'Avoids crediting failed or background checks as delivery proof.',
+    evidenceRefs: [state.checks[0].artifact],
+    appliesTo: ['src/value.ts']
+  }
+  if (knowledge) {
+    const { KnowledgeStore } = await import(pathToFileURL(path.join(repo, 'packages/cronus-core/dist/native.js')).href)
+    store = new KnowledgeStore(root)
+    const forbidden = await dispatch('cronus_knowledge', { action: 'accept', content: '{}' })
+    assert.equal(forbidden.isError, true, JSON.stringify(forbidden))
+    const proposed = await tool('cronus_knowledge', {
+      action: 'propose', content: JSON.stringify(candidate),
+      expectedRevision: state.revision, operationId: 'dsh-native-lesson'
+    })
+    assert.equal(proposed.outcome, 'proposed', JSON.stringify(proposed))
+    recordId = proposed.record.id
+    const preview = store.preview(recordId)
+    const premature = await ctx.commands.execute(agent,
+      `/cronus knowledge accept ${recordId} ${preview.revision} ${preview.digest}`, signal)
+    assert.equal(premature.result.kind, 'error', JSON.stringify(premature.result))
+    state = await tool('cronus_status')
+  }
   state = await tool('cronus_finalize', { expectedRevision: state.revision })
   assert.equal(state.success, true)
   assert.equal(state.achieved, level === 'L1' ? 'local_verified' : 'review_completed')
   assert.equal(fs.readFileSync(path.join(root, 'user-notes.txt'), 'utf8'), 'Pre-existing user notes')
+  if (knowledge) {
+    const late = await dispatch('cronus_knowledge', { action: 'propose', content: JSON.stringify(candidate) })
+    assert.equal(late.isError, true, JSON.stringify(late))
+    const preview = store.preview(recordId)
+    assert.equal((await human(`knowledge accept ${recordId} ${preview.revision} ${preview.digest}`)).outcome, 'accepted')
+    await human(`knowledge open ${state.runId}`)
+    const input = { action: 'lookup', content: '{"query":"foreground","paths":["src/value.ts"]}' }
+    const found = await tool('cronus_knowledge', input)
+    assert.deepEqual(found.records.map(record => record.id), [recordId])
+    const accepted = store.preview(recordId)
+    await human(`knowledge deprecate ${recordId} ${accepted.revision} ${accepted.digest}`)
+    assert.deepEqual((await tool('cronus_knowledge', input)).records, [])
+    await human('knowledge close')
+    assert.equal((await tool('cronus_status')).success, true)
+  } else {
+    assert.equal(fs.existsSync(path.join(root, '.cronus-evidence/knowledge')), false)
+  }
   await ctx.fiber.dispose()
   ctx = undefined
   nativePluginCommand(['uninstall', ...installArgs, '--apply'], context)
   assert.ok(installed.files.every(file => !fs.existsSync(file)))
-  console.log(`DSH rc.5 native profile install/load/uninstall ${level} smoke passed: native YAML/profile composition and Loader, human commands, guarded file write, real bash check and ${state.achieved} evidence. Minimal agent fixture; no model calls.`)
+  console.log(`DSH rc.5 native profile install/load/uninstall ${level}${knowledge ? ' knowledge' : ''} smoke passed: native YAML/profile composition and Loader, human commands, guarded file write, real bash check and ${state.achieved} evidence. Minimal agent fixture; no model calls.`)
 } finally {
   if (ctx) await ctx.fiber.dispose()
   fs.rmSync(root, { recursive: true, force: true })
