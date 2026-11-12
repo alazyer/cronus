@@ -1,0 +1,44 @@
+[
+  {
+    "id": "baseline",
+    "title": "Checking native contracts and baseline",
+    "deps": [],
+    "acceptance_criteria": ["Existing native delivery and adapter tests pass", "Implementation contracts and permissions are frozen"],
+    "subagent": "direct"
+  },
+  {
+    "id": "knowledge-module",
+    "title": "Building project knowledge module",
+    "deps": ["baseline"],
+    "acceptance_criteria": ["Conditional proposals, evidence binding, human decisions, idempotency, conflicts and scoped lookup are tested", "No knowledge files are created without a useful proposal"],
+    "subagent": "general-purpose"
+  },
+  {
+    "id": "native-integration",
+    "title": "Integrating optional native knowledge operations",
+    "deps": ["baseline"],
+    "acceptance_criteria": ["Policy is opt-in and permissions are explicit", "Knowledge errors never become delivery gates", "Terminal delivery is immutable and late maintenance requires human authorization"],
+    "subagent": "direct"
+  },
+  {
+    "id": "host-adapters",
+    "title": "Connecting three native adapters",
+    "deps": ["native-integration", "knowledge-module"],
+    "acceptance_criteria": ["Pi, DSH and OpenCode expose knowledge operations", "OpenCode decision approval binds the exact knowledge snapshot", "Each adapter exercises proposal, denial, acceptance and lookup"],
+    "subagent": "direct"
+  },
+  {
+    "id": "docs-smoke",
+    "title": "Documenting and exercising packaged knowledge flows",
+    "deps": ["host-adapters"],
+    "acceptance_criteria": ["Documentation explains opt-in, zero-candidate behavior and trust limitations", "Existing native smoke scripts exercise the new branch without a remote model"],
+    "subagent": "direct"
+  },
+  {
+    "id": "final-verification",
+    "title": "Verifying regression and durable delivery",
+    "deps": ["docs-smoke"],
+    "acceptance_criteria": ["Full tests, workspace typecheck and package smoke pass", "Knowledge core coverage is at least 80 percent", "All current-request tasks are reconciled with evidence and checkpoints"],
+    "subagent": "direct"
+  }
+]

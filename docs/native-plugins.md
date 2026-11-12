@@ -243,6 +243,8 @@ The agent may only `propose` or `lookup`; it cannot approve its own knowledge.
 Refresh `cronus_status` after a proposal before a delivery transition. Reusing
 an operation ID requires the identical original request, including its original
 revision; different inputs are an explicit conflict.
+Knowledge operation IDs are project-store-wide. Use a fresh ID for a new
+source run; preserve the original ID and request only for retries.
 
 Delivery can finalize with no proposals or with pending/rejected proposals.
 Knowledge errors are reported separately and are never a check, acceptance

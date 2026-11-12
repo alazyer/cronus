@@ -1,0 +1,32 @@
+{
+  "scope": "Native L1/L2 project-local knowledge only; legacy/global/semantic auto-merge deferred",
+  "policy": "Optional knowledge.mode off|suggest; omission remains off; start preview displays effective mode",
+  "module_owner": {
+    "agent_id": "72378544-610c-4689-9420-4c4cdd00c564",
+    "files": ["packages/cronus-core/src/native/knowledge.ts", "packages/cronus-core/test/knowledge.spec.ts"]
+  },
+  "module_contract": {
+    "source": ["runId", "evidenceDir"],
+    "candidate": ["claim", "reuseWhen", "reasonToKeep", "evidenceRefs", "appliesTo"],
+    "methods": ["source(source)", "propose(source,candidate,operationId)", "preview(id)", "decide(id,action,revision,digest,operationId,actor)", "lookup({query,paths})"],
+    "result": "outcome plus optional record/records/reason/warnings; never delivery success",
+    "store": ".cronus-evidence/knowledge/records.json; atomic records+receipts, independent short knowledge writer lock"
+  },
+  "native_contract": {
+    "model_tool": "cronus_knowledge action propose|lookup with JSON content and optional expectedRevision/operationId",
+    "human_controls": ["knowledge inspect <id>", "knowledge accept|reject|deprecate <id> <record-revision> <preview-digest> [operation-id]", "knowledge open <completed-run-id> [evidence-dir]", "knowledge close"],
+    "proposals": "Active proposals require explicit suggest policy, activated current observed verification, original expectedRevision. Native operation receipt makes identical retries idempotent; register metadata only after persisted proposal.",
+    "terminal": "Finalize unchanged; present clears managed; no post-completion model knowledge write until explicit human maintenance",
+    "maintenance": "Human binds original completed run explicitly, not current writer; close/shutdown/new start/resume revoke context",
+    "decisions": "Independent human controls with preview binding record+revision+source evidence; OpenCode matching manual-once plus before/after preview equality",
+    "no_candidate": "No tool call, no store or skip report; no completion gate/model loop",
+    "lookup": "Accepted applicable lexical matches only, request paths within authorized source scope, stale exclusions visible, reference data never authority"
+  },
+  "verification": {
+    "baseline": "60 native tests passed before edits",
+    "targeted": "knowledge.spec.ts + native-knowledge.spec.ts + existing native session/delivery and three adapter tests, rebuild emitted adapters before Pi tests",
+    "final": "Full Vitest, workspace typecheck, >=80 percent knowledge coverage, pnpm run pack, real pinned DSH/OpenCode smoke --knowledge including L2",
+    "dsh_source": "/Users/u0047928/Codes/deepseek-harness-master",
+    "smoke_syntax": "Both scripts passed node --check; diff passed git diff --check"
+  }
+}
