@@ -212,15 +212,15 @@ function identity(candidate: KnowledgeCandidate): string {
 }
 
 function valueGate(candidate: KnowledgeCandidate): string | undefined {
-  const claim = normalized(candidate.claim).replace(/[.!]+$/, '')
+  const claim = normalized(candidate.claim).replace(/[.!。！]+$/u, '')
   if ((/^(?:(?:i|we)\s+)?(?:ran|run|executed|completed|implemented|fixed|updated|verified|tested)\b/.test(claim)
-    || /^(?:(?:all|the|unit|integration)\s+)*(?:tests?|checks?|build|typecheck|verification)\s+(?:passed|succeeded|completed|green)\b/.test(claim))
+    || /^(?:(?:all|the|unit|integration)\s+)*(?:tests?|checks?|build|typecheck|verification)\s+(?:passed|succeeded|completed|green)\b/.test(claim)
+    || /^(?:本次|全部|所有)?(?:任务|测试|检查|构建)(?:已)?(?:完成|通过|成功)$/u.test(claim))
     && !/\b(?:because|avoid|when|must|requires?|prevents?|bind|rather|ensure)\b/.test(claim)) {
     return 'Routine execution recap is not reusable project knowledge'
   }
   const rationale = normalized(candidate.reasonToKeep)
-  if (candidate.reuseWhen.length < 16 || candidate.reasonToKeep.length < 20
-    || /^(?:n\/a|none|routine|always|future tasks?|for reference|tests? passed)[.! ]*$/.test(rationale)
+  if (/^(?:n\/a|none|routine|always|future tasks?|for reference|tests? passed|无|无增量|仅供参考|任务总结|测试通过)[.!。！ ]*$/u.test(rationale)
     || rationale === normalized(candidate.claim) || rationale === normalized(candidate.reuseWhen)) {
     return 'No clear incremental reuse justification'
   }

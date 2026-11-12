@@ -137,6 +137,31 @@ describe('project reference knowledge', () => {
     }, 'insight').outcome).toBe('proposed')
   })
 
+  it('accepts concise Chinese reuse conditions instead of demanding filler to pass a length gate', () => {
+    const f = verified()
+    const candidate = {
+      ...f.candidate,
+      claim: '输入变化后必须重新验证，旧摘要不能作为当前证据。',
+      reuseWhen: '修改输入时',
+      reasonToKeep: '避免误用旧证据'
+    }
+    const proposed = f.store.propose(f.source, candidate, 'concise-insight')
+    expect(proposed.outcome).toBe('proposed')
+    if (!proposed.record) throw new Error('Expected concise insight')
+    f.complete()
+    const preview = f.store.preview(proposed.record.id)
+    f.store.decide(preview.id, 'accept', preview.revision, preview.digest, 'concise-accept', 'human:test')
+    expect(f.store.lookup({ query: '旧摘要', paths: ['src'] }).records?.map(record => record.id)).toEqual([proposed.record.id])
+  })
+
+  it('skips an ordinary Chinese completion recap without creating knowledge storage', () => {
+    const f = verified()
+    expect(f.store.propose(f.source, {
+      ...f.candidate, claim: '测试通过。', reuseWhen: '本次任务结束时', reasonToKeep: '任务总结'
+    }, 'routine-chinese').outcome).toBe('skipped')
+    expect(fs.existsSync(path.join(f.root, '.cronus-evidence/knowledge'))).toBe(false)
+  })
+
   it('replays exact proposal and human decision operations after revisions advance', () => {
     const f = accepted()
     const originalProposal = new KnowledgeStore(f.root).propose(f.source, f.candidate, 'propose')
