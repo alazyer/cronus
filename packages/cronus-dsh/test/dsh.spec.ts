@@ -5,6 +5,7 @@ import path from 'node:path'
 import { apply } from '../src/index.js'
 import type { DshHost } from '../src/index.js'
 import type { NativeStatus } from '@cronus/core/native'
+import { KnowledgeStore, isRecord } from '@cronus/core/native'
 import { inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 type Tool = Parameters<DshHost['tools']['register']>[0]
@@ -28,17 +29,19 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
-function fixture() {
+function fixture(knowledge = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-dsh-')))
   roots.push(root)
   fs.mkdirSync(path.join(root, '.git'))
   fs.mkdirSync(path.join(root, 'src'))
   fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1 expected output')
   fs.writeFileSync(path.join(root, 'package.json'), '{}')
+  fs.writeFileSync(path.join(root, 'src/value.ts'), 'export const value = 2')
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'package.json'], checkInputs: ['package.json'],
     checks: [{ id: 'test', description: 'AC1 output', command: 'rtk proxy node --test' }],
-    criteria: [{ id: 'AC1', description: 'Expected output', checkIds: ['test'] }]
+    criteria: [{ id: 'AC1', description: 'Expected output', checkIds: ['test'] }],
+    ...(knowledge ? { knowledge: { mode: 'suggest' } } : {})
   }))
   const tools = new Map<string, Tool>()
   let command: Command | undefined
@@ -101,6 +104,49 @@ it('registers canonical tools and monotonic guard without mixing Cordis runtimes
   })
   const status = await f.tool('cronus_status')
   expect((await f.tool('cronus_finalize', { expectedRevision: status.revision })).success).toBe(true)
+  f.dispose()
+})
+
+it('keeps knowledge optional and requires human acceptance before native scoped lookup', async () => {
+  const f = fixture(true)
+  await f.ready()
+  const exec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root })
+  expect(f.guard(exec)).toBeUndefined()
+  f.result(exec, { isError: false, value: { kind: 'foreground', exitCode: 0, stdout: { text: 'Bound native result' } } })
+  let status = await f.tool('cronus_status')
+  const content = JSON.stringify({
+    claim: 'A foreground DSH result needs numeric zero exit; a successful transport alone is insufficient.',
+    reuseWhen: 'When diagnosing a DSH native check result.',
+    reasonToKeep: 'Avoids misreporting failed or background checks as completed delivery.',
+    evidenceRefs: [status.checks[0]!.artifact], appliesTo: ['src/value.ts']
+  })
+  await expect(f.tool('cronus_knowledge', { action: 'accept', content })).rejects.toThrow('only propose or lookup')
+  const proposed = await f.tool('cronus_knowledge', {
+    action: 'propose', content, expectedRevision: status.revision, operationId: 'dsh-knowledge'
+  })
+  if (!isRecord(proposed) || !isRecord(proposed.record) || typeof proposed.record.id !== 'string') {
+    throw new Error('Missing knowledge record')
+  }
+  const recordId = proposed.record.id
+  const store = new KnowledgeStore(f.root)
+  const premature = store.preview(recordId)
+  expect(() => f.human(`knowledge accept ${recordId} ${premature.revision} ${premature.digest}`)).toThrow()
+  status = await f.tool('cronus_status')
+  status = await f.tool('cronus_finalize', { expectedRevision: status.revision })
+  await expect(f.tool('cronus_knowledge', { action: 'propose', content })).rejects.toThrow('explicit human')
+  const preview = store.preview(recordId)
+  expect(f.human(`knowledge accept ${recordId} ${preview.revision} ${preview.digest}`).outcome).toBe('accepted')
+  f.human(`knowledge open ${status.runId}`)
+  const found = await f.tool('cronus_knowledge', {
+    action: 'lookup', content: '{"query":"foreground","paths":["src/value.ts"]}'
+  })
+  expect(found).toMatchObject({ outcome: 'found', records: [{ id: recordId }] })
+  const accepted = store.preview(recordId)
+  f.human(`knowledge deprecate ${recordId} ${accepted.revision} ${accepted.digest}`)
+  expect(await f.tool('cronus_knowledge', {
+    action: 'lookup', content: '{"query":"foreground","paths":["src/value.ts"]}'
+  })).toMatchObject({ records: [] })
+  f.human('knowledge close')
   f.dispose()
 })
 

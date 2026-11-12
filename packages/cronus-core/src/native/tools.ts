@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isRecord } from './contracts.js'
-import { NATIVE_TOOLS } from './session.js'
+import { KNOWLEDGE_TOOL, NATIVE_TOOLS } from './session.js'
 import type { HostToolAction } from './delivery.js'
 
 export function nativeToolAction(name: string, value: unknown, directory: string): HostToolAction {
-  if (NATIVE_TOOLS.some(tool => tool.name === name)) return { kind: 'cronus' }
+  if (name === KNOWLEDGE_TOOL.name || NATIVE_TOOLS.some(tool => tool.name === name)) return { kind: 'cronus' }
   const args = isRecord(value) ? value : {}
   const cwd = typeof args.workdir === 'string' ? path.resolve(directory, args.workdir) : directory
   if (name === 'bash') return {

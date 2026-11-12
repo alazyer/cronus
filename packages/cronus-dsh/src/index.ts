@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord,
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord,
   nativeText, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
@@ -24,6 +24,7 @@ interface DshTool {
     type: 'object'
     properties: Record<string, { type: string }>
     additionalProperties: false
+    required?: string[]
   }
   output: {
     schema: { type: 'string' }
@@ -76,7 +77,7 @@ export function apply(ctx: DshHost): void {
 
   ctx.commands.register({
     name: 'cronus',
-    description: 'Human Cronus controls; use start L1|L2, status, approve <revision>, review, cancel, release, resume',
+    description: 'Human Cronus controls; use start L1|L2, status, approve <revision>, review, cancel, release, resume, knowledge',
     handler: ({ agent, rawInput }) => {
       try {
         const session = bound(agent, true)
@@ -114,6 +115,44 @@ export function apply(ctx: DshHost): void {
       }
     })
   }
+
+  ctx.tools.register({
+    name: KNOWLEDGE_TOOL.name,
+    description: KNOWLEDGE_TOOL.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string' }, content: { type: 'string' },
+        expectedRevision: { type: 'integer' }, operationId: { type: 'string' }
+      },
+      required: ['action', 'content'],
+      additionalProperties: false
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value }]
+    },
+    execute: async (value, execution) => {
+      const session = bound(execution.agent, true)
+      if (!session || !isRecord(value)) throw new Error('Native knowledge context and object arguments are required')
+      if (Object.keys(value).some(key => !['action', 'content', 'expectedRevision', 'operationId'].includes(key))) {
+        throw new NativeDeliveryError('INVALID_INPUT', 'Unsupported knowledge tool argument')
+      }
+      if ((value.action !== undefined && typeof value.action !== 'string')
+        || (value.content !== undefined && typeof value.content !== 'string')
+        || (value.expectedRevision !== undefined && typeof value.expectedRevision !== 'number')
+        || (value.operationId !== undefined && typeof value.operationId !== 'string')) {
+        throw new NativeDeliveryError('INVALID_INPUT', 'Invalid knowledge argument type')
+      }
+      const args = {
+        ...(typeof value.action === 'string' ? { action: value.action } : {}),
+        ...(typeof value.content === 'string' ? { content: value.content } : {}),
+        ...(typeof value.expectedRevision === 'number' ? { expectedRevision: value.expectedRevision } : {}),
+        ...(typeof value.operationId === 'string' ? { operationId: value.operationId } : {})
+      }
+      return JSON.stringify(session.knowledgeTool(args))
+    }
+  })
 
   ctx.tools.guard(execution => {
     const session = bound(execution.agent, false)

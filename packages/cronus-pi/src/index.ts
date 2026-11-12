@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord, nativeText, nativeToolAction, NativeDeliveryError
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord, nativeText, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
 export default function cronus(pi: ExtensionAPI): void {
@@ -25,7 +25,7 @@ export default function cronus(pi: ExtensionAPI): void {
   }, { additionalProperties: false })
 
   pi.registerCommand('cronus', {
-    description: 'Human Cronus controls: start L1|L2, status, approve <revision>, review, cancel, release, resume',
+    description: 'Human Cronus controls: start L1|L2, status, approve <revision>, review, cancel, release, resume, knowledge',
     handler: async (raw, ctx) => {
       const state = session(ctx.cwd, ctx.sessionManager.getSessionId()).humanCommand(raw)
       pi.sendMessage({ customType: 'cronus', content: JSON.stringify(state, null, 2), display: true })
@@ -44,6 +44,22 @@ export default function cronus(pi: ExtensionAPI): void {
       }
     })
   }
+
+  pi.registerTool({
+    name: KNOWLEDGE_TOOL.name,
+    label: KNOWLEDGE_TOOL.name,
+    description: KNOWLEDGE_TOOL.description,
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal('propose'), Type.Literal('lookup')]),
+      content: Type.String({ minLength: 1, maxLength: 200_000 }),
+      expectedRevision: Type.Optional(Type.Integer({ minimum: 0 })),
+      operationId: Type.Optional(Type.String({ minLength: 1 }))
+    }, { additionalProperties: false }),
+    execute: async (_callId, args, _signal, _update, ctx) => {
+      const result = session(ctx.cwd, ctx.sessionManager.getSessionId()).knowledgeTool(args)
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }
+    }
+  })
 
   pi.on('before_agent_start', (event, ctx) => {
     if (session(ctx.cwd, ctx.sessionManager.getSessionId()).active) {

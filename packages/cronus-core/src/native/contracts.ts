@@ -23,6 +23,7 @@ export interface NativePolicy {
   criteria: NativeCriterion[]
   protectedPaths?: string[]
   evidenceDir?: string
+  knowledge?: { mode: 'off' | 'suggest' }
 }
 
 export interface NativeStart {
@@ -134,6 +135,7 @@ export interface NativeStatus {
   criteria: { id: string; description: string; outcome: 'passed' | 'failed' | 'unverified'; evidence: string[] }[]
   next: string[]
   activation?: NativeActivation
+  knowledge?: { mode: 'suggest' }
 }
 
 export type NativeAction =
@@ -216,5 +218,12 @@ export function parseNativePolicy(value: unknown): NativePolicy {
     result.protectedPaths = value.protectedPaths.map((v: unknown) => requireString(v, 'protectedPaths'))
   }
   if (value.evidenceDir !== undefined) result.evidenceDir = requireString(value.evidenceDir, 'evidenceDir')
+  if (value.knowledge !== undefined) {
+    if (!isRecord(value.knowledge) || Object.keys(value.knowledge).some(key => key !== 'mode')
+      || (value.knowledge.mode !== 'off' && value.knowledge.mode !== 'suggest')) {
+      throw new NativeDeliveryError('INVALID_INPUT', 'Knowledge policy requires mode off or suggest')
+    }
+    result.knowledge = { mode: value.knowledge.mode }
+  }
   return result
 }

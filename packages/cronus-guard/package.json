@@ -9,6 +9,10 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./secret-redactor": {
+      "types": "./dist/secret-redactor.d.ts",
+      "import": "./dist/secret-redactor.js"
     }
   },
   "scripts": {

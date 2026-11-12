@@ -14,6 +14,7 @@ import {
 } from './storage.js'
 import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation, parseActivation, readInventoryOutput } from './activation.js'
 import type { NATIVE_TOOLS } from './session.js'
+import type { KnowledgeSource } from './knowledge.js'
 
 interface Owner {
   runId: string
@@ -167,7 +168,8 @@ export function previewNativeStart(directory: string, filename = 'cronus.native.
     policyDigest: fileDigest(scopedPath(root, filename)),
     requirementDigest: fileDigest(scopedPath(root, policy.requirements)),
     inputDigest: inputDigest(root, policy),
-    activation: ACTIVATION_PLAN
+    activation: ACTIVATION_PLAN,
+    knowledge: { mode: policy.knowledge?.mode ?? 'off' }
   }
 }
 
@@ -356,6 +358,46 @@ export class NativeDelivery {
 
   status(): NativeStatus {
     return this.view(this.load())
+  }
+
+  knowledgeContext(): { source: KnowledgeSource; policy: NativePolicy } {
+    const state = this.load(true)
+    if (['completed', 'cancelled', 'cancelling'].includes(state.outcome)) {
+      throw new NativeDeliveryError('TERMINAL_RUN', 'Knowledge access requires an active run or explicit human maintenance')
+    }
+    this.fresh(state)
+    this.reconciled(state)
+    this.activated(state)
+    if (state.policy.knowledge?.mode !== 'suggest') {
+      throw new NativeDeliveryError('KNOWLEDGE_DISABLED', 'Enable knowledge.mode suggest in an explicitly approved native policy')
+    }
+    return {
+      source: { runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot) },
+      policy: state.policy
+    }
+  }
+
+  knowledgeSource(expectedRevision: number, operationId: string, contentDigest: string): KnowledgeSource {
+    const context = this.knowledgeContext()
+    const state = this.load(true)
+    const request = { kind: 'knowledge-propose', expectedRevision, operationId, contentDigest }
+    if (this.receipt(state, request)) return context.source
+    if (state.verifiedInputDigest !== inputDigest(this.root, state.policy)
+      || state.checks.length !== state.policy.checks.length || state.checks.some(check => check.status !== 'passed')) {
+      throw new NativeDeliveryError('UNVERIFIED', 'Knowledge proposals require current observed verification evidence')
+    }
+    return context.source
+  }
+
+  registerKnowledgeArtifact(expectedRevision: number, operationId: string, contentDigest: string): void {
+    const state = this.load(true)
+    const request = { kind: 'knowledge-propose', expectedRevision, operationId, contentDigest }
+    if (this.receipt(state, request)) return
+    const filename = '.cronus-evidence/knowledge/records.json'
+    if (!state.activation?.generatedPaths.includes(filename)) {
+      state.activation?.generatedPaths.push(filename)
+    }
+    this.finishOperation(state, request)
   }
 
   observeWorkflowTool(name: (typeof NATIVE_TOOLS)[number]['name']): void {
@@ -900,7 +942,8 @@ export class NativeDelivery {
       ...(blocker ? { blocker } : {}),
       ...(success ? { achieved: state.level === 'L1' ? 'local_verified' as const : 'review_completed' as const } : {}),
       ...(state.finalArtifact ? { finalArtifact: state.finalArtifact } : {}),
-      ...(state.plan ? { plan: state.plan } : {})
+      ...(state.plan ? { plan: state.plan } : {}),
+      ...(state.policy.knowledge?.mode === 'suggest' ? { knowledge: { mode: 'suggest' as const } } : {})
     }
   }
 }

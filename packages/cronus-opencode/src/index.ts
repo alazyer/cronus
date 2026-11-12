@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { tool, type Plugin, type Hooks } from '@opencode-ai/plugin'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord,
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord,
   nativeToolAction, previewNativeStart
 } from '@cronus/core/native'
 
@@ -75,6 +75,16 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       execute: async (input, ctx) => JSON.stringify(session(ctx.sessionID).tool(definition.name, input))
     })
   }
+  tools[KNOWLEDGE_TOOL.name] = tool({
+    description: KNOWLEDGE_TOOL.description,
+    args: {
+      action: tool.schema.enum(['propose', 'lookup']),
+      content: tool.schema.string().min(1).max(200_000),
+      expectedRevision: tool.schema.number().int().nonnegative().optional(),
+      operationId: tool.schema.string().min(1).optional()
+    },
+    execute: async (input, ctx) => JSON.stringify(session(ctx.sessionID).knowledgeTool(input))
+  })
   tools.cronus_control = tool({
     description: 'Request human Cronus control through a native allow-once permission dialog. Agent text or automatic allow cannot authorize it.',
     args: { command: tool.schema.string().min(1) },
@@ -85,7 +95,7 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       const managed = session(ctx.sessionID)
       const snapshot = () => command.trim().startsWith('start ')
         ? previewNativeStart(directory, command.trim().split(/\s+/)[2] ?? 'cronus.native.json')
-        : managed.humanCommand('status')
+        : managed.previewHumanCommand(command)
       const before = snapshot()
       const receipt: HumanReceipt = {
         callID: call.callID, messageID: ctx.messageID, nonce: randomUUID(),
