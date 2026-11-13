@@ -149,7 +149,15 @@ async function main(): Promise<void> {
   extension.attachSession(session)
 }
 
-const invokedDirectly = process.argv[1] !== undefined
-  && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])
+// Copilot CLI's extension_bootstrap.mjs always loads this file with a bare
+// `await import(pathToFileURL(extensionPath))` in its own forked subprocess —
+// it never execs this file as argv[1], and it never calls the default export
+// itself (unlike Pi/OpenCode, whose hosts invoke the exported factory). The
+// host instead sets the EXTENSION_PATH env var to this exact file's path, so
+// that (rather than argv[1]) is the reliable signal that we are running
+// under the real bootstrap and should self-start, as opposed to being
+// imported as a plain library (e.g. by tests, which set no EXTENSION_PATH).
+const invokedByHost = process.env.EXTENSION_PATH !== undefined
+  && fileURLToPath(import.meta.url) === path.resolve(process.env.EXTENSION_PATH)
 
-if (invokedDirectly) void main()
+if (invokedByHost) void main()
