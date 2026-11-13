@@ -1,0 +1,18 @@
+{
+  "name": "@cronus/copilot",
+  "version": "0.2.0",
+  "description": "Native Copilot CLI extension with manually attested Cronus controls",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b && node ../../scripts/bundle-plugin.js copilot",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cronus/core": "workspace:*",
+    "@github/copilot-sdk": "1.0.32"
+  }
+}
