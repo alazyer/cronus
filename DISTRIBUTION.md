@@ -2,11 +2,11 @@
 
 Run `pnpm run pack` from the repository root with Node
 `^22.19.0 || >=24.0.0`. It builds all packages, bundles the legacy CLI, copies
-self-contained native adapters and produces ten tarballs in `dist/packages/`.
+self-contained native adapters and produces eleven tarballs in `dist/packages/`.
 
 The packaging smoke installs the actual standalone tarball into an isolated
 prefix, checks native preview/apply/uninstall and Pi autodiscovery, and installs
-all three adapter tarballs **offline** without workspace/private runtime
+all four adapter tarballs **offline** without workspace/private runtime
 dependencies. It never changes installed hosts or your global host settings.
 
 ## Standalone CLI plus native assets
@@ -16,9 +16,11 @@ npm install -g ./dist/packages/cronus-0.2.0.tgz
 cronus plugin help
 cronus plugin install pi --project /path/to/repo
 cronus plugin install pi --project /path/to/repo --apply
+cronus plugin install copilot --project /path/to/repo --apply
 ```
 
-The tarball includes `bin/cronus.mjs` and `plugins/{pi,dsh,opencode}/index.mjs`.
+The tarball includes `bin/cronus.mjs` and
+`plugins/{pi,dsh,opencode,copilot}/index.mjs`.
 All internal Cronus modules are embedded. The legacy CLI still depends on the
 public `typescript` package, pinned to the build's version: this is **no-private-
 registry**, not a zero-dependency or fully offline standalone installation.
@@ -37,6 +39,7 @@ never point back into this source workspace.
 | `cronus-pi-0.2.0.tgz` | Pi `pi.extensions` manifest; bundled `dist/index.js` | Pi coding agent `1.5.1`, Node `>=22.19.0` |
 | `cronus-dsh-0.2.0.tgz` | DSH `dsh.bundle.patch` manifest and `cordis.patch.yml` | Local DSH rc.5 snapshot; Node `^22.19.0 || >=24.0.0` |
 | `cronus-opencode-0.2.0.tgz` | Default plugin factory in bundled `dist/index.js` | OpenCode/SDK `1.19.3`, host-provided Bun runtime |
+| `cronus-copilot-0.2.0.tgz` | `.github/extensions/cronus/extension.mjs`; default `createCronusExtension` factory in bundled `dist/index.js` | Copilot CLI `1.0.106`, Node `>=20` |
 
 These packages contain no second harness runtime or model client. Host SDK
 types are development dependencies; schema helpers and the governance kernel

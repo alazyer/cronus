@@ -10,6 +10,7 @@ Subsequent checks use the emitted self-contained Cronus adapters:
 | Pi `1.5.1` | Actual autodiscovery in CommonJS/ESM projects and SDK native dispatch: human controls, denied activation guard, real Git inventory in whitespace-suffixed worktrees, TypeScript edit, denied shell, actual bash, L1 completion and L2 with three human review receipts | Synthetic assistant stimulus, no provider/model call; arbitrary permission extensions/user shell not certified |
 | DSH local rc.5 | CLI-owned native named-profile install, unchanged YAML through `loadProfile`/composition/Loader, commands, denied activation guard, real Git inventory, guarded TypeScript edit, actual bash, L1/L2 human-review completion and owned uninstall | Minimal agent/session fixture; no full model/approval UI turn; rc.5 publishing gap remains |
 | OpenCode `1.19.3` | Emitted `.js` autodiscovery; real tool loop with denied activation guard, actual Git inventory, TypeScript edit, denied shell, actual bash and L1/L2 completion; two/five matching native allow-once receipts; native inventory permission-denial negative case | Fourteen/seventeen localhost scripted-provider requests for L1/L2; permission API replies, not real-human UI clicks; no remote LLM |
+| Copilot CLI `1.0.106` | Direct extension-surface tests against the emitted `extension.mjs` factory: tool registration, `/cronus` prompt interception via `onUserPromptSubmitted`, denied/claimed activation guard and inventory probes, scoped edit, real child-process bash verification check, denied/failed shell paths through `onPreToolUse`/`onPostToolUseFailure`, full L1 completion and `onSessionEnd` ownership release | No live `copilot` CLI process or interactive permission UI; `tool.execution_complete` correlation is driven by a fake session event emitter, not the real SDK transport; `cronus_knowledge` accept/deprecate not separately exercised |
 
 Adapter boundary cases also cover nonzero/null exits, denial/error events,
 command/cwd mutation or missing proof, cancelled/mismatched/automatic/permanent
@@ -35,6 +36,7 @@ host-wide isolation, global memory, or automatic documentation changes.
 | Pi `1.5.1` | Emitted extension autodiscovery and actual SDK L1/L2 dispatch in whitespace-suffixed worktrees; proposal, forged/premature acceptance denial, terminal write-authority denial, human acceptance, explicit maintenance, scoped lookup and deprecation | Synthetic assistant stimulus; no provider/model call |
 | DSH local rc.5 | `scripts/smoke-dsh.js --knowledge` with and without `--l2`: native profile installation, actual guard/shell checks, proposal, premature/agent acceptance denial, human decisions, maintenance, lookup and deprecation | Minimal native agent fixture; rc.5 publishing gap unchanged |
 | OpenCode `1.19.3` | `scripts/smoke-opencode.js --knowledge` with and without `--l2`: actual CLI tool loop, six/nine matching manual-once permission receipts, proposal, terminal write denial, acceptance, maintenance, applicable lookup and deprecation | 22/25 localhost scripted-provider requests; permission API replies, not human UI clicks; no remote model |
+| Copilot CLI `1.0.106` | `cronus_knowledge` is registered with `skipPermission: true` alongside the six delivery tools and dispatches through the same shared `NativeSession.knowledgeTool()` already covered by core knowledge tests | Not separately driven end to end (propose/accept/lookup/deprecate) through the Copilot extension surface itself |
 
 Adapter tests also reject permanent knowledge approval and target changes
 during the OpenCode permission prompt. Core tests cover zero-candidate
@@ -407,6 +409,78 @@ Tool errors/denials skip `tool.execute.after`; observe
 not a numeric exit. Reconcile outstanding claimed checks on session abort,
 idle, disposal and missing terminal observations.
 
+## Copilot adapter surface
+
+```ts
+import { joinSession } from "@github/copilot-sdk/extension";
+import type { Tool, SessionHooks } from "@github/copilot-sdk";
+
+const tools: Tool[] = [
+  {
+    name: "cronus_status",
+    description: "Read managed delivery status",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    skipPermission: true, // Delivery tools never prompt; governance is a hook, not a permission.
+    handler: (args, invocation) => {
+      // invocation: {sessionId, toolCallId, toolName, arguments}
+    },
+  },
+];
+
+const hooks: SessionHooks = {
+  onUserPromptSubmitted(input) {
+    // input: {sessionId,timestamp,workingDirectory,prompt}
+    // Return {decision:"block",reason} to consume "/cronus ..." before the model/persistence see it.
+  },
+  onPreToolUse(input) {
+    // input: {sessionId,toolCallId?,toolName,toolArgs,workingDirectory,...}
+    // Return {permissionDecision:"deny",permissionDecisionReason} to block.
+  },
+  onPostToolUseFailure(input) {
+    // Fires only for a "failure" result; "rejected"/"denied"/"timeout" never reach this hook.
+  },
+  onSessionEnd(input) {
+    // input: {sessionId,reason,finalMessage?,error?}; release ownership here.
+  },
+};
+
+const session = await joinSession({ tools, hooks });
+session.on("tool.execution_complete", (event) => {
+  // event.data: {toolCallId,success,shellExecution?:{exitCode},result?,error?}
+  // No sessionId/toolName on this event; correlate via toolCallId captured in onPreToolUse.
+});
+```
+
+`CopilotSession`, `Tool`, `SessionHooks` and related handler/input/output types
+come from the **main** `@github/copilot-sdk` entry (`import type` only, so
+esbuild strips them); only `joinSession`/`JoinSessionConfig` are exported from
+the lighter `@github/copilot-sdk/extension` subpath actually imported at
+runtime. Individual hook handler types (e.g. `PreToolUseHandler`) are not
+re-exported from the public barrel; derive them with
+`NonNullable<SessionHooks["onPreToolUse"]>` if needed.
+
+**Permission-denial observation gap:** unlike Pi/OpenCode, whose hosts still
+deliver a terminal tool-result event for a blocked call, Copilot's SDK
+documents that `"rejected"`, `"denied"` and `"timeout"` results never reach
+`onPostToolUseFailure`, and `onPostToolUse` only fires for successes — so a
+denied tool call produces **no further event at all**. The adapter therefore
+settles the activation guard probe's expected denial synchronously inside
+`onPreToolUse`, using the denial reason text itself as the probe's recorded
+output, instead of waiting on a host event that will never arrive.
+
+**Exit-code location:** `onPostToolUse`'s result object carries no exit code;
+only the session event `tool.execution_complete` has
+`shellExecution.exitCode`. That event has no `sessionId`/`toolName`, so
+correlating it back to the authorizing `onPreToolUse` call requires capturing
+`{sessionId, command}` keyed by `toolCallId` when the command is claimed, and
+consuming it either from this event (success path) or from
+`onPostToolUseFailure` (spawn/crash path).
+
+**Human channel:** `onUserPromptSubmitted` returning `{decision:"block"}`
+refuses the prompt entirely, pre-model and pre-persistence — the direct
+analog of Pi's `registerCommand`, and unlike OpenCode, which has no verified
+human-only slash-command channel at all.
+
 ## Autodiscovery and reproducibility
 
 - Pi scans `.pi/extensions/*.{ts,js}` and extension subdirectory entry points
@@ -414,6 +488,10 @@ idle, disposal and missing terminal observations.
 - OpenCode scans `.opencode/{plugin,plugins}/*.{ts,js}`.
 - **Neither autodiscovers `.mjs`** at these pins. The OpenCode probe's `.mjs`
   fixture loads through an explicit file URL, not autodiscovery.
+- Copilot CLI forks `.github/extensions/<name>/extension.mjs` (project) or
+  `<config-dir>/extensions/<name>/extension.mjs` (user) as a child process
+  that calls `joinSession`; `.mjs` is the expected entry point here, the
+  opposite of Pi/OpenCode's autodiscovery filters above.
 - Bundling an adapter into a self-contained `.js`/`.ts` module avoids editing
   existing JSONC files. Do not bundle a second host runtime.
 

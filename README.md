@@ -1,8 +1,9 @@
 # Cronus Delivery Governance
 
-Native delivery plugins for **Pi, DSH and OpenCode**, backed by one host-neutral
-governance kernel. Your harness owns the model, credentials, conversation and
-tools; Cronus owns approvals, durable run state and evidence-backed completion.
+Native delivery plugins for **Pi, DSH, OpenCode and Copilot CLI**, backed by
+one host-neutral governance kernel. Your harness owns the model, credentials,
+conversation and tools; Cronus owns approvals, durable run state and
+evidence-backed completion.
 
 The legacy standalone CLI remains available. It uses Cronus's own unscoped
 Cordis kernel, not an embedded DSH runtime. Native mode never launches a second
@@ -33,6 +34,8 @@ cronus plugin install pi --project /path/to/repo --apply
 cronus plugin doctor pi --project /path/to/repo
 
 cronus plugin install opencode --project /path/to/repo --apply
+
+cronus plugin install copilot --project /path/to/repo --apply
 ```
 
 Create `cronus.native.json` with frozen requirements, explicit product/check
@@ -41,13 +44,16 @@ inputs and acceptance-criterion-to-check mappings. In Pi/DSH, start with human
 probes from `cronus_status`, proposes a plan and waits for `/cronus approve
 <revision>`. OpenCode uses `cronus_control` plus a matching native **manual
 allow-once** permission decision, not slash-command provenance or automatic
-allow. See the [complete workflow](./docs/native-plugins.md).
+allow. Copilot CLI uses the same human-only `/cronus` slash channel as
+Pi/DSH, blocked from the model via `onUserPromptSubmitted`. See the
+[complete workflow](./docs/native-plugins.md).
 
 | Host | Exact integration target | Installation |
 | --- | --- | --- |
 | Pi | Coding agent `1.5.1`, TypeBox `1.3.27` | Project `.pi/extensions/cronus.js`, or explicit user agent directory |
 | DSH | Local `0.1.0-rc.5`, source snapshot recorded in compatibility docs | Explicit existing named native profile; owned profile patch or explicit overlay |
 | OpenCode | CLI/plugin SDK `1.19.3` | Project `.opencode/plugins/cronus.js`, or explicit user config directory |
+| Copilot CLI | `1.0.106`, `@github/copilot-sdk` extension API | Project `.github/extensions/cronus/extension.mjs`, or explicit user config directory |
 
 Real keyless native flows exercise scoped edits, shell denial, actual checks
 and L1 completion. This is not a remote-model/autonomous-delivery certification.
@@ -90,7 +96,7 @@ flowchart LR
 
 | Command | Description |
 | :--- | :--- |
-| `cronus plugin install\|uninstall\|doctor <pi\|dsh\|opencode>` | Native file installation/ownership diagnostics; read-only preview unless `--apply` |
+| `cronus plugin install\|uninstall\|doctor <pi\|dsh\|opencode\|copilot>` | Native file installation/ownership diagnostics; read-only preview unless `--apply` |
 | `cronus doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
 | `cronus status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
 | `cronus config [targetDir]` | Display active Cronus configuration merged from `cronus.config.json` |

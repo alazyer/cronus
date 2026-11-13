@@ -12,7 +12,7 @@ interfaces and limitations.
 
 ## Installation
 
-The packaged CLI includes all three self-contained payloads. Installation is a
+The packaged CLI includes all four self-contained payloads. Installation is a
 read-only preview until `--apply`; uninstall is also preview-first.
 
 ```sh
@@ -22,10 +22,15 @@ cronus plugin doctor pi --project /path/to/repo
 cronus plugin uninstall pi --project /path/to/repo --apply
 
 cronus plugin install opencode --project /path/to/repo --apply
+
+cronus plugin install copilot --project /path/to/repo --apply
+cronus plugin doctor copilot --project /path/to/repo
 ```
 
-Project files are `.pi/extensions/cronus.js` and
-`.opencode/plugins/cronus.js`. `.mjs` is not autodiscovered at these host pins.
+Project files are `.pi/extensions/cronus.js`, `.opencode/plugins/cronus.js` and
+`.github/extensions/cronus/extension.mjs`. `.mjs` is not autodiscovered at the
+Pi/OpenCode pins, but Copilot CLI's extension host specifically expects a
+nested `extension.mjs` entry point under its own `extensions/<name>/` directory.
 Existing host JSON/JSONC is never rewritten. Installations have hash-based
 ownership records: unowned targets, symlinked discovery paths and subsequent
 user edits are conflicts, not permission to overwrite/delete. Failed writes
@@ -38,11 +43,12 @@ inferred home location:
 ```sh
 cronus plugin install pi --scope user --config-dir /path/to/pi-agent --apply
 cronus plugin install opencode --scope user --config-dir /path/to/opencode-config --apply
+cronus plugin install copilot --scope user --config-dir /path/to/copilot-config --apply
 ```
 
-Pi writes `extensions/cronus.js`; OpenCode writes `plugins/cronus.js` beneath
-that directory. Cronus does not change host search paths. Select the directory
-your host actually uses.
+Pi writes `extensions/cronus.js`; OpenCode writes `plugins/cronus.js`; Copilot
+writes `extensions/cronus/extension.mjs` beneath that directory. Cronus does
+not change host search paths. Select the directory your host actually uses.
 
 DSH requires an existing named native profile:
 
@@ -113,7 +119,7 @@ the project owner selected.
 Launch at the Git worktree root. Pi's native bash has no per-call cwd option;
 subdirectory checks are blocked rather than credited to the wrong root.
 Human-native commands and model tools are separate authority channels.
-The slash commands below apply to **Pi and DSH**.
+The slash commands below apply to **Pi, DSH and Copilot CLI**.
 
 1. Human runs `/cronus start L1` or `/cronus start L2`. This approves the selected
    project policy and read-only activation metadata scope, never the standalone
@@ -158,6 +164,18 @@ All `/cronus` recovery/review/check-approval instructions here mean equivalent
 `cronus_control` requests on OpenCode. A model's request is not its approval.
 The native control API and clients capable of replying to permissions are
 trusted host authority, not an OS-level proof of who clicked.
+
+**Copilot CLI controls:** `/cronus ...` is intercepted by `onUserPromptSubmitted`
+before the model, extension autodiscovery, or persistence ever see it; the
+hook always returns `{decision:"block"}`, so the literal prompt text never
+reaches the model and the human's typed command is the only trust boundary,
+the same guarantee Pi provides. Because Copilot's permission pipeline never
+delivers a terminal tool-call event for a `"denied"` result (unlike Pi/OpenCode,
+whose hosts still fire one when blocked), the adapter settles the activation
+guard probe's expected denial synchronously inside `onPreToolUse` itself rather
+than waiting for a result that will never arrive. Ending a Copilot session
+(`onSessionEnd`) releases that session's ownership the same way Pi's
+`session_shutdown` and OpenCode's `session.deleted` do.
 
 If check scripts/configuration change, inspect those changes and run
 `/cronus approve-checks <revision>`, then request fresh verification.
@@ -374,7 +392,10 @@ Missing, oversized, malformed or truncated metadata cannot pass.
 Build all packages before the test suite. Pi's tests use its actual SDK loader
 and native dispatcher, with synthetic assistant messages rather than a model.
 DSH needs the inspected built rc.5 checkout. OpenCode needs CLI `1.19.3` and the
-isolated probe dependency bootstrap:
+isolated probe dependency bootstrap. Copilot CLI has no scriptable way to reply
+to an interactive host permission prompt headlessly, so its evidence drives
+`createCronusExtension`'s hooks/tools directly with real shell execution and a
+fake session event emitter instead of a live `copilot` process:
 
 ```sh
 rtk proxy pnpm run build
@@ -386,6 +407,7 @@ rtk proxy node scripts/smoke-opencode.js
 rtk proxy node scripts/smoke-opencode.js --l2
 rtk proxy node scripts/smoke-opencode.js --deny-inventory
 rtk proxy node scripts/smoke-opencode.js --auto-allow
+rtk proxy pnpm --filter @cronus/copilot test
 rtk proxy pnpm run pack
 ```
 
@@ -400,4 +422,10 @@ denial leaves activation unverified, without inventory fallback or a product
 write. Pi L1/L2 also exercise a legal whitespace-suffixed worktree and a
 whitespace-only filename. Every positive
 flow preserves pre-existing staged source and unrelated untracked user notes.
+`packages/cronus-copilot/test/index.spec.ts` drives an actual L1 run end to end
+(tool registration, `/cronus` prompt interception, activation guard/inventory
+probes, approval, scoped edit, real bash verification check, finalize, denied
+and failed shell paths, session-end cleanup) through real child-process shell
+execution; it is a direct extension-surface test, not a live `copilot` CLI
+process, and does not exercise `cronus_knowledge`'s accept/deprecate flow.
 No installed host or global config is changed.
