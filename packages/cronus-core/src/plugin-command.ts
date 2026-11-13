@@ -6,7 +6,7 @@ import { isRecord, NativeDeliveryError } from './native/contracts.js'
 import { installPluginFiles, uninstallPluginFiles } from './plugin-installation.js'
 import type { PluginFile } from './plugin-installation.js'
 
-type Host = 'pi' | 'dsh' | 'opencode'
+type Host = 'pi' | 'dsh' | 'opencode' | 'copilot'
 type Scope = 'project' | 'user' | 'profile'
 interface Options {
   host: Host
@@ -18,12 +18,13 @@ interface Options {
   profile?: string
 }
 
-export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|opencode [options]
-  --project <worktree>     Pi/OpenCode project scope (default: current worktree)
+export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|opencode|copilot [options]
+  --project <worktree>     Pi/OpenCode/Copilot project scope (default: current worktree)
   --scope user            Explicit user scope; requires --config-dir
   --config-dir <directory>
                           Pi agent directory / OpenCode config directory /
-                          DSH_HOME containing the selected native profile
+                          Copilot config directory / DSH_HOME containing the
+                          selected native profile
   --profile <name>        DSH only: explicit existing named native profile
   --overlay               DSH only: emit an explicit --patch overlay instead
                           of owning the profile's cordis.patch.yml
@@ -31,7 +32,7 @@ export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|openco
 Doctor checks files, runtime and exact CLI pin, not live hook behavior.
 No host upgrade, global configuration merge, credentials or model loop.`
 
-const pins: Record<Host, string> = { pi: '1.5.1', dsh: '0.1.0-rc.5', opencode: '1.19.3' }
+const pins: Record<Host, string> = { pi: '1.5.1', dsh: '0.1.0-rc.5', opencode: '1.19.3', copilot: '1.0.106' }
 
 function invalid(message: string): never {
   throw new NativeDeliveryError('INVALID_INSTALLATION', message + '\n' + PLUGIN_HELP)
@@ -41,7 +42,7 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
   const action = args[0]
   if (action !== 'install' && action !== 'uninstall' && action !== 'doctor') invalid('Expected install, uninstall or doctor')
   const host = args[1]
-  if (host !== 'pi' && host !== 'dsh' && host !== 'opencode') invalid('Expected pi, dsh or opencode')
+  if (host !== 'pi' && host !== 'dsh' && host !== 'opencode' && host !== 'copilot') invalid('Expected pi, dsh, opencode or copilot')
   const options: Options = { host, scope: host === 'dsh' ? 'profile' : 'project', apply: false, overlay: false }
   const seen = new Set<string>()
   for (let i = 2; i < args.length; i++) {
@@ -69,7 +70,7 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
   } else if (options.scope === 'profile' || options.profile || options.overlay
     || (options.scope === 'project' && options.configDir)
     || (options.scope === 'user' && (!options.configDir || options.project))) {
-    invalid('Pi/OpenCode require project scope or explicit --scope user --config-dir <native-directory>')
+    invalid('Pi/OpenCode/Copilot require project scope or explicit --scope user --config-dir <native-directory>')
   }
   return { action, options }
 }
@@ -101,6 +102,16 @@ function layout(options: Options, cwd: string) {
   const root = options.scope === 'project'
     ? canonicalWorktree(path.resolve(cwd, options.project ?? '.'))
     : directory(path.resolve(cwd, options.configDir!))
+  if (options.host === 'copilot') {
+    const pluginDir = options.scope === 'project'
+      ? path.join(root, '.github/extensions/cronus')
+      : path.join(root, 'extensions/cronus')
+    const module = path.join(pluginDir, 'extension.mjs')
+    return {
+      module, patch: undefined, record: path.join(root, '.cronus/plugins/copilot/installation.json'),
+      targets: [module], activation: { executable: 'copilot', args: [], discovery: pluginDir }
+    }
+  }
   const pluginDir = options.scope === 'project'
     ? path.join(root, options.host === 'pi' ? '.pi/extensions' : '.opencode/plugins')
     : path.join(root, options.host === 'pi' ? 'extensions' : 'plugins')
@@ -158,8 +169,10 @@ export function nativePluginCommand(
     issues.push(error.message)
   }
   const probe = childProcess.spawnSync(options.host, ['--version'], { encoding: 'utf8', timeout: 5000 })
-  const hostVersion = probe.status === 0
-    ? probe.stdout.trim().match(/^(?:(?:pi|dsh|opencode)\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1] : undefined
+  const versionLine = probe.status === 0 ? (probe.stdout.split('\n')[0] ?? '').trim() : undefined
+  const hostVersion = versionLine === undefined ? undefined : options.host === 'copilot'
+    ? versionLine.match(/^GitHub Copilot CLI (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.?$/)?.[1]
+    : versionLine.match(/^(?:(?:pi|dsh|opencode)\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1]
   if (!hostVersion) issues.push('Host version probe failed or executable is missing; inspect the native host separately')
   else if (hostVersion !== pins[options.host]) issues.push(`Unsupported host version ${hostVersion}; expected exact pin ${pins[options.host]}`)
   if (!runtimeCompatible(options.host)) issues.push(`Current Node ${process.versions.node} is unsupported; Cronus does not upgrade it`)

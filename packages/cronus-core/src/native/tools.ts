@@ -26,10 +26,10 @@ export function nativeToolAction(name: string, value: unknown, directory: string
     const paths = [...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(m => normalize(m[1]!))
     return paths.length > 0 ? { kind: 'write', paths } : { kind: 'unknown' }
   }
-  if (['write', 'write_file', 'edit', 'edit_file', 'multiedit'].includes(name)) {
+  if (['write', 'write_file', 'edit', 'edit_file', 'multiedit', 'create'].includes(name)) {
     return typeof inputPath === 'string' ? { kind: 'write', paths: [normalize(inputPath)] } : { kind: 'unknown' }
   }
-  if (['read', 'read_file', 'list', 'ls', 'glob', 'find', 'grep', 'list_directory'].includes(name)) {
+  if (['read', 'read_file', 'list', 'ls', 'glob', 'find', 'grep', 'list_directory', 'view'].includes(name)) {
     return {
       kind: 'read', paths: [normalize(typeof inputPath === 'string' ? inputPath : '.')],
       ...(name === 'grep' ? { recursive: true } : {})

@@ -10,7 +10,7 @@ function fixture() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-plugin-command-')))
   roots.push(root)
   fs.mkdirSync(path.join(root, '.git'))
-  for (const host of ['pi', 'dsh', 'opencode']) {
+  for (const host of ['pi', 'dsh', 'opencode', 'copilot']) {
     fs.mkdirSync(path.join(root, 'assets', host), { recursive: true })
     fs.writeFileSync(path.join(root, 'assets', host, 'index.mjs'), 'export default () => {};\n')
   }
@@ -36,6 +36,44 @@ it.each(['pi', 'opencode'])('installs an owned %s autodiscovery file and preserv
   f.run('uninstall', host, '--apply')
   expect(fs.existsSync(installed.files[0]!)).toBe(false)
   expect(fs.readFileSync(path.join(f.root, 'opencode.jsonc'), 'utf8')).toBe('// preserve user configuration\n{}')
+})
+
+it('installs an owned Copilot extension subdirectory and preserves existing host config', () => {
+  const f = fixture()
+  fs.writeFileSync(path.join(f.root, 'copilot-instructions.md'), '# preserve user configuration')
+  const preview = f.run('install', 'copilot')
+  expect(preview).toMatchObject({ apply: false, changed: true })
+  expect(fs.existsSync(path.join(f.root, '.cronus'))).toBe(false)
+  const installed = f.run('install', 'copilot', '--apply')
+  expect(installed.files).toEqual([path.join(f.root, '.github/extensions/cronus/extension.mjs')])
+  expect(fs.readFileSync(installed.files[0]!, 'utf8')).toBe('export default () => {};\n')
+  expect(f.run('install', 'copilot', '--apply')).toMatchObject({ changed: false })
+  f.run('uninstall', 'copilot', '--apply')
+  expect(fs.existsSync(installed.files[0]!)).toBe(false)
+  expect(fs.readFileSync(path.join(f.root, 'copilot-instructions.md'), 'utf8')).toBe('# preserve user configuration')
+})
+
+it('installs Copilot into an explicit user-scoped extensions subdirectory', () => {
+  const f = fixture()
+  const home = path.join(f.root, 'isolated-copilot-config')
+  fs.mkdirSync(home)
+  const result = f.run('install', 'copilot', '--scope', 'user', '--config-dir', home, '--apply')
+  expect(result.files).toEqual([path.join(home, 'extensions/cronus/extension.mjs')])
+  f.run('uninstall', 'copilot', '--scope', 'user', '--config-dir', home, '--apply')
+  expect(fs.existsSync(path.join(home, 'extensions/cronus/extension.mjs'))).toBe(false)
+})
+
+it('parses the Copilot CLI version banner for doctor', () => {
+  const f = fixture()
+  const probe = vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
+    pid: 123, status: 0, signal: null,
+    stdout: "GitHub Copilot CLI 1.0.106.\nRun 'copilot update' to check for updates.\n", stderr: '', output: ['', '', '']
+  })
+  f.run('install', 'copilot', '--apply')
+  expect(f.run('doctor', 'copilot')).toMatchObject({ ok: true, installed: true, hostVersion: '1.0.106' })
+  expect(probe).toHaveBeenCalledWith('copilot', ['--version'], expect.objectContaining({ timeout: 5000 }))
+  probe.mockReturnValue({ pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.110.\n', stderr: '', output: ['', '', ''] })
+  expect(f.run('doctor', 'copilot')).toMatchObject({ ok: false, issues: [expect.stringContaining('Unsupported host version')] })
 })
 
 it('requires explicit user scope and native config directory without touching default home configuration', () => {
