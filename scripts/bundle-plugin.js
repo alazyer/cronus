@@ -5,8 +5,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const host = process.argv[2]
-if (!['pi', 'dsh', 'opencode'].includes(host)) {
-  throw new Error('Expected plugin host: pi, dsh or opencode')
+if (!['pi', 'dsh', 'opencode', 'copilot'].includes(host)) {
+  throw new Error('Expected plugin host: pi, dsh, opencode or copilot')
 }
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const packageRoot = path.join(root, 'packages', `cronus-${host}`)
@@ -21,7 +21,12 @@ const built = await build({
   target: 'node20',
   format: 'esm',
   metafile: true,
-  legalComments: 'inline'
+  legalComments: 'inline',
+  // Copilot CLI resolves its own SDK into extension child processes at
+  // runtime; only `import type` usages of it remain after bundling, so
+  // marking it external keeps its heavy native-binding dependencies
+  // (koffi/ws/zod) out of the emitted self-contained plugin entirely.
+  external: host === 'copilot' ? ['@github/copilot-sdk/extension'] : []
 })
 const notices = new Map()
 for (const input of Object.keys(built.metafile.inputs)) {

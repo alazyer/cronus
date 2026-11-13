@@ -32,7 +32,7 @@ async function pack() {
   console.log(`\n🎁 Step 3: Generating standalone CLI distributable tarball (${standaloneTarball})...`)
   fs.copyFileSync(path.join(distBinDir, 'cronus.mjs'), path.join(stagingDir, 'bin', 'cronus.mjs'))
   fs.chmodSync(path.join(stagingDir, 'bin', 'cronus.mjs'), 0o755)
-  const hosts = ['pi', 'dsh', 'opencode']
+  const hosts = ['pi', 'dsh', 'opencode', 'copilot']
   for (const host of hosts) {
     const pluginDir = path.join(stagingDir, 'plugins', host)
     fs.mkdirSync(pluginDir, { recursive: true })
@@ -85,7 +85,8 @@ async function pack() {
     'cronus-core',
     'cronus-pi',
     'cronus-dsh',
-    'cronus-opencode'
+    'cronus-opencode',
+    'cronus-copilot'
   ]
 
   for (const pkg of packages) {
@@ -112,7 +113,7 @@ async function pack() {
     const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree })
     assert.ok(invoke(['ground', worktree]).includes('Gate 1'), 'Legacy grounding must remain available')
     fs.writeFileSync(path.join(worktree, 'cronus.config.json'), '{invalid legacy config')
-    for (const host of ['pi', 'opencode']) {
+    for (const host of ['pi', 'opencode', 'copilot']) {
       const args = ['plugin', 'install', host, '--project', worktree]
       const preview = JSON.parse(invoke(args))
       assert.equal(preview.apply, false)
@@ -145,7 +146,7 @@ async function pack() {
       const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
       assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
     }
-    console.log('Clean installed CLI previews/applies/uninstalls native files without legacy config or model initialization; installed Pi asset autodiscovers in a CommonJS project. All three adapter tarballs install offline and import without workspace runtime dependencies.')
+    console.log('Clean installed CLI previews/applies/uninstalls native files without legacy config or model initialization; installed Pi asset autodiscovers in a CommonJS project. All four adapter tarballs install offline and import without workspace runtime dependencies.')
   } finally {
     fs.rmSync(smoke, { recursive: true, force: true })
   }
