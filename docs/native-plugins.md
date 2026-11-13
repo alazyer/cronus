@@ -177,6 +177,31 @@ than waiting for a result that will never arrive. Ending a Copilot session
 (`onSessionEnd`) releases that session's ownership the same way Pi's
 `session_shutdown` and OpenCode's `session.deleted` do.
 
+**Copilot's own "plugin" terminology is a different thing:** `cronus plugin
+install copilot` registers a Copilot **extension**
+(`.github/extensions/cronus/extension.mjs` or `~/.copilot/extensions/cronus/
+extension.mjs`), discovered and run by the CLI's own extension host. It
+never appears in `copilot plugin list`/`copilot plugin install owner/repo` —
+that command installs a different, separate kind of package (from a
+marketplace or GitHub repo, tracked under `~/.copilot/installed-plugins/`)
+whose own hooks are declarative shell-command entries in a
+`hooks/copilot-hooks.json`, not the programmatic `onPreToolUse`-style API
+cronus's extension implements. Not finding `cronus` there is expected, not a
+failed install; check with `cronus plugin doctor copilot` and
+`extensions_manage`/`extensions_reload`/the CLI's own extension listing
+instead.
+
+**Do not install both project and user scope for the same repository.**
+Copilot forks one subprocess per discovered extension, and both scopes
+register the identical tool names (`cronus_status`, `cronus_plan`, etc.)
+against the same running Copilot process. The second one to connect fails
+outright with `External tool name clash: ... already registered by another
+connection`, visible as a `failed` entry from `extensions_manage`/`copilot`'s
+own extension list, while the other keeps running. Pick exactly one scope
+per host instance; `cronus plugin uninstall copilot --project <worktree>
+--apply` (or the matching `--scope user --config-dir`) removes the one you
+don't want, then rerun `extensions_reload`.
+
 If check scripts/configuration change, inspect those changes and run
 `/cronus approve-checks <revision>`, then request fresh verification.
 Ordinary code changes invalidate affected evidence without being mistaken for

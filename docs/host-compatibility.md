@@ -481,6 +481,17 @@ refuses the prompt entirely, pre-model and pre-persistence — the direct
 analog of Pi's `registerCommand`, and unlike OpenCode, which has no verified
 human-only slash-command channel at all.
 
+**Dual-scope tool-name clash (confirmed live):** installing both project and
+user scope for the same repository forks two extension subprocesses that
+both register the identical tool set. The second to connect to the running
+Copilot process is rejected outright —
+`External tool name clash: cronus_status, cronus_plan, ... already registered
+by another connection` (`code: -32603`) — and exits with
+`disposition: startup-failure`; the CLI's extension listing shows it as
+`failed` while the first stays `running`. There is no automatic project-
+shadows-user resolution for already-forked subprocesses at this pin; the
+fix is uninstalling one scope, not reinstalling the other.
+
 ## Autodiscovery and reproducibility
 
 - Pi scans `.pi/extensions/*.{ts,js}` and extension subdirectory entry points
