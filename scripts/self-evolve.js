@@ -5,7 +5,8 @@ import fs from 'node:fs'
 async function evolve() {
   const rootDir = process.cwd()
   const distDir = path.resolve(rootDir, 'dist')
-  const tarballPath = path.resolve(distDir, 'packages', 'cronus-0.1.0.tgz')
+  const version = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version
+  const tarballPath = path.resolve(distDir, 'packages', `cronus-${version}.tgz`)
   const localPrefix = path.resolve(process.env.HOME || '', '.local')
 
   console.log(`\n=============================================================`)

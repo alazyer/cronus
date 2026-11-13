@@ -9,6 +9,8 @@ async function pack() {
   console.log('🚀 [Packaging Engine] Starting distribution build & pack...')
 
   const rootDir = process.cwd()
+  const version = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version
+  const standaloneTarball = `cronus-${version}.tgz`
   const distDir = path.resolve(rootDir, 'dist')
   const distBinDir = path.resolve(distDir, 'bin')
   const distPackagesDir = path.resolve(distDir, 'packages')
@@ -27,7 +29,7 @@ async function pack() {
   execSync('node scripts/bundle.js', { stdio: 'inherit', cwd: rootDir })
 
   // 3. Include self-contained native adapters alongside the legacy CLI.
-  console.log('\n🎁 Step 3: Generating standalone CLI distributable tarball (cronus-0.1.0.tgz)...')
+  console.log(`\n🎁 Step 3: Generating standalone CLI distributable tarball (${standaloneTarball})...`)
   fs.copyFileSync(path.join(distBinDir, 'cronus.mjs'), path.join(stagingDir, 'bin', 'cronus.mjs'))
   fs.chmodSync(path.join(stagingDir, 'bin', 'cronus.mjs'), 0o755)
   const hosts = ['pi', 'dsh', 'opencode']
@@ -48,7 +50,7 @@ async function pack() {
 
   const standalonePkgJson = {
     name: 'cronus',
-    version: '0.1.0',
+    version,
     description: 'Cronus local delivery governance, native plugins and legacy standalone CLI',
     type: 'module',
     bin: {
@@ -95,12 +97,13 @@ async function pack() {
     })
   }
 
-  // 5. Smoke test: Actually install and execute cronus-0.1.0.tgz in clean temp environment
-  console.log('\n🧪 Step 5: Smoke testing clean npm install of cronus-0.1.0.tgz...')
+  // 5. Smoke test: Install and execute the current release in a clean temp environment.
+  console.log(`\n🧪 Step 5: Smoke testing clean npm install of ${standaloneTarball}...`)
   const smoke = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pack-')))
   try {
     const prefix = path.join(smoke, 'cli')
-    execFileSync('npm', ['install', '-g', '--prefix', prefix, path.join(distPackagesDir, 'cronus-0.1.0.tgz'), '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
+    execFileSync('npm', ['install', '-g', '--prefix', prefix, path.join(distPackagesDir, standaloneTarball), '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
+    assert.equal(JSON.parse(fs.readFileSync(path.join(prefix, 'lib/node_modules/cronus/package.json'), 'utf8')).version, version)
     const installedCronusBin = path.join(prefix, 'bin', 'cronus')
     const worktree = path.join(smoke, 'worktree')
     fs.mkdirSync(path.join(worktree, '.git'), { recursive: true })
@@ -134,9 +137,10 @@ async function pack() {
       const fixture = path.join(smoke, host)
       fs.mkdirSync(fixture)
       fs.writeFileSync(path.join(fixture, 'package.json'), '{"private":true}')
-      execFileSync('npm', ['install', '--offline', '--prefix', fixture, path.join(distPackagesDir, `cronus-${host}-0.1.0.tgz`), '--workspaces=false', '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
+      execFileSync('npm', ['install', '--offline', '--prefix', fixture, path.join(distPackagesDir, `cronus-${host}-${version}.tgz`), '--workspaces=false', '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
       const packageDir = path.join(fixture, 'node_modules/@cronus', host)
       const metadata = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'))
+      assert.equal(metadata.version, version)
       assert.deepEqual(Object.keys(metadata.dependencies ?? {}), [], `${host} must not resolve private runtime dependencies`)
       const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
       assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
@@ -146,13 +150,13 @@ async function pack() {
     fs.rmSync(smoke, { recursive: true, force: true })
   }
 
-  const generatedTarballs = fs.readdirSync(distPackagesDir).filter(f => f.endsWith('.tgz'))
+  const generatedTarballs = fs.readdirSync(distPackagesDir).filter(f => f.endsWith(`-${version}.tgz`))
 
   console.log('\n==================================================')
   console.log('✅ Packaging complete! Ready for Cronus distribution.')
   console.log('==================================================')
   console.log(`📁 Standalone Executable: dist/bin/cronus.mjs`)
-  console.log(`📦 Primary Tarball (no private registry): dist/packages/cronus-0.1.0.tgz`)
+  console.log(`📦 Primary Tarball (no private registry): dist/packages/${standaloneTarball}`)
   console.log(`📦 All Tarballs in dist/packages/ (${generatedTarballs.length} packages):`)
   for (const t of generatedTarballs) {
     const size = (fs.statSync(path.join(distPackagesDir, t)).size / 1024).toFixed(1)
