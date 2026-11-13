@@ -1,6 +1,6 @@
 {
   "name": "@cronus/llm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cronus LLM Engine: Multi-provider abstraction for DeepSeek, OpenAI, Anthropic, Ollama & custom endpoints",
   "type": "module",
   "main": "./dist/index.js",

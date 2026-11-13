@@ -1,6 +1,6 @@
 {
   "name": "@cronus/guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cronus Guard plugin: secret isolation, sensitive file protection & command gating",
   "type": "module",
   "main": "./dist/index.js",

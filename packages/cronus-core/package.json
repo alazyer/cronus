@@ -1,6 +1,6 @@
 {
   "name": "@cronus/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cronus SDLC Harness Core: Cordis micro-kernel orchestrator & CLI",
   "type": "module",
   "main": "./dist/index.js",

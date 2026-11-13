@@ -1,6 +1,6 @@
 {
   "name": "@cronus/repo-intel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cronus Repo Intel: TypeScript AST scanner for routes, components, and domain types",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,6 +1,6 @@
 {
   "name": "@cronus/pi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Native Pi extension for evidence-backed local Cronus delivery",
   "type": "module",
   "main": "./dist/index.js",
