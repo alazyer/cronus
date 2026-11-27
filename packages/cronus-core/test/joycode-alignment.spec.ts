@@ -131,4 +131,64 @@ describe('Cronus & Joycode 2.0 Architectural Alignment Integration', () => {
       fs.rmSync(tempDir, { recursive: true, force: true })
     }
   })
+
+  it('fulfills L2 review requirement via independent adversarial subagent review matrix', async () => {
+    const kernel = await createCronusKernel()
+    const pipeline = new DeliveryPipeline(kernel)
+
+    const tempDir = createWorkspace('l2-subagents-test')
+    try {
+      fs.writeFileSync(path.join(tempDir, 'AGENTS.md'), '# Spec\nValid signature returns 200.', 'utf-8')
+      const createPlan = pipeline.executeGate2.bind(pipeline)
+      vi.spyOn(pipeline, 'executeGate2').mockImplementation(async (...args) => {
+        const plan = await createPlan(...args)
+        plan.tasks.push({
+          id: 'auth-task',
+          title: 'Implement signature auth and handle errors',
+          acceptanceCriteria: ['Valid signature returns 200']
+        })
+        return plan
+      })
+
+      // Mock independent subagents responding through kernel.llm
+      const capturedModels: string[] = []
+      kernel.llm.chat = async (messages, options) => {
+        capturedModels.push(options?.model || 'default')
+        return {
+          content: JSON.stringify({
+            passed: true,
+            summary: 'Adversarial angle approved with zero defects',
+            findings: []
+          }),
+          model: options?.model || 'auto',
+          provider: 'mock',
+          durationMs: 5
+        }
+      }
+
+      const result = await pipeline.runFullDeliveryLoop({
+        goal: 'Implement Authenticated Endpoint',
+        targetDir: tempDir,
+        level: 'L2',
+        reviewMode: 'subagents',
+        acceptanceCriteria: ['Valid signature returns 200'],
+        acceptanceEvidence: [{
+          criterion: 'Valid signature returns 200',
+          outcome: 'PASS',
+          evidence: ['app.test.cjs#valid signature returns 200']
+        }]
+      })
+
+      expect(result.success).toBe(true)
+      expect(result.level).toBe('L2')
+      expect(result.terminalAction).toBe('review_completed')
+      expect(result.codeReview).toBeDefined()
+      expect(result.codeReview?.methodology).toBe('subagents')
+      expect(result.codeReview?.passed).toBe(true)
+      expect(result.codeReview?.anglesEvaluated).toEqual(['requirement', 'correctness', 'security'])
+      expect(capturedModels).toHaveLength(3)
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
 })

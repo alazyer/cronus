@@ -43,6 +43,18 @@ export const AUTONOMY_LEVELS: Record<AutonomyLevel, AutonomyLevelSpec> = {
   }
 }
 
+export interface ReviewSubagentModelConfig {
+  requirement?: string
+  correctness?: string
+  security?: string
+  defaultModel?: string
+}
+
+export interface ReviewConfig {
+  mode?: 'heuristic' | 'subagents' | 'hybrid'
+  models?: ReviewSubagentModelConfig
+}
+
 export interface CronusProjectConfig {
   name?: string
   version?: string
@@ -55,6 +67,7 @@ export interface CronusProjectConfig {
   llmProvider?: string
   llmModel?: string
   customRules?: string[]
+  review?: ReviewConfig
 }
 
 export const DEFAULT_CRONUS_CONFIG: Required<Omit<CronusProjectConfig, 'customRules'>> & { customRules: string[] } = {
@@ -68,7 +81,10 @@ export const DEFAULT_CRONUS_CONFIG: Required<Omit<CronusProjectConfig, 'customRu
   autoRepairMaxRetries: 3,
   llmProvider: 'auto',
   llmModel: 'deepseek-chat',
-  customRules: []
+  customRules: [],
+  review: {
+    mode: 'heuristic'
+  }
 }
 
 export interface LoadedConfigResult {

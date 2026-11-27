@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { NativeDelivery, readNativePolicy } from './delivery.js'
 import type { HostToolAction } from './delivery.js'
 import { NativeDeliveryError, isRecord, requireString } from './contracts.js'
-import type { NativeStatus, ReviewDimension } from './contracts.js'
+import type { NativeReview, NativeStatus, ReviewDimension } from './contracts.js'
 import { GUARD_BLOCK_PREFIX } from './activation.js'
 import { KnowledgeStore } from './knowledge.js'
 import type { KnowledgeDecision, KnowledgeResult, KnowledgeSource } from './knowledge.js'
@@ -77,6 +77,18 @@ export class NativeSession {
     return this.kernel()
   }
 
+  /** Records independent subagent review verdicts with 'independent-context' provenance. */
+  recordSubagentReviews(
+    reviews: Omit<NativeReview, 'artifact'>[],
+    expectedRevision: number
+  ): NativeStatus {
+    const delivery = this.owned()
+    for (const r of reviews) {
+      delivery.recordReview(r, expectedRevision)
+    }
+    return delivery.status()
+  }
+
   /** Requires native human authority, never a model's claimed approval. */
   humanCommand(text: string): NativeControlResult {
     const [command = 'status', ...args] = text.trim() ? text.trim().split(/\s+/) : ['status']
@@ -116,11 +128,23 @@ export class NativeSession {
           || (args[1] !== 'pass' && args[1] !== 'fail') || args.length < 4) {
           throw new NativeDeliveryError('INVALID_REVIEW', 'Use /cronus review <requirement|correctness|security> <pass|fail> <revision> <notes>')
         }
+        let reviewer = `human:${this.host}:${this.sessionId}`
+        let provenance: 'human' | 'independent-context' = 'human'
+        const noteTokens: string[] = []
+        for (let i = 3; i < args.length; i++) {
+          if (args[i] === '--provenance' && (args[i + 1] === 'human' || args[i + 1] === 'independent-context')) {
+            provenance = args[++i] as 'human' | 'independent-context'
+          } else if (args[i] === '--reviewer' && args[i + 1]) {
+            reviewer = args[++i]!
+          } else {
+            noteTokens.push(args[i]!)
+          }
+        }
         const status = kernel.status()
         return this.owned().recordReview({
           dimension: dimension as ReviewDimension, passed: args[1] === 'pass',
-          notes: args.slice(3).join(' '), reviewer: `human:${this.host}:${this.sessionId}`,
-          provenance: 'human', inputDigest: requireString(status.inputDigest, 'inputDigest')
+          notes: noteTokens.join(' '), reviewer,
+          provenance, inputDigest: requireString(status.inputDigest, 'inputDigest')
         }, this.commandRevision(args[2]))
       }
       case 'cancel':

@@ -105,4 +105,145 @@ describe('Cronus Adversarial Review Engine', () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('dispatches 3 independent multi-model adversarial subagents and compiles verdicts', async () => {
+    const kernel = await createCronusKernel()
+    const engine = new AdversarialReviewEngine(kernel)
+
+    const capturedCalls: { model?: string; angle?: string }[] = []
+    kernel.llm.chat = async (messages, options) => {
+      const systemContent = messages.find(m => m.role === 'system')?.content || ''
+      let angle = 'requirement'
+      if (systemContent.includes('Correctness & Boundaries')) angle = 'correctness'
+      else if (systemContent.includes('Security & Operations')) angle = 'security'
+
+      capturedCalls.push({ model: options?.model, angle })
+
+      return {
+        content: JSON.stringify({
+          passed: true,
+          summary: `${angle} evaluated clean with independent reviewer`,
+          findings: [
+            {
+              severity: 'info',
+              file: 'src/service.ts',
+              message: `Clean ${angle} boundary`,
+              evidence: 'Verified pure logic'
+            }
+          ]
+        }),
+        model: options?.model || 'auto',
+        provider: 'mock',
+        durationMs: 10
+      }
+    }
+
+    const mockDiff: GitDiffSnapshot = {
+      branch: 'feature',
+      commitSha: '123456',
+      totalInsertions: 10,
+      totalDeletions: 2,
+      files: [{ path: 'src/service.ts', status: 'modified', insertions: 10, deletions: 2 }],
+      rawDiff: '+export function calculate() { return 42; }'
+    }
+
+    const verdict = await engine.reviewCode(process.cwd(), mockDiff, ['Calculate returns 42'], {
+      mode: 'subagents',
+      models: {
+        requirement: 'deepseek-reasoner',
+        correctness: 'deepseek-coder',
+        security: 'claude-3-5-sonnet'
+      },
+      goal: 'Add calculator service'
+    })
+
+    expect(verdict.passed).toBe(true)
+    expect(verdict.hasBlockers).toBe(false)
+    expect(verdict.methodology).toBe('subagents')
+    expect(verdict.anglesEvaluated).toEqual(['requirement', 'correctness', 'security'])
+
+    // Verify multi-model dispatch configured for each angle
+    expect(capturedCalls).toHaveLength(3)
+    expect(capturedCalls.find(c => c.angle === 'requirement')?.model).toBe('deepseek-reasoner')
+    expect(capturedCalls.find(c => c.angle === 'correctness')?.model).toBe('deepseek-coder')
+    expect(capturedCalls.find(c => c.angle === 'security')?.model).toBe('claude-3-5-sonnet')
+
+    // Verify subagent verdicts recorded
+    expect(verdict.agentVerdicts?.requirement?.passed).toBe(true)
+    expect(verdict.agentVerdicts?.requirement?.model).toBe('deepseek-reasoner')
+    expect(verdict.agentVerdicts?.correctness?.passed).toBe(true)
+    expect(verdict.agentVerdicts?.security?.passed).toBe(true)
+    expect(verdict.summaryMarkdown).toContain('Independent multi-model adversarial reviewer agents')
+
+    // Verify conversion to NativeReview with independent-context provenance
+    const nativeReviews = engine.toNativeReviews(verdict, 'digest-abc-123')
+    expect(nativeReviews).toHaveLength(3)
+    expect(nativeReviews[0]?.dimension).toBe('requirement')
+    expect(nativeReviews[0]?.provenance).toBe('independent-context')
+    expect(nativeReviews[0]?.reviewer).toBe('agent:requirement:deepseek-reasoner')
+    expect(nativeReviews[0]?.passed).toBe(true)
+  })
+
+  it('blocks review when an adversarial subagent identifies a blocker finding', async () => {
+    const kernel = await createCronusKernel()
+    const engine = new AdversarialReviewEngine(kernel)
+
+    kernel.llm.chat = async (messages) => {
+      const systemContent = messages.find(m => m.role === 'system')?.content || ''
+      if (systemContent.includes('Correctness & Boundaries')) {
+        return {
+          content: JSON.stringify({
+            passed: false,
+            summary: 'Detected unhandled floating promise and race condition',
+            findings: [
+              {
+                severity: 'blocker',
+                file: 'src/async-handler.ts',
+                message: 'Floating promise execution without await or catch handler',
+                evidence: 'doAsyncTask()'
+              }
+            ]
+          }),
+          model: 'deepseek-coder',
+          provider: 'mock',
+          durationMs: 5
+        }
+      }
+
+      return {
+        content: JSON.stringify({
+          passed: true,
+          summary: 'Angle approved',
+          findings: []
+        }),
+        model: 'auto',
+        provider: 'mock',
+        durationMs: 5
+      }
+    }
+
+    const mockDiff: GitDiffSnapshot = {
+      branch: 'feature',
+      commitSha: '654321',
+      totalInsertions: 5,
+      totalDeletions: 0,
+      files: [{ path: 'src/async-handler.ts', status: 'modified' }],
+      rawDiff: '+function run() { doAsyncTask(); }'
+    }
+
+    const verdict = await engine.reviewCode(process.cwd(), mockDiff, ['Async job processed safely'], {
+      mode: 'subagents'
+    })
+
+    expect(verdict.passed).toBe(false)
+    expect(verdict.hasBlockers).toBe(true)
+    expect(verdict.findings.some(f => f.angle === 'correctness' && f.severity === 'blocker')).toBe(true)
+    expect(verdict.agentVerdicts?.correctness?.passed).toBe(false)
+    expect(verdict.summaryMarkdown).toContain('BLOCKERS DETECTED')
+
+    const nativeReviews = engine.toNativeReviews(verdict, 'digest-test')
+    const correctnessReview = nativeReviews.find(r => r.dimension === 'correctness')
+    expect(correctnessReview?.passed).toBe(false)
+    expect(correctnessReview?.provenance).toBe('independent-context')
+  })
 })
