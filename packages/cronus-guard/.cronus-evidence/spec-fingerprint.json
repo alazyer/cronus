@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-11-13T02:56:18.031Z",
+  "timestamp": "2026-11-27T09:53:58.684Z",
   "goal": "Delivery Run",
-  "targetDir": "/Users/u0047928/Codes/alazyer/fde/packages/cronus-guard",
+  "targetDir": "/Users/u0047928/Codes/alazyer/cronus/packages/cronus-guard",
   "specFilesHash": {},
   "astTopologyHash": "23a7bf6ce65d21461123c5df854eee414c8e2958f669db5c41cf25a7371e45c7",
   "routesCount": 0,
