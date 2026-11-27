@@ -1,0 +1,78 @@
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const pluginDir = path.join(rootDir, 'plugin')
+
+describe('Cronus Copilot CLI Plugin Package', () => {
+  it('defines valid plugin.json metadata and component declarations', () => {
+    const manifestPath = path.join(pluginDir, 'plugin.json')
+    expect(fs.existsSync(manifestPath)).toBe(true)
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
+    expect(manifest.name).toBe('cronus')
+    expect(manifest.version).toBe('0.2.0')
+    expect(manifest.engines?.copilot).toBeDefined()
+    expect(manifest.skills).toEqual(['./skills/cronus', './skills/cronus-rsi'])
+    expect(manifest.agents).toEqual([
+      './agents/cronus-verifier.agent.md',
+      './agents/cronus-reviewer.agent.md'
+    ])
+    expect(manifest.extensions).toEqual(['./extensions/cronus.mjs'])
+  })
+
+  it('declares cronus delivery skill with valid frontmatter and guide', () => {
+    const skillPath = path.join(pluginDir, 'skills/cronus/SKILL.md')
+    expect(fs.existsSync(skillPath)).toBe(true)
+
+    const content = fs.readFileSync(skillPath, 'utf-8')
+    expect(content).toContain('name: cronus')
+    expect(content).toContain('description:')
+    expect(content).toContain('L1–L5 Delivery Autonomy')
+    expect(content).toContain('cronus ground')
+    expect(content).toContain('cronus verify')
+  })
+
+  it('declares cronus-rsi self-evolution skill with valid frontmatter and guide', () => {
+    const skillPath = path.join(pluginDir, 'skills/cronus-rsi/SKILL.md')
+    expect(fs.existsSync(skillPath)).toBe(true)
+
+    const content = fs.readFileSync(skillPath, 'utf-8')
+    expect(content).toContain('name: cronus-rsi')
+    expect(content).toContain('description:')
+    expect(content).toContain('Three-Phase Closed Loop')
+    expect(content).toContain('Triage (Signals)')
+    expect(content).toContain('Holdout Replay Verification')
+  })
+
+  it('declares specialized subagents for verification and adversarial review', () => {
+    const verifierPath = path.join(pluginDir, 'agents/cronus-verifier.agent.md')
+    const reviewerPath = path.join(pluginDir, 'agents/cronus-reviewer.agent.md')
+
+    expect(fs.existsSync(verifierPath)).toBe(true)
+    expect(fs.existsSync(reviewerPath)).toBe(true)
+
+    const verifier = fs.readFileSync(verifierPath, 'utf-8')
+    expect(verifier).toContain('name: cronus-verifier')
+    expect(verifier).toContain('Gate 4 verification')
+
+    const reviewer = fs.readFileSync(reviewerPath, 'utf-8')
+    expect(reviewer).toContain('name: cronus-reviewer')
+    expect(reviewer).toContain('Requirement Conformance')
+    expect(reviewer).toContain('Correctness & Boundaries')
+    expect(reviewer).toContain('Security & Guard Policies')
+  })
+
+  it('bundles the self-contained extension module inside plugin distribution', () => {
+    const extPath = path.join(pluginDir, 'extensions/cronus.mjs')
+    expect(fs.existsSync(extPath)).toBe(true)
+
+    const content = fs.readFileSync(extPath, 'utf-8')
+    expect(content).toContain('cronus_status')
+    expect(content).toContain('cronus_plan')
+    expect(content).toContain('onUserPromptSubmitted')
+    expect(content).toContain('onPreToolUse')
+  })
+})

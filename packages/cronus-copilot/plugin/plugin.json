@@ -1,0 +1,29 @@
+{
+  "name": "cronus",
+  "version": "0.2.0",
+  "description": "Cronus Full-Chain SDLC Delivery & Engineering-Grade RSI Self-Evolution Governance Plugin for GitHub Copilot CLI",
+  "keywords": [
+    "sdlc",
+    "governance",
+    "rsi",
+    "delivery",
+    "quality-gates",
+    "self-evolution"
+  ],
+  "author": "Cronus Team",
+  "license": "Apache-2.0",
+  "engines": {
+    "copilot": ">=1.0.106"
+  },
+  "skills": [
+    "./skills/cronus",
+    "./skills/cronus-rsi"
+  ],
+  "agents": [
+    "./agents/cronus-verifier.agent.md",
+    "./agents/cronus-reviewer.agent.md"
+  ],
+  "extensions": [
+    "./extensions/cronus.mjs"
+  ]
+}

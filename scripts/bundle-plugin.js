@@ -55,4 +55,15 @@ await fs.copyFile(outfile, distribution)
 const coreAsset = path.join(root, 'packages/cronus-core/dist/plugins', host, 'index.mjs')
 await fs.mkdir(path.dirname(coreAsset), { recursive: true })
 await fs.copyFile(outfile, coreAsset)
+
+if (host === 'copilot') {
+  const pluginSrc = path.join(packageRoot, 'plugin')
+  const extDst = path.join(pluginSrc, 'extensions/cronus.mjs')
+  await fs.mkdir(path.dirname(extDst), { recursive: true })
+  await fs.copyFile(outfile, extDst)
+
+  const pluginDist = path.join(root, 'dist/plugins/copilot/plugin')
+  await fs.cp(pluginSrc, pluginDist, { recursive: true })
+}
+
 console.log(`Built self-contained Cronus ${host} native plugin`)
