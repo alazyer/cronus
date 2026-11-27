@@ -14,5 +14,7 @@ export * from './spec-freshness.js'
 export * from './adversarial-review.js'
 export * from './decision-cards.js'
 export * from './prd-decomposer.js'
+export * from './rsi/index.js'
+
 
 

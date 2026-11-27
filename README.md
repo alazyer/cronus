@@ -101,6 +101,7 @@ flowchart LR
 | `cronus status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
 | `cronus config [targetDir]` | Display active Cronus configuration merged from `cronus.config.json` |
 | `cronus history [targetDir]` | View delivery velocity, pass rate metrics, and historical run logs |
+| `cronus rsi [status\|triage\|evolve\|apply\|rollback]` | Engineering-grade Recursive Self-Improvement (RSI) closed-loop engine |
 | `cronus watch [targetDir] [--fix]` | Continuous background verification watch mode with optional auto-repair |
 | `cronus ci [targetDir]` | Strict headless CI quality gate (GitHub Actions & GitLab CI annotations) |
 | `cronus init [targetDir]` | Initialize `cronus.config.json` and git pre-push quality gate hook |
@@ -135,6 +136,7 @@ plugin capabilities or evidence of remote delivery actions:
 
 ## Architectural Enhancements
 
+* **RSI Evolution Engine (`RsiEvolutionEngine`):** Engineering-grade closed loop (Triage -> Improver -> Holdout Replay -> Decision Card -> Rollback) that turns historical repair churn and review blockers into fortified Guard rules and prompt specifications without breaking baseline tests.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
 * **Legacy Review Engine (`AdversarialReviewEngine`):** Heuristic plan/changed-scope checks across requirement, correctness and security dimensions. Its class name is not an independent-review guarantee.
 * **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval.

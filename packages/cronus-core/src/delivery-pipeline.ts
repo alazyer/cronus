@@ -13,6 +13,7 @@ import { SpecFreshnessEngine, SpecFingerprint, FreshnessVerificationResult } fro
 import { AdversarialReviewEngine, PlanReviewResult, CodeReviewVerdict, ReviewMethodology } from './adversarial-review.js'
 import { DecisionCardGenerator, DecisionCard } from './decision-cards.js'
 import { decomposePrd, DecomposedPrd, heuristicDecompose } from './prd-decomposer.js'
+import { RsiEvolutionEngine, EvolutionCycleResult } from './rsi/index.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -377,7 +378,13 @@ export class DeliveryPipeline {
     return result
   }
 
-  private recordDeliveryHistory(targetDir: string, goal: string, result: Gate4Result, passed: boolean): void {
+  private recordDeliveryHistory(
+    targetDir: string,
+    goal: string,
+    result: Gate4Result,
+    passed: boolean,
+    extra?: { autoRepaired?: boolean; decisionCardReason?: string; blockers?: string[] }
+  ): void {
     try {
       const { verification, diffSnapshot } = result
       DeliveryHistoryTracker.recordRun(targetDir, {
@@ -386,7 +393,9 @@ export class DeliveryPipeline {
         totalDurationMs: verification.totalDurationMs,
         tsErrorsCount: verification.tsDiagnostics.length,
         testFailuresCount: verification.testFailures.length,
-        changedFilesCount: diffSnapshot.files.length
+        changedFilesCount: diffSnapshot.files.length,
+        autoRepaired: extra?.autoRepaired,
+        ...(extra as any)
       })
     } catch {
       // History is diagnostic, not delivery evidence.
@@ -531,7 +540,11 @@ export class DeliveryPipeline {
       const stop = (reason: string, state: 'halted' | 'failed', decisionCard?: DecisionCard): FullDeliveryResult & { autoRepaired?: boolean } => {
         this.stateMachine.transition(state, reason)
         this.stateMachine.updateContext(ctx => { ctx.haltReason = reason })
-        this.recordDeliveryHistory(targetDir, options.goal, gate4, false)
+        this.recordDeliveryHistory(targetDir, options.goal, gate4, false, {
+          autoRepaired,
+          decisionCardReason: decisionCard?.reason,
+          blockers: codeReview?.findings.filter(f => f.severity === 'blocker').map(f => f.message)
+        })
         return {
           gate1, gate2, gate4, level, autoRepaired, planReview, codeReview, freshnessResult, ciReportPath,
           decomposedPrd, specContractPath,
@@ -659,7 +672,7 @@ export class DeliveryPipeline {
       }
       const terminalAction = levelSpec.terminalState
       this.stateMachine.transition('completed', `Local delivery endpoint achieved: ${terminalAction}; remote milestones not performed`)
-      this.recordDeliveryHistory(targetDir, options.goal, gate4, true)
+      this.recordDeliveryHistory(targetDir, options.goal, gate4, true, { autoRepaired })
       return {
         gate1,
         gate2,
@@ -685,4 +698,13 @@ export class DeliveryPipeline {
       throw err
     }
   }
+
+  /**
+   * Executes an RSI self-evolution cycle on the target workspace.
+   */
+  async executeRsi(targetDir: string = process.cwd()): Promise<EvolutionCycleResult> {
+    const rsiEngine = new RsiEvolutionEngine(this.ctx)
+    return rsiEngine.evolve(targetDir)
+  }
 }
+

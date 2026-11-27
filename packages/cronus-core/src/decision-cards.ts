@@ -5,6 +5,7 @@ export type DecisionReason =
   | 'destructive_action'
   | 'unmapped_ac'
   | 'prd_ambiguity'
+  | 'rsi_evolution'
 
 export interface DecisionOption {
   id: string
@@ -265,4 +266,51 @@ export class DecisionCardGenerator {
       formattedMarkdown: this.formatCardMarkdown(cardData)
     }
   }
+
+  /**
+   * Generates a Decision Card when RSI proposes an autonomous evolution patch.
+   */
+  static createRsiEvolutionCard(context: {
+    proposalId: string
+    title: string
+    target: string
+    rationale: string
+    replayPassed: boolean
+  }): DecisionCard {
+    const cardData: Omit<DecisionCard, 'formattedMarkdown'> = {
+      id: `decision-rsi-${context.proposalId}`,
+      topic: `RSI Self-Evolution Proposal: ${context.title}`,
+      reason: 'rsi_evolution',
+      situation: `RSI analyzed historical delivery traces and verified candidate patch (${context.target}). Replay verification: ${context.replayPassed ? 'PASSED ✅' : 'FAILED ❌'}.`,
+      impact: `Applying this patch will fortify ${context.target} to prevent recurring faults without breaking existing baseline.`,
+      recommendedOptionId: context.replayPassed ? 'apply_rsi_proposal' : 'reject_proposal',
+      recommendationReason: context.replayPassed
+        ? 'Proposal passed replay holdout with zero regressions.'
+        : 'Proposal failed holdout verification; rejection recommended.',
+      options: [
+        {
+          id: 'apply_rsi_proposal',
+          label: 'Apply Evolution Patch',
+          description: `Activate this proposal and increment Cronus RSI version.`
+        },
+        {
+          id: 'defer_proposal',
+          label: 'Defer Proposal for Later Review',
+          description: 'Keep proposal in draft state without applying mutations.'
+        },
+        {
+          id: 'reject_proposal',
+          label: 'Reject and Discard Proposal',
+          description: 'Mark proposal as rejected and do not prompt again for this defect.'
+        }
+      ],
+      allowFreeform: true
+    }
+
+    return {
+      ...cardData,
+      formattedMarkdown: this.formatCardMarkdown(cardData)
+    }
+  }
 }
+

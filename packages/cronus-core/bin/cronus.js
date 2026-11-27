@@ -17,6 +17,8 @@ import { CronusCiRunner } from '../dist/ci.js'
 import { CronusWatcher } from '../dist/watcher.js'
 import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
 import { decomposePrd, formatPrdContractMarkdown } from '../dist/prd-decomposer.js'
+import { RsiEvolutionEngine } from '../dist/rsi/index.js'
+
 
 async function main() {
   const args = process.argv.slice(2)
@@ -325,6 +327,94 @@ async function main() {
       break
     }
 
+    case 'rsi': {
+      const subAction = args[1] || 'status'
+      const targetDir = path.resolve(process.cwd(), args[2] || '.')
+      const rsiEngine = new RsiEvolutionEngine(kernel)
+
+      switch (subAction) {
+        case 'status': {
+          console.log(rsiEngine.formatStatus(targetDir))
+          break
+        }
+        case 'triage': {
+          console.log(`🔍 [Cronus RSI] Triaging historical defects in: ${targetDir}`)
+          const report = rsiEngine.triage(targetDir)
+          console.log(`\nAnalyzed Runs: ${report.totalRunsAnalyzed}`)
+          console.log(`Problem Runs: ${report.problemRunsCount} (${report.problemRatePercent}%)`)
+          console.log(`Recommendation: ${report.recommendation.toUpperCase()}`)
+          if (report.defects.length > 0) {
+            console.log(`\nIdentified Defect Groups:`)
+            report.defects.forEach((d, idx) => {
+              console.log(`${idx + 1}. [${d.signalKind.toUpperCase()}] ${d.title} (Count: ${d.count})`)
+              console.log(`   Suggested Target: ${d.suggestedTarget}`)
+              console.log(`   Action: ${d.suggestedAction}`)
+            })
+          } else {
+            console.log(`✅ No defect patterns detected. Delivery pipeline is stable.`)
+          }
+          break
+        }
+        case 'evolve': {
+          console.log(`🧬 [Cronus RSI] Running autonomous evolution cycle in: ${targetDir}`)
+          const result = await rsiEngine.evolve(targetDir)
+          console.log(`Triage Status: ${result.report.recommendation.toUpperCase()} (${result.report.signals.length} signals)`)
+          if (!result.proposal) {
+            console.log(`✅ System is clean and stable. No evolution proposal required.`)
+          } else {
+            console.log(`\n--- Evolution Proposal Formulated ---`)
+            console.log(`Proposal ID: ${result.proposal.id} (Version: v${result.proposal.version})`)
+            console.log(`Title: ${result.proposal.title}`)
+            console.log(`Target: ${result.proposal.target}`)
+            console.log(`Replay Status: ${result.proposal.status.toUpperCase()}`)
+            console.log(`Replay Notes: ${result.proposal.replayNotes}`)
+            if (result.decisionCard) {
+              console.log(`\n${result.decisionCard.formattedMarkdown}\n`)
+              console.log(`To apply this proposal, run: cronus rsi apply ${result.proposal.id} ${targetDir}`)
+            }
+          }
+          break
+        }
+        case 'apply': {
+          const proposalId = args[2]
+          const applyTargetDir = path.resolve(process.cwd(), args[3] || '.')
+          if (!proposalId) {
+            console.error(`❌ Usage: cronus rsi apply <proposalId> [targetDir]`)
+            process.exit(1)
+          }
+          console.log(`⚡ [Cronus RSI] Applying proposal ${proposalId} in: ${applyTargetDir}`)
+          const res = rsiEngine.applyProposal(applyTargetDir, proposalId)
+          console.log(`✅ ${res.message}`)
+          break
+        }
+        case 'rollback': {
+          const toVerArg = args[2] && !isNaN(Number(args[2])) ? Number(args[2]) : undefined
+          const rbTargetDir = path.resolve(process.cwd(), (toVerArg !== undefined ? args[3] : args[2]) || '.')
+          console.log(`⏪ [Cronus RSI] Rolling back RSI revision in: ${rbTargetDir}`)
+          const res = rsiEngine.rollback(rbTargetDir, toVerArg)
+          if (res.success) {
+            console.log(`✅ ${res.message}`)
+          } else {
+            console.log(`⚠️  ${res.message}`)
+          }
+          break
+        }
+        default:
+          console.log(`
+Usage: cronus rsi <subcommand> [args]
+
+Subcommands:
+  status [targetDir]                  View current RSI version, defect health and proposals
+  triage [targetDir]                  Analyze historical delivery failure traces and defects
+  evolve [targetDir]                  Run complete evolution cycle: triage, propose, replay & card
+  apply <proposalId> [targetDir]      Apply an approved evolution proposal
+  rollback [version] [targetDir]      Revert to previous RSI revision snapshot
+`)
+          break
+      }
+      break
+    }
+
     case 'help':
     default:
       console.log(`
@@ -337,6 +427,7 @@ Usage:
   cronus status [targetDir]              Inspect project overview, routes, audit & signoff status
   cronus config [targetDir]              View active Cronus configuration and settings
   cronus history [targetDir]             View delivery velocity, pass rate, and execution history
+  cronus rsi [status|triage|evolve|apply|rollback] Recursive Self-Improvement closed-loop engine
   cronus watch [targetDir] [--fix]       Continuous verification watch mode (optional auto-fix)
   cronus ci [targetDir]                  Strict headless CI quality gate (GitHub Actions/GitLab)
   cronus ground [targetDir]              Execute Gate 1: AST scan & architecture topology
