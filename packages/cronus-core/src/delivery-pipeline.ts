@@ -10,8 +10,9 @@ import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
 import { CronusCiRunner } from './ci.js'
 import { SpecFreshnessEngine, SpecFingerprint, FreshnessVerificationResult } from './spec-freshness.js'
-import { AdversarialReviewEngine, PlanReviewResult, CodeReviewVerdict } from './adversarial-review.js'
+import { AdversarialReviewEngine, PlanReviewResult, CodeReviewVerdict, ReviewMethodology } from './adversarial-review.js'
 import { DecisionCardGenerator, DecisionCard } from './decision-cards.js'
+import { decomposePrd, DecomposedPrd, heuristicDecompose } from './prd-decomposer.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -91,6 +92,8 @@ export interface FullDeliveryResult {
   decisionCard?: DecisionCard
   finalState?: DeliveryPipelineLifecycleState
   stateHistory?: readonly StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>[]
+  decomposedPrd?: DecomposedPrd
+  specContractPath?: string
 }
 
 export class DeliveryPipeline {
@@ -116,7 +119,10 @@ export class DeliveryPipeline {
    * Gate 2: Task Decomposition & ADR
    * Formulates architecture decision records and vertical slice task DAG.
    */
-  async executeGate2(goal: string, context: { targetDir?: string; summary?: string } = {}): Promise<Gate2Result> {
+  async executeGate2(
+    goal: string,
+    context: { targetDir?: string; summary?: string; prdContent?: string; decomposedPrd?: DecomposedPrd } = {}
+  ): Promise<Gate2Result> {
     const adrTitle = `ADR: Architecture & Implementation Strategy for ${goal}`
     const adrContent = [
       `# ${adrTitle}`,
@@ -131,32 +137,46 @@ export class DeliveryPipeline {
       `- Clean client signoff package produced upon Gate 4 passing.`
     ].join('\n')
 
-    const tasks: Gate2Task[] = [
-      {
-        id: 'slice-1-core',
-        title: `Implement core domain logic for ${goal}`,
+    const decomposed = context.decomposedPrd || (context.prdContent ? heuristicDecompose(context.prdContent) : undefined)
+    let tasks: Gate2Task[]
+
+    if (decomposed && decomposed.acceptanceCriteria.length > 0) {
+      tasks = decomposed.acceptanceCriteria.map((ac, idx) => ({
+        id: `slice-${idx + 1}-${ac.id.toLowerCase()}`,
+        title: `${ac.title}: ${ac.description.slice(0, 60)}`,
         acceptanceCriteria: [
-          'Types declared without any escape hatches',
-          'Domain logic functional and pure where possible'
+          `[${ac.verifiableType}] ${ac.description}`,
+          ac.sourceQuote ? `Quote: "${ac.sourceQuote.slice(0, 50)}"` : 'Verified against specification'
         ]
-      },
-      {
-        id: 'slice-2-integration',
-        title: `Wire API endpoints and integration handlers for ${goal}`,
-        acceptanceCriteria: [
-          'Endpoints return typed responses',
-          'Error boundaries handle edge cases gracefully'
-        ]
-      },
-      {
-        id: 'slice-3-verify',
-        title: `Automate verification and client test coverage for ${goal}`,
-        acceptanceCriteria: [
-          '100% test passing rate',
-          'tsc --noEmit returns 0 errors'
-        ]
-      }
-    ]
+      }))
+    } else {
+      tasks = [
+        {
+          id: 'slice-1-core',
+          title: `Implement core domain logic for ${goal}`,
+          acceptanceCriteria: [
+            'Types declared without any escape hatches',
+            'Domain logic functional and pure where possible'
+          ]
+        },
+        {
+          id: 'slice-2-integration',
+          title: `Wire API endpoints and integration handlers for ${goal}`,
+          acceptanceCriteria: [
+            'Endpoints return typed responses',
+            'Error boundaries handle edge cases gracefully'
+          ]
+        },
+        {
+          id: 'slice-3-verify',
+          title: `Automate verification and client test coverage for ${goal}`,
+          acceptanceCriteria: [
+            '100% test passing rate',
+            'tsc --noEmit returns 0 errors'
+          ]
+        }
+      ]
+    }
 
     const roadmapMarkdown = [
       `# Delivery Roadmap for: ${goal}`,
@@ -434,6 +454,9 @@ export class DeliveryPipeline {
     synthesisSteps?: (() => void)[]
     autoRepair?: boolean
     maxRetries?: number
+    reviewMode?: ReviewMethodology
+    prdPath?: string
+    prdContent?: string
     onRepairIteration?: (iteration: number, message: string) => void
     onStateTransition?: (event: StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>) => void
   }): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
@@ -457,15 +480,39 @@ export class DeliveryPipeline {
       const gate1 = await this.executeGate1(targetDir, options.goal)
       const freshnessEngine = new SpecFreshnessEngine(this.ctx)
 
+      // PRD Specification Decomposition (if provided)
+      let prdContent = options.prdContent
+      if (!prdContent && options.prdPath) {
+        const fullPrdPath = path.resolve(targetDir, options.prdPath)
+        if (fs.existsSync(fullPrdPath)) {
+          prdContent = fs.readFileSync(fullPrdPath, 'utf-8')
+        }
+      }
+
+      let decomposedPrd: DecomposedPrd | undefined
+      let specContractPath: string | undefined
+      if (prdContent) {
+        decomposedPrd = await decomposePrd(prdContent, { llm: this.ctx.llm })
+        const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
+        fs.mkdirSync(evidenceDir, { recursive: true })
+        specContractPath = path.join(evidenceDir, 'spec-contract.json')
+        fs.writeFileSync(specContractPath, JSON.stringify(decomposedPrd, null, 2), 'utf-8')
+      }
+
       // Gate 2: Task Decomposition & ADR
       this.stateMachine.transition('planning', 'Executing Gate 2 Task Decomposition & ADR')
       const gate2 = await this.executeGate2(options.goal, {
         targetDir,
+        decomposedPrd,
         summary: `Grounding completed: ${gate1.report.scannedFilesCount} files scanned, ${gate1.report.routes.length} routes, ${gate1.report.types.length} types.`
       })
 
       const reviewEngine = new AdversarialReviewEngine(this.ctx)
-      const effectiveAcs = options.acceptanceCriteria ?? gate2.tasks.flatMap(t => t.acceptanceCriteria)
+      const effectiveAcs = options.acceptanceCriteria ?? (
+        decomposedPrd && decomposedPrd.acceptanceCriteria.length > 0
+          ? decomposedPrd.acceptanceCriteria.map(ac => `[${ac.id}] ${ac.title}: ${ac.description}`)
+          : gate2.tasks.flatMap(t => t.acceptanceCriteria)
+      )
       this.stateMachine.transition('reviewing', 'Checking plan coverage with heuristic review')
       const planReview = reviewEngine.reviewPlan(gate2, options.goal, effectiveAcs)
       gate2.planReview = planReview
@@ -487,6 +534,7 @@ export class DeliveryPipeline {
         this.recordDeliveryHistory(targetDir, options.goal, gate4, false)
         return {
           gate1, gate2, gate4, level, autoRepaired, planReview, codeReview, freshnessResult, ciReportPath,
+          decomposedPrd, specContractPath,
           success: false, terminalAction: state, decisionCard,
           finalState: this.stateMachine.state, stateHistory: this.stateMachine.getHistory()
         }
@@ -555,8 +603,16 @@ export class DeliveryPipeline {
       if (!checkFreshness()) return stop('Requirement drift after verification; reconciliation required', 'halted')
 
       if (level !== 'L1') {
-        this.stateMachine.transition('reviewing', 'Executing heuristic code review (not independent agents)')
-        codeReview = await reviewEngine.reviewCode(targetDir, gate4.diffSnapshot, effectiveAcs)
+        const reviewMode = options.reviewMode ?? config.review?.mode ?? 'heuristic'
+        const transitionMsg = reviewMode === 'heuristic'
+          ? 'Executing heuristic code review (not independent agents)'
+          : `Executing independent adversarial multi-angle subagent code review (${reviewMode})`
+        this.stateMachine.transition('reviewing', transitionMsg)
+        codeReview = await reviewEngine.reviewCode(targetDir, gate4.diffSnapshot, effectiveAcs, {
+          mode: reviewMode,
+          models: config.review?.models,
+          goal: options.goal
+        })
         if (!codeReview.passed || codeReview.hasBlockers || codeReview.findings.some(f => f.severity === 'blocker')) {
           return stop('Code review has unresolved blockers', 'halted', DecisionCardGenerator.createReviewImpasseCard({
             blockersCount: codeReview.findings.filter(f => f.severity === 'blocker').length,
@@ -586,6 +642,9 @@ export class DeliveryPipeline {
         const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
         fs.mkdirSync(evidenceDir, { recursive: true })
         prReadyPath = path.join(evidenceDir, 'PR_READY.md')
+        const reviewMethodLine = codeReview?.methodology && codeReview.methodology !== 'heuristic'
+          ? `- Review method: independent adversarial subagents (${codeReview.methodology}); angles: Requirement, Correctness, Security.`
+          : '- Review method: deterministic heuristics; not independent reviewer agents.'
         fs.writeFileSync(prReadyPath, [
           '# Pull Request Ready Summary',
           `\n**Goal:** ${options.goal}`,
@@ -594,7 +653,7 @@ export class DeliveryPipeline {
           '\n## Verification Proof',
           '- Gate 4 Verification: PASSED',
           `- Changed Files: ${gate4.diffSnapshot.files.length}`,
-          '- Review method: deterministic heuristics; not independent reviewer agents.',
+          reviewMethodLine,
           '- Acceptance outcomes: see criterion-specific PASS / FAIL / UNVERIFIED in signoff report.'
         ].join('\n'), 'utf-8')
       }
@@ -613,6 +672,8 @@ export class DeliveryPipeline {
         freshnessResult,
         planReview,
         codeReview,
+        decomposedPrd,
+        specContractPath,
         success: true,
         finalState: this.stateMachine.state,
         stateHistory: this.stateMachine.getHistory()

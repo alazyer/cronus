@@ -4,6 +4,7 @@ export type DecisionReason =
   | 'spec_drift'
   | 'destructive_action'
   | 'unmapped_ac'
+  | 'prd_ambiguity'
 
 export interface DecisionOption {
   id: string
@@ -210,6 +211,50 @@ export class DecisionCardGenerator {
           id: 'abort_and_lock',
           label: 'Abort Pipeline Immediately',
           description: 'Immediately terminate run and flag security incident in delivery history.'
+        }
+      ],
+      allowFreeform: true
+    }
+
+    return {
+      ...cardData,
+      formattedMarkdown: this.formatCardMarkdown(cardData)
+    }
+  }
+
+  /**
+   * Generates a Decision Card when a PRD ambiguity or open unknown cannot be resolved autonomously.
+   */
+  static createPrdAmbiguityCard(context: {
+    topic: string
+    question: string
+    impact: string
+    suggestedDefault?: string
+  }): DecisionCard {
+    const defaultVal = context.suggestedDefault || 'adopt engineering default'
+    const cardData: Omit<DecisionCard, 'formattedMarkdown'> = {
+      id: `decision-prd-${Date.now().toString(36)}`,
+      topic: `PRD Ambiguity: ${context.topic}`,
+      reason: 'prd_ambiguity',
+      situation: context.question,
+      impact: context.impact,
+      recommendedOptionId: 'adopt_default',
+      recommendationReason: `Safe conventional default: ${defaultVal}`,
+      options: [
+        {
+          id: 'adopt_default',
+          label: 'Adopt Recommended Default',
+          description: `Proceed with assumption: ${defaultVal}`
+        },
+        {
+          id: 'defer_scope',
+          label: 'Defer / Scope Out',
+          description: 'Mark this requirement as out of scope for the current delivery cycle.'
+        },
+        {
+          id: 'clarify_custom',
+          label: 'Provide Custom Decision',
+          description: 'Specify exact business rule in freeform input before proceeding.'
         }
       ],
       allowFreeform: true

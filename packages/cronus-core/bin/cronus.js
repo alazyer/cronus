@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativePluginCommand, PLUGIN_HELP } from '../dist/plugin-command.js'
@@ -15,6 +16,7 @@ import { DeliveryHistoryTracker } from '../dist/history.js'
 import { CronusCiRunner } from '../dist/ci.js'
 import { CronusWatcher } from '../dist/watcher.js'
 import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
+import { decomposePrd, formatPrdContractMarkdown } from '../dist/prd-decomposer.js'
 
 async function main() {
   const args = process.argv.slice(2)
@@ -156,15 +158,41 @@ async function main() {
     }
 
     case 'review': {
-      const targetDir = path.resolve(process.cwd(), args[1] || '.')
-      console.log(`🛡️  [Adversarial Review] Inspecting working tree in: ${targetDir}`)
+      const remainingArgs = args.slice(1).filter(a => !a.startsWith('--'))
+      const targetDir = path.resolve(process.cwd(), remainingArgs[0] || '.')
+      const useSubagents = args.includes('--subagents') || args.includes('--agents')
+      const useHybrid = args.includes('--hybrid')
+      const mode = useSubagents ? 'subagents' : (useHybrid ? 'hybrid' : 'heuristic')
+      console.log(`🛡️  [Adversarial Review] Inspecting working tree in: ${targetDir} (mode: ${mode})`)
       const diff = await kernel.evidence.captureSnapshot(targetDir)
       const reviewEngine = new AdversarialReviewEngine(kernel)
-      const verdict = await reviewEngine.reviewCode(targetDir, diff)
+      const verdict = await reviewEngine.reviewCode(targetDir, diff, [], { mode })
       console.log(verdict.summaryMarkdown)
       if (!verdict.passed || verdict.hasBlockers) {
         process.exit(1)
       }
+      break
+    }
+
+    case 'prd': {
+      const prdPath = args[1]
+      if (!prdPath) {
+        console.error('Usage: cronus prd <path-to-prd.md>')
+        process.exit(1)
+      }
+      const fullPath = path.resolve(process.cwd(), prdPath)
+      if (!fs.existsSync(fullPath)) {
+        console.error(`File not found: ${fullPath}`)
+        process.exit(1)
+      }
+      const raw = fs.readFileSync(fullPath, 'utf-8')
+      console.log(`📋 [PRD Decomposer] Analyzing specification from: ${prdPath}`)
+      const decomposed = await decomposePrd(raw, { llm: kernel.llm })
+      console.log(formatPrdContractMarkdown(decomposed))
+      const evidenceDir = path.resolve(process.cwd(), '.cronus-evidence')
+      fs.mkdirSync(evidenceDir, { recursive: true })
+      fs.writeFileSync(path.join(evidenceDir, 'spec-contract.json'), JSON.stringify(decomposed, null, 2), 'utf-8')
+      console.log(`\n💾 Saved contract to: .cronus-evidence/spec-contract.json`)
       break
     }
 
@@ -182,16 +210,19 @@ async function main() {
     }
 
     case 'run': {
-      const goal = args[1] || 'Autonomous Feature Delivery'
-      const targetDir = path.resolve(process.cwd(), args[2] || '.')
+      const nonFlagArgs = args.slice(1).filter(a => !a.startsWith('--'))
+      const goal = nonFlagArgs[0] || 'Autonomous Feature Delivery'
+      const targetDir = path.resolve(process.cwd(), nonFlagArgs[1] || '.')
       const autoRepair = args.includes('--fix')
       const levelArg = args.find(a => a.startsWith('--level='))?.split('=')[1] || (args.includes('--level') ? args[args.indexOf('--level') + 1] : undefined)
-      console.log(`🚀 [Full-Chain SDLC Loop] Starting delivery for: "${goal}" [Level: ${levelArg || 'Default'}]${autoRepair ? ' (with auto-repair)' : ''}`)
+      const prdArg = args.find(a => a.startsWith('--prd='))?.split('=')[1] || (args.includes('--prd') ? args[args.indexOf('--prd') + 1] : undefined)
+      console.log(`🚀 [Full-Chain SDLC Loop] Starting delivery for: "${goal}" [Level: ${levelArg || 'Default'}]${autoRepair ? ' (with auto-repair)' : ''}${prdArg ? ` (PRD: ${prdArg})` : ''}`)
       const result = await pipeline.runFullDeliveryLoop({
         goal,
         targetDir,
         level: levelArg,
         autoRepair,
+        prdPath: prdArg,
         onStateTransition: (event) => {
           console.log(`  🔄 [Lifecycle FSM] ${event.from} ➔ ${event.to}${event.reason ? ` (${event.reason})` : ''}`)
         },
@@ -203,6 +234,9 @@ async function main() {
       console.log(`Gate 1 Grounding: ${result.gate1.report.scannedFilesCount} files analyzed`)
       if (result.freshnessResult) {
         console.log(`Spec Freshness: ${result.freshnessResult.fresh ? 'FRESH ✅' : 'DRIFT DETECTED ⚠️'}`)
+      }
+      if (result.decomposedPrd) {
+        console.log(`PRD Decomposed ACs: ${result.decomposedPrd.acceptanceCriteria.length} extracted (${result.specContractPath})`)
       }
       console.log(`Gate 2 Tasks Planned: ${result.gate2.tasks.length} tasks`)
       if (result.planReview) {
@@ -308,13 +342,15 @@ Usage:
   cronus ground [targetDir]              Execute Gate 1: AST scan & architecture topology
   cronus diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
   cronus plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
+  cronus prd <file.md>                   Decompose PRD into structured AC contract & Decision Cards
   cronus audit [targetDir]               Execute Gate 3: Pre-flight secret & protected path audit
   cronus verify [targetDir]              Execute Gate 4: tsc, lint & test verification
+  cronus review [targetDir] [--subagents] Run heuristic or independent multi-model subagent review
   cronus fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop
   cronus dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
   cronus hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
   cronus signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
-  cronus run <goal> [targetDir] [--fix]  Execute complete 4-gate SDLC delivery loop
+  cronus run <goal> [targetDir] [--fix] [--prd=file] Execute complete 4-gate SDLC delivery loop
 `)
       break
   }
