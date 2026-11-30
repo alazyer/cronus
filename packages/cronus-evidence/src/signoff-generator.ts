@@ -103,7 +103,8 @@ export class SignoffGenerator {
     }
 
     if (options.diffSnapshot.rawDiff) {
-      lines.push(`\n### Git Diff Snapshot:`)
+      lines.push(`\n<details><summary><b>Git Diff Snapshot (${options.diffSnapshot.files.length} changed files)</b></summary>\n`)
+      lines.push(`### Git Diff Snapshot:`)
       lines.push('```diff')
       const diffLines = options.diffSnapshot.rawDiff.split('\n')
       // Cap at 200 lines to avoid overly massive reports
@@ -114,6 +115,7 @@ export class SignoffGenerator {
         lines.push(options.diffSnapshot.rawDiff)
       }
       lines.push('```')
+      lines.push('\n</details>')
     }
 
     lines.push(`\n---`)
