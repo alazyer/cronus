@@ -273,8 +273,16 @@ export class DeliveryPipeline {
     const affectedRoutes = intel.routes.filter(r => changedPaths.has(path.resolve(r.file)))
     const affectedTypes = intel.types.filter(t => changedPaths.has(path.resolve(t.file))).map(t => t.name)
 
+    let riskLevel = 'LOW 🟢'
+    if (affectedRoutes.length > 2 || affectedTypes.length > 5 || snapshot.files.length > 10) {
+      riskLevel = 'HIGH 🔴'
+    } else if (affectedRoutes.length > 0 || affectedTypes.length > 0 || snapshot.files.length > 3) {
+      riskLevel = 'MEDIUM 🟡'
+    }
+
     const summaryMarkdown = [
       `# Semantic AST Diff Analysis`,
+      `\n**Change Risk Level:** ${riskLevel}`,
       `\n**Changed Files (${snapshot.files.length}):**`,
       ...snapshot.files.map(f => `- \`${f.path}\` (${f.status}, +${f.insertions}/-${f.deletions})`),
       `\n**Impacted API Endpoints (${affectedRoutes.length}):**`,

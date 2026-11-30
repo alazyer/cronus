@@ -49,7 +49,9 @@ export class DecisionCardGenerator {
     })
 
     if (card.allowFreeform) {
-      lines.push(`\n_Or input your custom decision directly._`)
+      lines.push(`\n⌨️  **Quick Input:** Press \`1\`, \`2\`, \`3\` or type your custom decision directly.`)
+    } else {
+      lines.push(`\n⌨️  **Quick Input:** Select \`1\`, \`2\`, or \`3\`.`)
     }
 
     return lines.join('\n')

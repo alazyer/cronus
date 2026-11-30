@@ -278,6 +278,15 @@ export class RsiEvolutionEngine {
       }
     }
 
+    lines.push(`\n--- Next Recommended Action ---`)
+    if (pendingProposals.length > 0 && pendingProposals[0]) {
+      lines.push(`💡 Review or apply proposal: "cronus rsi apply ${pendingProposals[0].id}"`)
+    } else if (report.defects.length > 0) {
+      lines.push(`💡 Formulate new evolution proposal: "cronus rsi evolve"`)
+    } else {
+      lines.push(`💡 System is clean. Run "cronus rsi triage" periodically to monitor failure patterns.`)
+    }
+
     return lines.join('\n')
   }
 }

@@ -111,8 +111,13 @@ export class DeliveryHistoryTracker {
     lines.push(`📈 Cronus Delivery Velocity & Reliability Metrics`)
     lines.push(`=============================================================\n`)
 
+    const totalBars = 20
+    const filledBars = Math.round((summary.passRatePercent / 100) * totalBars)
+    const emptyBars = totalBars - filledBars
+    const progressBar = `[${'█'.repeat(filledBars)}${'░'.repeat(emptyBars)}]`
+
     lines.push(`Total Executions  : ${summary.totalRuns}`)
-    lines.push(`Success Rate      : ${summary.passRatePercent}% (${summary.passedRuns} passed, ${summary.failedRuns} failed)`)
+    lines.push(`Success Rate      : ${progressBar} ${summary.passRatePercent}% (${summary.passedRuns} passed, ${summary.failedRuns} failed)`)
     lines.push(`Average Latency   : ${summary.avgDurationMs}ms`)
 
     if (summary.records.length === 0) {

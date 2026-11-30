@@ -320,8 +320,18 @@ export class CronusDoctor {
 
     if (report.failCount > 0) {
       lines.push('\n❌ Action Required: One or more critical environment checks failed.')
+      const criticalFixes = report.items.filter(i => i.recommendation && i.status === 'fail').map(i => i.recommendation)
+      if (criticalFixes.length > 0) {
+        lines.push('🚨 Critical Fixes Needed:')
+        criticalFixes.forEach(f => lines.push(`   • ${f}`))
+      }
     } else if (report.warnCount > 0) {
       lines.push('\n⚡ Ready with recommendations: Harness operational.')
+      const fixes = report.items.filter(i => i.recommendation && i.status === 'warn').map(i => i.recommendation)
+      if (fixes.length > 0) {
+        lines.push('💡 Quick Remediation Checklist:')
+        fixes.forEach(f => lines.push(`   • ${f}`))
+      }
     } else {
       lines.push('\n✨ Perfect Health: Workspace fully primed for autonomous Cronus delivery!')
     }

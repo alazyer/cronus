@@ -91,6 +91,17 @@ export class WorkspaceStatusInspector {
     lines.push(`📊 Cronus Workspace Status: ${status.projectName}`)
     lines.push(`📁 Path: ${status.targetDir}`)
     lines.push(`🎚️  Autonomy Level: ${status.autonomyLevelTitle ?? status.autonomyLevel ?? 'L3'}`)
+
+    // Overall health badge
+    let healthBadge = '🟢 READY'
+    if (!status.auditSafe) {
+      healthBadge = '🔴 BLOCKED (Audit issues present)'
+    } else if (status.uncommittedFilesCount > 0) {
+      healthBadge = `🟡 IN PROGRESS (${status.uncommittedFilesCount} uncommitted changes)`
+    } else if (!status.lastSignoffPassed) {
+      healthBadge = '🟡 PENDING SIGNOFF'
+    }
+    lines.push(`🚦 Workspace Health: ${healthBadge}`)
     lines.push(`=============================================================\n`)
 
     lines.push(`🏗️  Frameworks Detected : ${status.frameworks.length > 0 ? status.frameworks.join(', ') : 'Node.js / Pure TS'}`)
@@ -110,6 +121,18 @@ export class WorkspaceStatusInspector {
       lines.push(`📦 Last Signoff        : ${icon} (${status.lastSignoffTime})`)
     } else {
       lines.push(`📦 Last Signoff        : No delivery signoff found (Run "cronus signoff <goal>")`)
+    }
+
+    // Proactive next step guidance
+    lines.push(`\n--- Next Step ---`)
+    if (!status.auditSafe) {
+      lines.push(`💡 Recommended Action : Run "cronus audit" to review and resolve security/path issues.`)
+    } else if (status.uncommittedFilesCount > 0) {
+      lines.push(`💡 Recommended Action : Run "cronus v" to verify changes or "cronus diff" to inspect AST impact.`)
+    } else if (!status.gitHookActive) {
+      lines.push(`💡 Recommended Action : Run "cronus hook install pre-push" to safeguard remote pushes.`)
+    } else {
+      lines.push(`💡 Recommended Action : Workspace clean. Run "cronus run <goal>" or "cronus signoff <goal>" to deliver.`)
     }
 
     return lines.join('\n')

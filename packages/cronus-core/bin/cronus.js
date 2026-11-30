@@ -22,7 +22,18 @@ import { RsiEvolutionEngine } from '../dist/rsi/index.js'
 
 async function main() {
   const args = process.argv.slice(2)
-  const command = args[0] || 'help'
+  const rawCommand = args[0] || 'help'
+  // Support user-friendly aliases
+  const aliasMap = {
+    s: 'status',
+    d: 'doctor',
+    v: 'verify',
+    p: 'plugin',
+    h: 'help',
+    '-h': 'help',
+    '--help': 'help'
+  }
+  const command = aliasMap[rawCommand] || rawCommand
 
   if (command === 'plugin') {
     if (!args[1] || args[1] === 'help' || args[1] === '--help') {
@@ -421,27 +432,37 @@ Subcommands:
 Cronus SDLC Harness CLI (Cordis Micro-Kernel)
 
 Usage:
-  cronus plugin help                    Native Pi/DSH/OpenCode install, uninstall and doctor
-  cronus init [targetDir]                Initialize Cronus config (cronus.config.json) & git hook
-  cronus doctor [targetDir]              Diagnose environment, runtime, VCS, and LLM readiness
-  cronus status [targetDir]              Inspect project overview, routes, audit & signoff status
-  cronus config [targetDir]              View active Cronus configuration and settings
-  cronus history [targetDir]             View delivery velocity, pass rate, and execution history
-  cronus rsi [status|triage|evolve|apply|rollback] Recursive Self-Improvement closed-loop engine
-  cronus watch [targetDir] [--fix]       Continuous verification watch mode (optional auto-fix)
-  cronus ci [targetDir]                  Strict headless CI quality gate (GitHub Actions/GitLab)
-  cronus ground [targetDir]              Execute Gate 1: AST scan & architecture topology
-  cronus diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
-  cronus plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
-  cronus prd <file.md>                   Decompose PRD into structured AC contract & Decision Cards
-  cronus audit [targetDir]               Execute Gate 3: Pre-flight secret & protected path audit
-  cronus verify [targetDir]              Execute Gate 4: tsc, lint & test verification
-  cronus review [targetDir] [--subagents] Run heuristic or independent multi-model subagent review
-  cronus fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop
-  cronus dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
-  cronus hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
-  cronus signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
-  cronus run <goal> [targetDir] [--fix] [--prd=file] Execute complete 4-gate SDLC delivery loop
+  cronus <command> [options]
+
+Core Delivery & Automation:
+  run <goal> [targetDir] [--fix] [--prd=file] Execute complete 4-gate SDLC delivery loop
+  plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
+  signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
+  fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop
+  rsi [status|triage|evolve]      Recursive Self-Improvement (RSI) closed-loop engine
+
+Inspection & Quality Gates:
+  status, s [targetDir]           Inspect project overview, routes, audit & signoff status
+  doctor, d [targetDir]           Diagnose environment, runtime, VCS, and LLM readiness
+  verify, v [targetDir]           Execute Gate 4: tsc, lint & test verification
+  audit [targetDir]               Execute Gate 3: Pre-flight secret & protected path audit
+  diff [targetDir]                Execute Semantic AST diff: map diff to routes & types
+  ground [targetDir]              Execute Gate 1: AST scan & architecture topology
+  ci [targetDir]                  Strict headless CI quality gate (GitHub Actions/GitLab)
+  watch [targetDir] [--fix]       Continuous verification watch mode (optional auto-fix)
+
+Configuration & Management:
+  init [targetDir]                Initialize Cronus config (cronus.config.json) & git hook
+  config [targetDir]              View active Cronus configuration and settings
+  history [targetDir]             View delivery velocity, pass rate, and execution history
+  dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
+  hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
+  plugin, p [install|uninstall|doctor] Native Pi/DSH/OpenCode/Copilot CLI plugin management
+  prd <file.md>                   Decompose PRD into structured AC contract & Decision Cards
+  review [targetDir]              Run heuristic or multi-model subagent review
+
+Aliases:
+  s -> status, d -> doctor, v -> verify, p -> plugin, h -> help
 `)
       break
   }

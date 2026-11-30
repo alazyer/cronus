@@ -176,10 +176,15 @@ export function nativePluginCommand(
   if (!hostVersion) issues.push('Host version probe failed or executable is missing; inspect the native host separately')
   else if (hostVersion !== pins[options.host]) issues.push(`Unsupported host version ${hostVersion}; expected exact pin ${pins[options.host]}`)
   if (!runtimeCompatible(options.host)) issues.push(`Current Node ${process.versions.node} is unsupported; Cronus does not upgrade it`)
+  const remediation = !installed
+    ? `cronus plugin install ${options.host} --apply`
+    : updateAvailable
+      ? `cronus plugin install ${options.host} --apply`
+      : undefined
   return {
     ...base, action: 'doctor' as const, ok: issues.length === 0, installed, updateAvailable,
     hostVersion: hostVersion ?? null, nodeVersion: process.versions.node,
     assurance: 'Filesystem ownership and exact CLI version only; live hook behavior is not probed',
-    files: target.targets, issues
+    files: target.targets, issues, ...(remediation ? { remediation } : {})
   }
 }
