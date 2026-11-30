@@ -22,6 +22,7 @@ export interface TurnAuditInput {
 export interface TurnAuditResult {
   safe: boolean
   issues: string[]
+  hints?: string[]
   sanitizedContent?: string
 }
 
@@ -84,11 +85,13 @@ export class CronusGuardService extends Service {
 
   auditTurn(input: TurnAuditInput): TurnAuditResult {
     const issues: string[] = []
+    const hints: string[] = []
 
     if (input.command) {
       const cmdResult = this.commandGate.check(input.command)
       if (!cmdResult.allowed) {
         issues.push(`Command rejected: ${cmdResult.reason}`)
+        hints.push('Use non-destructive alternatives (e.g. git stash, targeted clean, or isolated testing).')
       }
     }
 
@@ -96,6 +99,7 @@ export class CronusGuardService extends Service {
       for (const p of input.paths) {
         if (this.pathProtector.isProtected(p)) {
           issues.push(`Access to protected path rejected: ${p}`)
+          hints.push(`Keep configuration in test mock files or .env.example instead of modifying "${p}".`)
         }
       }
     }
@@ -106,12 +110,14 @@ export class CronusGuardService extends Service {
       if (redResult.redactedCount > 0) {
         issues.push(`Secrets detected and redacted (${redResult.redactedCount} occurrences)`)
         sanitizedContent = redResult.text
+        hints.push('Inject secrets via environment variables at runtime instead of hardcoding tokens in source.')
       }
     }
 
     return {
       safe: issues.length === 0,
       issues,
+      hints: hints.length > 0 ? hints : undefined,
       sanitizedContent
     }
   }
