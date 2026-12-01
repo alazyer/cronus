@@ -121,6 +121,12 @@ export class CronusGuardService extends Service {
       sanitizedContent
     }
   }
+
+  summarizeAudit(audit: TurnAuditResult): string {
+    if (audit.safe) return 'Audit: SAFE ✅ No violations detected.'
+    const issueList = audit.issues.join('; ')
+    return `Audit: BLOCKED ❌ (${audit.issues.length} issue(s): ${issueList})`
+  }
 }
 
 export default CronusGuardService

@@ -53,6 +53,11 @@ export class CronusRepoIntelService extends Service {
   generateTopologyMarkdown(report: ProjectIntelReport, projectRoot?: string): string {
     return this.scanner.generateTopologyMarkdown(report, projectRoot)
   }
+
+  filterRoutesByMethod(routes: RouteEndpoint[], method: string): RouteEndpoint[] {
+    const target = method.toUpperCase()
+    return routes.filter(r => r.method.toUpperCase() === target)
+  }
 }
 
 export default CronusRepoIntelService

@@ -26,6 +26,11 @@ export class PathProtector {
     return this.patterns.some(pattern => pattern.test(normalized))
   }
 
+  matchesPattern(path: string): RegExp | undefined {
+    const normalized = path.replace(/\\/g, '/')
+    return this.patterns.find(pattern => pattern.test(normalized))
+  }
+
   assertAllowed(path: string): void {
     const normalized = path.replace(/\\/g, '/')
     for (const pattern of this.patterns) {

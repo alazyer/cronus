@@ -31,6 +31,10 @@ export interface AcceptanceCriterionEvidence {
 }
 
 export class SignoffGenerator {
+  static formatSignoffBadge(passed: boolean): string {
+    return passed ? '🟢 PASSED & VERIFIED' : '🔴 VERIFICATION FAILED'
+  }
+
   generateReportMarkdown(options: SignoffOptions): string {
     const lines: string[] = []
     const now = new Date().toISOString()

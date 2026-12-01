@@ -54,6 +54,19 @@ export class CronusSelfVerifierService extends Service {
   formatAgentFeedback(tsDiagnostics: TsDiagnostic[], testFailures: TestFailure[]): string {
     return this.parser.formatAgentFeedback(tsDiagnostics, testFailures)
   }
+
+  formatStageSummary(report: VerificationReport): string {
+    const lines = [
+      `| Stage | Status | Duration |`,
+      `| :--- | :--- | :--- |`
+    ]
+    for (const [stage, res] of Object.entries(report.stages)) {
+      if (res) {
+        lines.push(`| ${stage} | ${res.passed ? 'PASS ✅' : 'FAIL ❌'} | ${res.durationMs}ms |`)
+      }
+    }
+    return lines.join('\n')
+  }
 }
 
 export default CronusSelfVerifierService
