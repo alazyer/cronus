@@ -175,4 +175,8 @@ export class SpecFreshnessEngine {
       summary: summaryParts.join('\n')
     }
   }
+
+  isTargetFresh(targetDir: string = process.cwd(), baseline: SpecFingerprint): boolean {
+    return this.verifyFreshness(targetDir, baseline).fresh
+  }
 }

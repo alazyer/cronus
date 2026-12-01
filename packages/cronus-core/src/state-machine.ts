@@ -66,6 +66,15 @@ export class StateMachine<TState extends string, TContext = unknown> {
     return allowed ? allowed.includes(nextState) : false
   }
 
+  getAvailableTransitions(): readonly TState[] {
+    return this.allowedTransitions[this.currentState] || []
+  }
+
+  isTerminal(): boolean {
+    const next = this.getAvailableTransitions()
+    return next.length === 0 || next.every(s => s === 'idle')
+  }
+
   transition(
     to: TState,
     reasonOrMessage?: string,
@@ -143,6 +152,10 @@ export interface DeliveryPipelineLifecycleContext {
   autoRepaired?: boolean
   error?: string
   haltReason?: string
+}
+
+export function isDeliveryPipelineTerminal(state: DeliveryPipelineLifecycleState): boolean {
+  return ['completed', 'failed', 'halted'].includes(state)
 }
 
 export function createDeliveryPipelineStateMachine(

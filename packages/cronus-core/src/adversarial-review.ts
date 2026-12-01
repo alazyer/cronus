@@ -604,3 +604,8 @@ export class AdversarialReviewEngine {
     return summaryParts.join('\n')
   }
 }
+
+export function isReviewClean(verdict: CodeReviewVerdict): boolean {
+  return verdict.passed && !verdict.hasBlockers
+}
+

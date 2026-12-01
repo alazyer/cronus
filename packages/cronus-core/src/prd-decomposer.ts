@@ -238,6 +238,16 @@ export function toDecisionCards(decomposed: DecomposedPrd): DecisionCard[] {
   )
 }
 
+export function countAcceptanceCriteria(prd: DecomposedPrd): { total: number; machineTestable: number; reviewVerifiable: number } {
+  const machineTestable = prd.acceptanceCriteria.filter(ac => ac.verifiableType === 'machine-testable').length
+  const reviewVerifiable = prd.acceptanceCriteria.length - machineTestable
+  return {
+    total: prd.acceptanceCriteria.length,
+    machineTestable,
+    reviewVerifiable
+  }
+}
+
 /**
  * Formats decomposed specification contract into clean Markdown evidence.
  */
