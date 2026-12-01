@@ -127,6 +127,7 @@ export interface NativeStatus {
   outcome: NativeOutcome
   success: boolean
   level: NativeLevel
+  summary?: string
   achieved?: 'local_verified' | 'review_completed'
   inputDigest?: string
   finalArtifact?: string

@@ -32,6 +32,7 @@ export interface CheckObservation {
   output: string
   cancelled?: boolean
   commandUnchanged?: boolean
+  durationMs?: number
 }
 
 export interface HostToolAction {
@@ -654,6 +655,9 @@ export class NativeDelivery {
       passed: observation.passed, cancelled: observation.cancelled ?? false,
       output: redact(observation.output), observedBy: state.host
     })
+    if (observation.durationMs !== undefined) {
+      check.durationMs = observation.durationMs
+    }
     if (state.outcome === 'cancelling' || observation.cancelled) {
       check.status = 'cancelled'
       if (!state.checks.some(c => c.status === 'running')) state.outcome = 'cancelled'
@@ -940,8 +944,10 @@ export class NativeDelivery {
         next.push(`Resolve blocker: ${blocker}`)
       }
     }
+    const passedCount = checks.filter(c => c.status === 'passed').length
+    const summary = `${state.stage}:${state.outcome} [${state.level}] checks=${passedCount}/${checks.length} success=${success}`
     return {
-      runId: state.id, revision: state.revision, stage: state.stage,
+      runId: state.id, revision: state.revision, stage: state.stage, summary,
       outcome: state.outcome === 'completed' && !success ? 'blocked' : state.outcome,
       success, level: state.level, inputDigest: currentDigest, checks, criteria, next,
       ...(state.activation ? { activation: state.activation } : {}),

@@ -53,7 +53,7 @@ export const NATIVE_TOOLS = [
 export class NativeSession {
   private delivery: NativeDelivery | undefined
   private managed = false
-  private readonly claimed = new Map<string, { command: string; cwd: string }>()
+  private readonly claimed = new Map<string, { command: string; cwd: string; startedAt: number }>()
   private knowledgeStore: KnowledgeStore | undefined
   private maintenance: KnowledgeSource | undefined
 
@@ -91,7 +91,15 @@ export class NativeSession {
 
   /** Requires native human authority, never a model's claimed approval. */
   humanCommand(text: string): NativeControlResult {
-    const [command = 'status', ...args] = text.trim() ? text.trim().split(/\s+/) : ['status']
+    const [rawCommand = 'status', ...args] = text.trim() ? text.trim().split(/\s+/) : ['status']
+    const aliasMap: Record<string, string> = {
+      s: 'status',
+      h: 'help',
+      r: 'resume',
+      c: 'cancel',
+      a: 'approve'
+    }
+    const command = aliasMap[rawCommand] ?? rawCommand
     const kernel = this.kernel()
     switch (command) {
       case 'knowledge':
@@ -354,7 +362,7 @@ export class NativeSession {
     if (action.kind === 'shell' && action.command) {
       const cwd = action.cwd ?? kernel.root
       if (kernel.claimCheck(invocationId, action.command, cwd)) {
-        this.claimed.set(invocationId, { command: action.command, cwd })
+        this.claimed.set(invocationId, { command: action.command, cwd, startedAt: Date.now() })
       }
     }
     return denied
@@ -365,7 +373,8 @@ export class NativeSession {
     if (!claimed) return undefined
     const changed = result.observedCommand !== undefined && result.observedCommand !== claimed.command
     const status = this.kernel().observeCheck({
-      invocationId, ...claimed, ...result,
+      invocationId, command: claimed.command, cwd: claimed.cwd, ...result,
+      durationMs: Math.max(0, Date.now() - claimed.startedAt),
       commandUnchanged: !changed,
       passed: result.passed && !changed,
       output: changed ? 'Native command mutated after authorization; original check not verified\n' + result.output : result.output

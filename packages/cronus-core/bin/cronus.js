@@ -279,11 +279,18 @@ async function main() {
     }
 
     case 'doctor': {
-      const targetDir = path.resolve(process.cwd(), args[1] || '.')
-      console.log(`🩺 [Cronus Doctor] Running environment and toolchain diagnosis in: ${targetDir}`)
+      const isJson = args.includes('--json')
+      const targetDir = path.resolve(process.cwd(), args.filter(a => a !== '--json')[1] || '.')
+      if (!isJson) {
+        console.log(`🩺 [Cronus Doctor] Running environment and toolchain diagnosis in: ${targetDir}`)
+      }
       const doctor = new CronusDoctor(kernel)
       const report = await doctor.diagnose(targetDir)
-      console.log(doctor.formatReport(report))
+      if (isJson) {
+        console.log(JSON.stringify(report, null, 2))
+      } else {
+        console.log(doctor.formatReport(report))
+      }
       if (report.failCount > 0) {
         process.exit(1)
       }
@@ -291,10 +298,15 @@ async function main() {
     }
 
     case 'status': {
-      const targetDir = path.resolve(process.cwd(), args[1] || '.')
+      const isJson = args.includes('--json')
+      const targetDir = path.resolve(process.cwd(), args.filter(a => a !== '--json')[1] || '.')
       const inspector = new WorkspaceStatusInspector(kernel)
       const status = await inspector.inspect(targetDir)
-      console.log(inspector.formatStatus(status))
+      if (isJson) {
+        console.log(JSON.stringify(status, null, 2))
+      } else {
+        console.log(inspector.formatStatus(status))
+      }
       break
     }
 

@@ -1014,6 +1014,9 @@ var NativeDelivery = class {
       output: redact(observation.output),
       observedBy: state.host
     });
+    if (observation.durationMs !== void 0) {
+      check.durationMs = observation.durationMs;
+    }
     if (state.outcome === "cancelling" || observation.cancelled) {
       check.status = "cancelled";
       if (!state.checks.some((c) => c.status === "running"))
@@ -1322,10 +1325,13 @@ var NativeDelivery = class {
         next.push(`Resolve blocker: ${blocker}`);
       }
     }
+    const passedCount = checks.filter((c) => c.status === "passed").length;
+    const summary = `${state.stage}:${state.outcome} [${state.level}] checks=${passedCount}/${checks.length} success=${success}`;
     return {
       runId: state.id,
       revision: state.revision,
       stage: state.stage,
+      summary,
       outcome: state.outcome === "completed" && !success ? "blocked" : state.outcome,
       success,
       level: state.level,
@@ -1571,6 +1577,8 @@ function parseState2(value) {
       result.artifact = canonicalPath(check.artifact, "check artifact");
     if (check.reason !== void 0)
       result.reason = text(check.reason, "check reason");
+    if (check.durationMs !== void 0 && typeof check.durationMs === "number")
+      result.durationMs = check.durationMs;
     return result;
   });
   const reviews = array(v.reviews, "source reviews").map((item) => {
@@ -2314,7 +2322,15 @@ var NativeSession = class {
   }
   /** Requires native human authority, never a model's claimed approval. */
   humanCommand(text2) {
-    const [command2 = "status", ...args] = text2.trim() ? text2.trim().split(/\s+/) : ["status"];
+    const [rawCommand = "status", ...args] = text2.trim() ? text2.trim().split(/\s+/) : ["status"];
+    const aliasMap = {
+      s: "status",
+      h: "help",
+      r: "resume",
+      c: "cancel",
+      a: "approve"
+    };
+    const command2 = aliasMap[rawCommand] ?? rawCommand;
     const kernel = this.kernel();
     switch (command2) {
       case "knowledge":
@@ -2580,7 +2596,7 @@ var NativeSession = class {
     if (action.kind === "shell" && action.command) {
       const cwd = action.cwd ?? kernel.root;
       if (kernel.claimCheck(invocationId, action.command, cwd)) {
-        this.claimed.set(invocationId, { command: action.command, cwd });
+        this.claimed.set(invocationId, { command: action.command, cwd, startedAt: Date.now() });
       }
     }
     return denied;
@@ -2592,8 +2608,10 @@ var NativeSession = class {
     const changed = result.observedCommand !== void 0 && result.observedCommand !== claimed.command;
     const status = this.kernel().observeCheck({
       invocationId,
-      ...claimed,
+      command: claimed.command,
+      cwd: claimed.cwd,
       ...result,
+      durationMs: Math.max(0, Date.now() - claimed.startedAt),
       commandUnchanged: !changed,
       passed: result.passed && !changed,
       output: changed ? "Native command mutated after authorization; original check not verified\n" + result.output : result.output

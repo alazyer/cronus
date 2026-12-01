@@ -294,6 +294,17 @@ export class CronusDoctor {
       detail: 'Secret redaction and protected path enforcement active'
     })
 
+    // 10. Native Host Extensions / Spec
+    const nativeConfigPath = path.join(resolvedTarget, 'cronus.native.json')
+    if (fs.existsSync(nativeConfigPath)) {
+      items.push({
+        category: 'Native Host',
+        name: 'Native Delivery Spec',
+        status: 'ok',
+        detail: 'cronus.native.json detected (Copilot/Pi/OpenCode/DSH compatible)'
+      })
+    }
+
     const passedCount = items.filter(i => i.status === 'ok').length
     const warnCount = items.filter(i => i.status === 'warn').length
     const failCount = items.filter(i => i.status === 'fail').length

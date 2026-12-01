@@ -240,6 +240,7 @@ function parseState(value: unknown): NativeRunState {
     if (check.inputDigest !== undefined) result.inputDigest = hash(check.inputDigest, 'check input')
     if (check.artifact !== undefined) result.artifact = canonicalPath(check.artifact, 'check artifact')
     if (check.reason !== undefined) result.reason = text(check.reason, 'check reason')
+    if (check.durationMs !== undefined && typeof check.durationMs === 'number') result.durationMs = check.durationMs
     return result
   })
   const reviews = array(v.reviews, 'source reviews').map((item): NativeReview => {

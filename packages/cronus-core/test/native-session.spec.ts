@@ -84,5 +84,16 @@ it('supports /cronus help and formatNativeStatus helper', () => {
   expect(formatted).toContain('Run ID: cronus-help')
   expect(formatted).toContain('Stage: understand')
   expect(formatted).toContain('Next Actions:')
+
+  // Test aliases
+  const aliasHelp = session.humanCommand('h')
+  expect(aliasHelp.runId).toBe('cronus-help')
+
+  const started = session.humanCommand('start L1')
+  expect(started.summary).toBeDefined()
+  expect(started.summary).toContain('understand')
+
+  const aliasStatus = session.humanCommand('s')
+  expect(aliasStatus.runId).toBe(started.runId)
 })
 
