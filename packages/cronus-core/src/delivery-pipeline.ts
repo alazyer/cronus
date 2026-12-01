@@ -716,3 +716,10 @@ export class DeliveryPipeline {
   }
 }
 
+export function formatGateSummary(gate: number, name: string, ok: boolean, detail?: string): string {
+  const icon = ok ? '✅' : '❌'
+  const detailStr = detail ? ` - ${detail}` : ''
+  return `${icon} [Gate ${gate}: ${name}] ${ok ? 'PASSED' : 'FAILED'}${detailStr}`
+}
+
+

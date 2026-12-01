@@ -182,3 +182,8 @@ export function formatConfig(loaded: LoadedConfigResult): string {
     `| Protected Paths | \`${config.protectedPaths?.length ? config.protectedPaths.join(', ') : 'None'}\` |`
   ].join('\n')
 }
+
+export function hasCustomConfig(targetDir: string = process.cwd()): boolean {
+  return getCronusConfigPath(targetDir) !== null
+}
+

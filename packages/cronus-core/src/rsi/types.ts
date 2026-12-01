@@ -72,3 +72,12 @@ export interface RsiState {
   proposals: RsiProposal[]
   lastTriageAt?: string
 }
+
+export function isProposalActionable(proposal: RsiProposal): boolean {
+  return Boolean(
+    proposal.mutation.guardRules ||
+    proposal.mutation.promptGuidance ||
+    (proposal.mutation.additionalStages && proposal.mutation.additionalStages.length > 0)
+  )
+}
+

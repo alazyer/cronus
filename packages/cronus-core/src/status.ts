@@ -173,3 +173,9 @@ export class WorkspaceStatusInspector {
     return lines.join('\n')
   }
 }
+
+export function hasActiveSignoff(targetDir: string = process.cwd()): boolean {
+  const signoffPath = path.join(path.resolve(targetDir), '.cronus-evidence', 'DELIVERY_SIGNOFF.md')
+  return fs.existsSync(signoffPath)
+}
+

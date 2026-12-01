@@ -84,3 +84,8 @@ export class RsiReplayEngine {
     }
   }
 }
+
+export function isHoldoutPassing(result: ReplayResult): boolean {
+  return result.passed
+}
+
