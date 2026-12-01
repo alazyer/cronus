@@ -145,6 +145,10 @@ export class CronusCiRunner {
     }
   }
 
+  formatCiSummary(report: any): string {
+    return this.generateSummaryMarkdown(report)
+  }
+
   private generateSummaryMarkdown(report: any): string {
     return [
       `# Cronus SDLC Quality Gate Report`,

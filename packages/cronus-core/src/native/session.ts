@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { NativeDelivery, readNativePolicy } from './delivery.js'
 import type { HostToolAction } from './delivery.js'
@@ -423,5 +425,18 @@ export function formatNativeStatus(status: NativeStatus): string {
     }
   }
   return lines.join('\n')
+}
+
+export function isDeliveryRunActive(directory: string): boolean {
+  try {
+    const ownerFile = path.join(directory, '.cronus-evidence', 'control', 'writer', 'owner.json')
+    if (fs.existsSync(ownerFile)) {
+      const parsed = JSON.parse(fs.readFileSync(ownerFile, 'utf-8'))
+      return Boolean(parsed && !parsed.released)
+    }
+  } catch {
+    // ignore
+  }
+  return false
 }
 

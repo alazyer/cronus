@@ -60,6 +60,17 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
       expect(formatted).toContain('50%')
       expect(formatted).toContain('Feature 1')
       expect(formatted).toContain('Feature 2')
+
+      // Test getRunById and formatRun
+      const runId = records[0]!.id
+      const found = DeliveryHistoryTracker.getRunById(tempDir, runId)
+      expect(found).toBeDefined()
+      expect(found?.goal).toBe('Feature 1')
+
+      const runMd = DeliveryHistoryTracker.formatRun(found!)
+      expect(runMd).toContain(runId)
+      expect(runMd).toContain('Feature 1')
+      expect(runMd).toContain('PASSED ✅')
     })
   })
 

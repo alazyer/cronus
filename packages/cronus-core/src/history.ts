@@ -81,6 +81,31 @@ export class DeliveryHistoryTracker {
   }
 
   /**
+   * Retrieves a specific delivery run record by ID.
+   */
+  static getRunById(targetDir: string, runId: string): DeliveryRunRecord | undefined {
+    return this.getRecords(targetDir).find(r => r.id === runId)
+  }
+
+  /**
+   * Formats a single run record into Markdown.
+   */
+  static formatRun(record: DeliveryRunRecord): string {
+    const icon = record.passed ? 'PASSED ✅' : 'FAILED ❌'
+    return [
+      `### Delivery Run: \`${record.id}\``,
+      `- **Goal**: ${record.goal}`,
+      `- **Outcome**: ${icon}`,
+      `- **Timestamp**: ${record.timestamp}`,
+      `- **Duration**: ${record.totalDurationMs}ms`,
+      `- **TS Errors**: ${record.tsErrorsCount}`,
+      `- **Test Failures**: ${record.testFailuresCount}`,
+      ...(record.autoRepaired ? [`- **Auto-Repaired**: YES 🔧`] : []),
+      ...(record.changedFilesCount !== undefined ? [`- **Files Changed**: ${record.changedFilesCount}`] : [])
+    ].join('\n')
+  }
+
+  /**
    * Computes aggregate delivery performance metrics.
    */
   static getSummary(targetDir: string = process.cwd()): HistorySummary {

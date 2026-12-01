@@ -83,4 +83,16 @@ exit 0
       message: `No ${hookType} hook found at ${path.relative(targetDir, hookPath)}`
     }
   }
+
+  static isHookInstalled(
+    targetDir: string = process.cwd(),
+    hookType: 'pre-push' | 'pre-commit' = 'pre-push'
+  ): boolean {
+    try {
+      const hookPath = path.join(targetDir, '.git', 'hooks', hookType)
+      return fs.existsSync(hookPath) && fs.readFileSync(hookPath, 'utf-8').includes('cronus verify')
+    } catch {
+      return false
+    }
+  }
 }
