@@ -20,6 +20,7 @@ export interface WorkspaceStatus {
   lastSignoffPassed?: boolean
   gitHookActive: boolean
   pendingDecisionsCount?: number
+  activeRunId?: string
 }
 
 export class WorkspaceStatusInspector {
@@ -79,6 +80,20 @@ export class WorkspaceStatusInspector {
       }
     }
 
+    // 6. Active native delivery owner check
+    let activeRunId: string | undefined
+    const ownerFile = path.join(resolvedTarget, '.cronus-evidence', 'control', 'writer', 'owner.json')
+    if (fs.existsSync(ownerFile)) {
+      try {
+        const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf-8'))
+        if (owner && !owner.released && typeof owner.runId === 'string') {
+          activeRunId = owner.runId
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     return {
       projectName: config.name || path.basename(resolvedTarget),
       targetDir: resolvedTarget,
@@ -95,7 +110,8 @@ export class WorkspaceStatusInspector {
       lastSignoffTime,
       lastSignoffPassed,
       gitHookActive,
-      pendingDecisionsCount
+      pendingDecisionsCount,
+      activeRunId
     }
   }
 
@@ -137,6 +153,9 @@ export class WorkspaceStatusInspector {
       lines.push(`📦 Last Signoff        : ${icon} (${status.lastSignoffTime})`)
     } else {
       lines.push(`📦 Last Signoff        : No delivery signoff found (Run "cronus signoff <goal>")`)
+    }
+    if (status.activeRunId) {
+      lines.push(`🚀 Active Native Run   : ${status.activeRunId}`)
     }
 
     // Proactive next step guidance

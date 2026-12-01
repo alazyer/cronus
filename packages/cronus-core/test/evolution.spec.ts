@@ -6,6 +6,7 @@ import {
   DeliveryPipeline,
   loadCronusConfig,
   saveCronusConfig,
+  getCronusConfigPath,
   formatConfig,
   CronusDoctor,
   WorkspaceStatusInspector
@@ -45,6 +46,8 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
         expect(loaded.config.stages).toEqual(['typecheck'])
         expect(loaded.config.evidenceDir).toBe('.custom-evidence')
         expect(loaded.config.autoRepairMaxRetries).toBe(5)
+
+        expect(getCronusConfigPath(tempDir)).toBe(path.join(tempDir, 'cronus.config.json'))
 
         const md = formatConfig(loaded)
         expect(md).toContain('Acme Corp')

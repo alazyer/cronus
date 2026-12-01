@@ -404,7 +404,13 @@ export function formatNativeStatus(status: NativeStatus): string {
   ]
   if (status.checks.length > 0) {
     const passed = status.checks.filter(c => c.status === 'passed').length
-    lines.push(`Checks: ${passed}/${status.checks.length} passed`)
+    const pct = Math.round((passed / status.checks.length) * 100)
+    const filled = Math.round((passed / status.checks.length) * 10)
+    const bar = `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}] ${pct}%`
+    lines.push(`Checks: ${passed}/${status.checks.length} passed ${bar}`)
+  }
+  if (status.totalDurationMs !== undefined) {
+    lines.push(`Total Check Duration: ${status.totalDurationMs}ms`)
   }
   if (status.criteria.length > 0) {
     const satisfied = status.criteria.filter(c => c.outcome === 'passed').length

@@ -669,7 +669,7 @@ export class NativeDelivery {
     } else if (!observation.passed) {
       check.status = 'failed'
       state.outcome = 'failed'
-      state.blocker = `Check ${check.id} failed`
+      state.blocker = `Check ${check.id} failed (${definition.command})`
     } else {
       check.status = 'passed'
       if (state.checks.every(c => c.status === 'passed' && c.inputDigest === currentDigest)) {
@@ -945,11 +945,13 @@ export class NativeDelivery {
       }
     }
     const passedCount = checks.filter(c => c.status === 'passed').length
+    const totalDurationMs = checks.reduce((acc, c) => acc + (c.durationMs || 0), 0)
     const summary = `${state.stage}:${state.outcome} [${state.level}] checks=${passedCount}/${checks.length} success=${success}`
     return {
       runId: state.id, revision: state.revision, stage: state.stage, summary,
       outcome: state.outcome === 'completed' && !success ? 'blocked' : state.outcome,
       success, level: state.level, inputDigest: currentDigest, checks, criteria, next,
+      ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
       ...(state.activation ? { activation: state.activation } : {}),
       ...(blocker ? { blocker } : {}),
       ...(success ? { achieved: state.level === 'L1' ? 'local_verified' as const : 'review_completed' as const } : {}),

@@ -128,6 +128,7 @@ export interface NativeStatus {
   success: boolean
   level: NativeLevel
   summary?: string
+  totalDurationMs?: number
   achieved?: 'local_verified' | 'review_completed'
   inputDigest?: string
   finalArtifact?: string
