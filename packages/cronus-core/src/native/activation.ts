@@ -151,6 +151,13 @@ export function activationReady(activation: NativeActivation | undefined): boole
     && activation.probes.every(probe => probe.status === 'passed' && probe.artifact && probe.invocationId)
 }
 
+export function summarizeActivation(activation: NativeActivation): string {
+  const ready = activationReady(activation)
+  const probeStatus = activation.probes.map(p => `${p.id}:${p.status}`).join(', ')
+  const capStatus = activation.capabilities.map(c => `${c.name}:${c.status}`).join(', ')
+  return `Activation[${ready ? 'READY' : 'PENDING'}] probes=[${probeStatus}] capabilities=[${capStatus}]`
+}
+
 export function readInventoryOutput(output: string, nonce: string, root: string): { capturedAt: string; entries: NativeGitEntry[] } {
   const prefix = `CRONUS_ACTIVATION_V1:${nonce} `
   const frames = output.split('\n').filter(line => line.startsWith(prefix))

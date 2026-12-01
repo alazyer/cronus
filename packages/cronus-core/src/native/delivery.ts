@@ -933,6 +933,9 @@ export class NativeDelivery {
       }
       if (state.stage === 'review') next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`)
       if (state.stage === 'finalize' && !success) next.push('Finalize current evidence with cronus_finalize')
+      if (blocker && !next.some(n => n.includes('blocker') || n.includes('reconcile'))) {
+        next.push(`Resolve blocker: ${blocker}`)
+      }
     }
     return {
       runId: state.id, revision: state.revision, stage: state.stage,

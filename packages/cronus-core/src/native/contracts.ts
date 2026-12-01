@@ -144,8 +144,8 @@ export type NativeAction =
   | { kind: 'finalize'; operationId: string; expectedRevision: number }
 
 export class NativeDeliveryError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message)
+  constructor(readonly code: string, message: string, readonly hint?: string) {
+    super(hint ? `${message} (Hint: ${hint})` : message)
     this.name = 'NativeDeliveryError'
   }
 }

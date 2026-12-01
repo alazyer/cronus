@@ -156,8 +156,34 @@ export class NativeSession {
         this.maintenance = undefined
         return result
       }
+      case 'help':
+        return {
+          runId: 'cronus-help',
+          revision: 0,
+          stage: 'understand',
+          outcome: 'active',
+          success: false,
+          level: 'L1',
+          checks: [],
+          criteria: [],
+          next: [
+            '/cronus start L1|L2 [policy-path] - Begin a new managed delivery run',
+            '/cronus status - Inspect current authoritative delivery state',
+            '/cronus approve <revision> - Approve current implementation plan',
+            '/cronus approve-checks <revision> - Re-approve updated check scripts',
+            '/cronus review <dim> <pass|fail> <revision> <notes> - Record human/subagent review',
+            '/cronus reconcile <revision> - Acknowledge prior external side effects',
+            '/cronus resume - Resume an interrupted managed delivery run',
+            '/cronus release - Detach current run from active session control',
+            '/cronus cancel - Cancel active delivery run'
+          ]
+        }
       default:
-        throw new NativeDeliveryError('INVALID_COMMAND', 'Use start, status, approve, approve-checks, review, cancel, release, resume, reconcile or knowledge')
+        throw new NativeDeliveryError(
+          'INVALID_COMMAND',
+          'Use start, status, approve, approve-checks, review, cancel, release, resume, reconcile, knowledge or help',
+          'Run /cronus help to view available human commands and syntax'
+        )
     }
   }
 
