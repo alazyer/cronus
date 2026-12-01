@@ -366,3 +366,13 @@ export class CronusDoctor {
     return lines.join('\n')
   }
 }
+
+export function getDoctorScore(report: DoctorReport): { passed: number; warnings: number; failures: number; healthy: boolean } {
+  return {
+    passed: report.passedCount,
+    warnings: report.warnCount,
+    failures: report.failCount,
+    healthy: report.failCount === 0
+  }
+}
+

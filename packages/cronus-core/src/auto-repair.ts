@@ -236,3 +236,12 @@ export class AutoRepairEngine {
     }
   }
 }
+
+export function formatRepairSummary(result: AutoRepairResult): string {
+  const icon = result.fixed ? '✅' : '❌'
+  const filesList = result.repairedFiles.length > 0
+    ? `\nFiles modified: ${result.repairedFiles.join(', ')}`
+    : ''
+  return `${icon} Auto-Repair ${result.fixed ? 'Succeeded' : 'Failed'} (${result.iterations} iterations)${filesList}\nSummary: ${result.summary}`
+}
+

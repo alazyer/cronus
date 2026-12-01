@@ -109,6 +109,10 @@ export class CronusDashboardServer {
     })
   }
 
+  isRunning(): boolean {
+    return this.server !== null && this.server.listening
+  }
+
   private renderHtml(): string {
     return `<!DOCTYPE html>
 <html lang="en">

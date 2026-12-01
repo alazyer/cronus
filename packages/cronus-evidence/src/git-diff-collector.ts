@@ -123,3 +123,23 @@ export class GitDiffCollector {
     return files
   }
 }
+
+export function summarizeDiff(snapshot: GitDiffSnapshot): { totalFiles: number; additions: number; deletions: number; modified: number; added: number; deleted: number } {
+  let added = 0
+  let modified = 0
+  let deleted = 0
+  for (const f of snapshot.files) {
+    if (f.status === 'added' || f.status === 'untracked') added++
+    else if (f.status === 'deleted') deleted++
+    else modified++
+  }
+  return {
+    totalFiles: snapshot.files.length,
+    additions: snapshot.totalInsertions,
+    deletions: snapshot.totalDeletions,
+    added,
+    modified,
+    deleted
+  }
+}
+

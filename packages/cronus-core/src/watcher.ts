@@ -201,4 +201,9 @@ export class CronusWatcher {
     }
     console.log('🛑 [Cronus Watcher] Watcher stopped.')
   }
+
+  isWatching(): boolean {
+    return this.fsWatcher !== null
+  }
 }
+
