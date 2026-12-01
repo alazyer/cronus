@@ -48,7 +48,12 @@ export default function createCronusExtension(directory: string): CronusExtensio
     name: definition.name,
     description: definition.description + (definition.name === 'cronus_status'
       ? '\nCopilot CLI: /cronus commands are typed by the human directly into the chat input;'
-        + ' the model cannot issue or authorize them.\n' + NATIVE_WORKFLOW : ''),
+        + ' the model cannot issue or authorize them.\n' + NATIVE_WORKFLOW
+      : definition.name === 'cronus_plan'
+        ? '\nNote: Submitting a plan transitions the run to waiting for human approval (/cronus approve <rev>).'
+        : definition.name === 'cronus_verify'
+          ? '\nNote: Run each pending check command using the native shell tool at the worktree root.'
+          : ''),
     parameters: TOOL_PARAMETERS,
     skipPermission: true,
     handler: (args: unknown, invocation) => session(invocation.sessionId).tool(definition.name, args as never)

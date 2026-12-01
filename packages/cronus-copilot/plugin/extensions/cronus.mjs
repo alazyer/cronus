@@ -5,9 +5,11 @@ import path6 from "node:path";
 // packages/cronus-core/dist/native/contracts.js
 var NativeDeliveryError = class extends Error {
   code;
-  constructor(code, message) {
-    super(message);
+  hint;
+  constructor(code, message, hint) {
+    super(hint ? `${message} (Hint: ${hint})` : message);
     this.code = code;
+    this.hint = hint;
     this.name = "NativeDeliveryError";
   }
 };
@@ -1313,6 +1315,9 @@ var NativeDelivery = class {
         next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`);
       if (state.stage === "finalize" && !success)
         next.push("Finalize current evidence with cronus_finalize");
+      if (blocker && !next.some((n) => n.includes("blocker") || n.includes("reconcile"))) {
+        next.push(`Resolve blocker: ${blocker}`);
+      }
     }
     return {
       runId: state.id,
@@ -2377,8 +2382,30 @@ var NativeSession = class {
         this.maintenance = void 0;
         return result;
       }
+      case "help":
+        return {
+          runId: "cronus-help",
+          revision: 0,
+          stage: "understand",
+          outcome: "active",
+          success: false,
+          level: "L1",
+          checks: [],
+          criteria: [],
+          next: [
+            "/cronus start L1|L2 [policy-path] - Begin a new managed delivery run",
+            "/cronus status - Inspect current authoritative delivery state",
+            "/cronus approve <revision> - Approve current implementation plan",
+            "/cronus approve-checks <revision> - Re-approve updated check scripts",
+            "/cronus review <dim> <pass|fail> <revision> <notes> - Record human/subagent review",
+            "/cronus reconcile <revision> - Acknowledge prior external side effects",
+            "/cronus resume - Resume an interrupted managed delivery run",
+            "/cronus release - Detach current run from active session control",
+            "/cronus cancel - Cancel active delivery run"
+          ]
+        };
       default:
-        throw new NativeDeliveryError("INVALID_COMMAND", "Use start, status, approve, approve-checks, review, cancel, release, resume, reconcile or knowledge");
+        throw new NativeDeliveryError("INVALID_COMMAND", "Use start, status, approve, approve-checks, review, cancel, release, resume, reconcile, knowledge or help", "Run /cronus help to view available human commands and syntax");
     }
   }
   knowledge() {
@@ -2652,7 +2679,7 @@ function createCronusExtension(directory) {
   };
   const tools = NATIVE_TOOLS.map((definition) => ({
     name: definition.name,
-    description: definition.description + (definition.name === "cronus_status" ? "\nCopilot CLI: /cronus commands are typed by the human directly into the chat input; the model cannot issue or authorize them.\n" + NATIVE_WORKFLOW : ""),
+    description: definition.description + (definition.name === "cronus_status" ? "\nCopilot CLI: /cronus commands are typed by the human directly into the chat input; the model cannot issue or authorize them.\n" + NATIVE_WORKFLOW : definition.name === "cronus_plan" ? "\nNote: Submitting a plan transitions the run to waiting for human approval (/cronus approve <rev>)." : definition.name === "cronus_verify" ? "\nNote: Run each pending check command using the native shell tool at the worktree root." : ""),
     parameters: TOOL_PARAMETERS,
     skipPermission: true,
     handler: (args, invocation) => session(invocation.sessionId).tool(definition.name, args)
