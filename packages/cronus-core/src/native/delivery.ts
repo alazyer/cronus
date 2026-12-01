@@ -68,6 +68,9 @@ function parseState(value: unknown): NativeRunState {
     for (const key of ['invocationId', 'inputDigest', 'artifact', 'reason'] as const) {
       if (v[key] !== undefined) record[key] = requireString(v[key], key)
     }
+    if (v.durationMs !== undefined && typeof v.durationMs === 'number') {
+      record.durationMs = v.durationMs
+    }
     return record
   })
   const reviews = value.reviews.map((v: unknown): NativeReview => {

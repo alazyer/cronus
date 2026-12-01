@@ -41,6 +41,7 @@ export interface NativeCheckRecord {
   inputDigest?: string
   artifact?: string
   reason?: string
+  durationMs?: number
 }
 
 export interface NativeReview {

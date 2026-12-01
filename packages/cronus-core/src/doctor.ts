@@ -123,22 +123,38 @@ export class CronusDoctor {
         }
 
         let dirtyFiles = 0
+        let hasConflicts = false
         try {
           const statusOutput = execSync('git status --porcelain', {
             cwd: resolvedTarget,
             encoding: 'utf-8',
             stdio: ['ignore', 'pipe', 'ignore']
           }).trim()
-          dirtyFiles = statusOutput ? statusOutput.split('\n').filter(Boolean).length : 0
+          if (statusOutput) {
+            const lines = statusOutput.split('\n').filter(Boolean)
+            dirtyFiles = lines.length
+            hasConflicts = lines.some(l => l.startsWith('UU') || l.startsWith('AA') || l.startsWith('DD'))
+          }
         } catch {
           // ignore
         }
 
+        const isDetached = branch === 'HEAD (detached)'
+        if (hasConflicts) {
+          items.push({
+            category: 'VCS',
+            name: 'Git Merge Conflicts',
+            status: 'fail',
+            detail: 'Unresolved git merge conflicts detected in working tree',
+            recommendation: 'Resolve merge conflicts before initiating delivery verification'
+          })
+        }
         items.push({
           category: 'VCS',
           name: 'Git Repository',
-          status: 'ok',
-          detail: `Branch: ${branch}, Uncommitted changes: ${dirtyFiles} file(s)`
+          status: isDetached ? 'warn' : 'ok',
+          detail: `Branch: ${branch}, Uncommitted changes: ${dirtyFiles} file(s)`,
+          ...(isDetached ? { recommendation: 'Checkout a named branch before delivery' } : {})
         })
       } else {
         items.push({

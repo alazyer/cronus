@@ -386,3 +386,27 @@ export class NativeSession {
     this.managed = false
   }
 }
+
+export function formatNativeStatus(status: NativeStatus): string {
+  const lines: string[] = [
+    `Run ID: ${status.runId} (rev: ${status.revision})`,
+    `Stage: ${status.stage} | Outcome: ${status.outcome} | Level: ${status.level}`,
+    `Success: ${status.success ? 'YES ✅' : 'NO ❌'}`
+  ]
+  if (status.checks.length > 0) {
+    const passed = status.checks.filter(c => c.status === 'passed').length
+    lines.push(`Checks: ${passed}/${status.checks.length} passed`)
+  }
+  if (status.criteria.length > 0) {
+    const satisfied = status.criteria.filter(c => c.outcome === 'passed').length
+    lines.push(`Criteria: ${satisfied}/${status.criteria.length} passed`)
+  }
+  if (status.next.length > 0) {
+    lines.push(`Next Actions:`)
+    for (const action of status.next) {
+      lines.push(`  - ${action}`)
+    }
+  }
+  return lines.join('\n')
+}
+

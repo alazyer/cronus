@@ -314,5 +314,28 @@ export class DecisionCardGenerator {
       formattedMarkdown: this.formatCardMarkdown(cardData)
     }
   }
+
+  /**
+   * Renders a compact summary line for terminal logs or status output.
+   */
+  static renderSummary(card: DecisionCard): string {
+    return `[${card.id}] ${card.topic} -> Recommended: ${card.recommendedOptionId}`
+  }
+
+  /**
+   * Renders a Markdown table summarizing multiple decision cards.
+   */
+  static renderMarkdownTable(cards: DecisionCard[]): string {
+    if (cards.length === 0) return 'No pending decision cards.'
+    const lines = [
+      '| ID | Topic | Reason | Recommended Option |',
+      '| :--- | :--- | :--- | :--- |'
+    ]
+    for (const c of cards) {
+      lines.push(`| \`${c.id}\` | ${c.topic} | \`${c.reason}\` | **${c.recommendedOptionId}** |`)
+    }
+    return lines.join('\n')
+  }
 }
+
 

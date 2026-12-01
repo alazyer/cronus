@@ -57,4 +57,23 @@ describe('Cronus Structured Decision Card Engine', () => {
     expect(card.recommendedOptionId).toBe('deny_and_sanitize')
     expect(card.formattedMarkdown).toContain('Irreversible / Destructive Operation Intercepted')
   })
+
+  it('renders summary line and markdown table for decision cards', () => {
+    const card = DecisionCardGenerator.createSpecDriftCard({
+      driftedFiles: ['AGENTS.md'],
+      topologyDrifted: false
+    })
+
+    const summary = DecisionCardGenerator.renderSummary(card)
+    expect(summary).toContain(card.id)
+    expect(summary).toContain('re_ground_and_replan')
+
+    const emptyTable = DecisionCardGenerator.renderMarkdownTable([])
+    expect(emptyTable).toBe('No pending decision cards.')
+
+    const table = DecisionCardGenerator.renderMarkdownTable([card])
+    expect(table).toContain('| ID | Topic | Reason | Recommended Option |')
+    expect(table).toContain(card.id)
+    expect(table).toContain('re_ground_and_replan')
+  })
 })

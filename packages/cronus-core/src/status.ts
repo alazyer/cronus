@@ -19,6 +19,7 @@ export interface WorkspaceStatus {
   lastSignoffTime?: string
   lastSignoffPassed?: boolean
   gitHookActive: boolean
+  pendingDecisionsCount?: number
 }
 
 export class WorkspaceStatusInspector {
@@ -66,6 +67,18 @@ export class WorkspaceStatusInspector {
     const prePushHook = path.join(resolvedTarget, '.git', 'hooks', 'pre-push')
     const gitHookActive = fs.existsSync(prePushHook) && fs.readFileSync(prePushHook, 'utf-8').includes('cronus verify')
 
+    // 5. Decision cards check
+    let pendingDecisionsCount = 0
+    const decisionCardsFile = path.join(evidenceDir, 'decision-cards.json')
+    if (fs.existsSync(decisionCardsFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(decisionCardsFile, 'utf-8'))
+        if (Array.isArray(parsed)) pendingDecisionsCount = parsed.length
+      } catch {
+        // ignore
+      }
+    }
+
     return {
       projectName: config.name || path.basename(resolvedTarget),
       targetDir: resolvedTarget,
@@ -81,7 +94,8 @@ export class WorkspaceStatusInspector {
       uncommittedFilesCount: diff.files.length,
       lastSignoffTime,
       lastSignoffPassed,
-      gitHookActive
+      gitHookActive,
+      pendingDecisionsCount
     }
   }
 
@@ -96,6 +110,8 @@ export class WorkspaceStatusInspector {
     let healthBadge = '🟢 READY'
     if (!status.auditSafe) {
       healthBadge = '🔴 BLOCKED (Audit issues present)'
+    } else if ((status.pendingDecisionsCount ?? 0) > 0) {
+      healthBadge = `🟡 BLOCKED (${status.pendingDecisionsCount} pending decision card(s))`
     } else if (status.uncommittedFilesCount > 0) {
       healthBadge = `🟡 IN PROGRESS (${status.uncommittedFilesCount} uncommitted changes)`
     } else if (!status.lastSignoffPassed) {

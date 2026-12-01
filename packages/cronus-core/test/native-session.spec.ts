@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NativeSession } from '../src/native.js'
+import { NativeSession, formatNativeStatus } from '../src/native.js'
 import { activateSession } from './native-fixture.js'
 
 const roots: string[] = []
@@ -73,3 +73,16 @@ it('preserves an idle run on reload for explicit resume rather than cancelling i
   expect(reloaded.humanCommand('resume').activation?.capabilities.find(c => c.name === 'blocking-guard')?.status).toBe('pending')
   expect(reloaded.active).toBe(true)
 })
+
+it('supports /cronus help and formatNativeStatus helper', () => {
+  const session = setup()
+  const helpState = session.humanCommand('help')
+  expect(helpState.runId).toBe('cronus-help')
+  expect(helpState.next.length).toBeGreaterThan(0)
+
+  const formatted = formatNativeStatus(helpState)
+  expect(formatted).toContain('Run ID: cronus-help')
+  expect(formatted).toContain('Stage: understand')
+  expect(formatted).toContain('Next Actions:')
+})
+

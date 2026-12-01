@@ -410,6 +410,9 @@ function parseState(value) {
       if (v[key] !== void 0)
         record[key] = requireString(v[key], key);
     }
+    if (v.durationMs !== void 0 && typeof v.durationMs === "number") {
+      record.durationMs = v.durationMs;
+    }
     return record;
   });
   const reviews = value.reviews.map((v) => {
