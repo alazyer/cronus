@@ -174,3 +174,16 @@ export class RsiTriageEngine {
     return defects
   }
 }
+
+export function filterHighSeveritySignals(report: RsiTriageReport): RsiSignal[] {
+  return report.signals.filter(s => s.severity === 'high')
+}
+
+export function calculateDefectFrequency(defects: RsiDefectGroup[]): Record<string, number> {
+  const freq: Record<string, number> = {}
+  for (const d of defects) {
+    freq[d.signalKind] = (freq[d.signalKind] || 0) + d.count
+  }
+  return freq
+}
+

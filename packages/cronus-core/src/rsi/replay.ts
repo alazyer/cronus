@@ -89,3 +89,8 @@ export function isHoldoutPassing(result: ReplayResult): boolean {
   return result.passed
 }
 
+export function hasHoldoutViolations(result: ReplayResult): boolean {
+  return !result.passed || Boolean(result.blockedExistingFiles && result.blockedExistingFiles.length > 0)
+}
+
+

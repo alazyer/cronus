@@ -81,3 +81,12 @@ export function isProposalActionable(proposal: RsiProposal): boolean {
   )
 }
 
+export function isHighSeveritySignal(signal: RsiSignal): boolean {
+  return signal.severity === 'high'
+}
+
+export function isProposalTerminal(status: RsiProposal['status']): boolean {
+  return status === 'applied' || status === 'rejected' || status === 'rolled_back'
+}
+
+
