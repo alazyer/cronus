@@ -34,5 +34,32 @@ export async function createCronusKernel(config: HarnessConfig = {}): Promise<Cr
 }
 
 export const CRONUS_VERSION = '0.2.0'
-export const CRONUS_EVOLUTION_LEVEL = 50
+export const CRONUS_EVOLUTION_LEVEL = 100
+
+export function getKernelEvolutionBadge(level: number = CRONUS_EVOLUTION_LEVEL): string {
+  return `Cronus Kernel Level ${level} (Autonomous SDLC)`
+}
+
+export function isKernelEvolutionMilestone(level: number = CRONUS_EVOLUTION_LEVEL): boolean {
+  return level > 0 && level % 25 === 0
+}
+
+export function getServiceReadinessSummary(ctx: CronusKernelContext): Record<string, boolean> {
+  return {
+    guard: Boolean(ctx.guard),
+    verifier: Boolean(ctx.verifier),
+    intel: Boolean(ctx.intel),
+    evidence: Boolean(ctx.evidence),
+    llm: Boolean(ctx.llm)
+  }
+}
+
+export function getKernelReleaseInfo(): { version: string; evolutionLevel: number; channel: string } {
+  return {
+    version: CRONUS_VERSION,
+    evolutionLevel: CRONUS_EVOLUTION_LEVEL,
+    channel: 'stable'
+  }
+}
+
 
