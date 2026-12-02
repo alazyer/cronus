@@ -440,3 +440,20 @@ export function isDeliveryRunActive(directory: string): boolean {
   return false
 }
 
+export function getHumanCommandHelp(command: string): string | undefined {
+  const map: Record<string, string> = {
+    start: 'Start managed delivery loop with level L1/L2 and policy',
+    status: 'Inspect current delivery run status, stage, and checks',
+    approve: 'Approve current plan artifact by exact revision',
+    'approve-checks': 'Approve modified check scripts by exact revision',
+    verify: 'Request fresh verification checks',
+    reconcile: 'Reconcile interrupted execution side effects',
+    review: 'Record review verdict for requirement, correctness, or security',
+    cancel: 'Cancel active delivery run',
+    release: 'Release host ownership of delivery run',
+    resume: 'Resume previous delivery run'
+  }
+  return map[command.toLowerCase()]
+}
+
+

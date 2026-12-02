@@ -235,3 +235,8 @@ export function isTerminalOutcome(outcome: NativeOutcome): boolean {
   return outcome === 'completed' || outcome === 'failed' || outcome === 'cancelled'
 }
 
+export function isCheckTerminal(status: NativeCheckRecord['status']): boolean {
+  return status === 'passed' || status === 'failed' || status === 'cancelled'
+}
+
+

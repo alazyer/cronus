@@ -179,3 +179,8 @@ export function hasActiveSignoff(targetDir: string = process.cwd()): boolean {
   return fs.existsSync(signoffPath)
 }
 
+export function formatStatusJson(status: WorkspaceStatus): string {
+  return JSON.stringify(status, null, 2)
+}
+
+

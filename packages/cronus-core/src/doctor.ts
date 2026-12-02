@@ -376,3 +376,8 @@ export function getDoctorScore(report: DoctorReport): { passed: number; warnings
   }
 }
 
+export function hasCriticalFailures(report: DoctorReport): boolean {
+  return report.failCount > 0
+}
+
+

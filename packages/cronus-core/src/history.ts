@@ -167,3 +167,10 @@ export function getLatestRun(history: HistorySummary): DeliveryRunRecord | undef
   return history.records.length > 0 ? history.records[history.records.length - 1] : undefined
 }
 
+export function calculatePassRate(records: DeliveryRunRecord[]): number {
+  if (records.length === 0) return 100
+  const passed = records.filter(r => r.passed).length
+  return Math.round((passed / records.length) * 100)
+}
+
+
