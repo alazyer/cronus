@@ -295,3 +295,28 @@ export function formatPrdContractMarkdown(decomposed: DecomposedPrd): string {
 
   return lines.join('\n')
 }
+
+export function filterCriteriaByType(prd: DecomposedPrd, type: VerifiableType): AcceptanceCriterion[] {
+  return prd.acceptanceCriteria.filter(ac => ac.verifiableType === type)
+}
+
+export function hasUnresolvedAmbiguities(prd: DecomposedPrd): boolean {
+  return prd.ambiguities.length > 0
+}
+
+export function findCriterionById(prd: DecomposedPrd, id: string): AcceptanceCriterion | undefined {
+  return prd.acceptanceCriteria.find(ac => ac.id === id)
+}
+
+export function filterRisksByDimension(prd: DecomposedPrd, dimension: PrdRisk['dimension']): PrdRisk[] {
+  return prd.risks.filter(r => r.dimension === dimension)
+}
+
+export function summarizeScope(scope: DecomposedPrd['scope']): { inScopeCount: number; outOfScopeCount: number; isBounded: boolean } {
+  return {
+    inScopeCount: scope.inScope.length,
+    outOfScopeCount: scope.outOfScope.length,
+    isBounded: scope.inScope.length > 0 || scope.outOfScope.length > 0
+  }
+}
+
