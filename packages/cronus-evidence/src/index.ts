@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { Context, Service } from 'cordis'
 import { GitDiffCollector, GitDiffSnapshot } from './git-diff-collector.js'
 import {
@@ -53,4 +55,10 @@ export class CronusEvidenceService extends Service {
   }
 }
 
+export function hasSignoffFile(targetDir: string = process.cwd(), filename = 'DELIVERY_SIGNOFF.md'): boolean {
+  const filePath = path.join(targetDir, '.cronus-evidence', filename)
+  return fs.existsSync(filePath)
+}
+
 export default CronusEvidenceService
+

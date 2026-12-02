@@ -143,3 +143,12 @@ export function summarizeDiff(snapshot: GitDiffSnapshot): { totalFiles: number; 
   }
 }
 
+export function filterFilesByStatus(snapshot: GitDiffSnapshot, status: ChangedFile['status']): ChangedFile[] {
+  return snapshot.files.filter(f => f.status === status)
+}
+
+export function calculateNetDiffLines(snapshot: GitDiffSnapshot): number {
+  return snapshot.totalInsertions - snapshot.totalDeletions
+}
+
+

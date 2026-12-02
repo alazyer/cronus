@@ -148,3 +148,20 @@ export function isSignoffReportClean(reportMarkdown: string): boolean {
   return reportMarkdown.includes('🟢 PASSED & VERIFIED') && !reportMarkdown.includes('🔴 VERIFICATION FAILED') && !reportMarkdown.includes('| FAIL |')
 }
 
+export function countCriteriaOutcomes(criteria: AcceptanceCriterionEvidence[]): { passed: number; failed: number; unverified: number } {
+  let passed = 0
+  let failed = 0
+  let unverified = 0
+  for (const c of criteria) {
+    if (c.outcome === 'PASS') passed++
+    else if (c.outcome === 'FAIL') failed++
+    else unverified++
+  }
+  return { passed, failed, unverified }
+}
+
+export function isSignoffFullyPassed(badgeText: string): boolean {
+  return badgeText.includes('🟢 PASSED & VERIFIED')
+}
+
+
