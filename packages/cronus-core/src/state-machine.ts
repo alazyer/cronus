@@ -266,3 +266,33 @@ export function createWatcherStateMachine(
     { targetDir }
   )
 }
+
+export function isAutoRepairTerminal(state: AutoRepairLifecycleState): boolean {
+  return ['resolved', 'exhausted', 'aborted'].includes(state)
+}
+
+export function isWatcherActive(state: WatcherLifecycleState): boolean {
+  return state !== 'idle' && state !== 'stopped'
+}
+
+export function findTransitionInHistory<TState extends string, TContext>(
+  history: readonly StateTransitionEvent<TState, TContext>[],
+  toState: TState
+): StateTransitionEvent<TState, TContext> | undefined {
+  return history.find(e => e.to === toState)
+}
+
+export function countStateVisits<TState extends string, TContext>(
+  history: readonly StateTransitionEvent<TState, TContext>[],
+  state: TState
+): number {
+  return history.filter(e => e.to === state).length
+}
+
+export function formatTransitionSummary<TState extends string, TContext>(
+  event: StateTransitionEvent<TState, TContext>
+): string {
+  const reason = event.reason ? ` (${event.reason})` : ''
+  return `[${event.from} -> ${event.to}]${reason}`
+}
+
