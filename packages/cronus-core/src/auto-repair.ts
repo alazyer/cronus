@@ -245,3 +245,33 @@ export function formatRepairSummary(result: AutoRepairResult): string {
   return `${icon} Auto-Repair ${result.fixed ? 'Succeeded' : 'Failed'} (${result.iterations} iterations)${filesList}\nSummary: ${result.summary}`
 }
 
+export function isValidRepairedFile(file: unknown): file is RepairedFile {
+  if (typeof file !== 'object' || file === null) return false
+  const f = file as Record<string, unknown>
+  return typeof f.relativePath === 'string' && f.relativePath.length > 0 && typeof f.content === 'string'
+}
+
+export function filterRepairedFilesByExtension(files: RepairedFile[], ext: string): RepairedFile[] {
+  const normalized = ext.startsWith('.') ? ext : `.${ext}`
+  return files.filter(f => f.relativePath.endsWith(normalized))
+}
+
+export function hasFileBeenRepaired(result: AutoRepairResult, filePath: string): boolean {
+  return result.repairedFiles.some(f => f === filePath || f.endsWith(filePath))
+}
+
+export function calculateRepairSuccessRate(results: AutoRepairResult[]): number {
+  if (results.length === 0) return 100
+  const fixedCount = results.filter(r => r.fixed).length
+  return Math.round((fixedCount / results.length) * 100)
+}
+
+export function deduplicateRepairedFiles(files: RepairedFile[]): RepairedFile[] {
+  const map = new Map<string, RepairedFile>()
+  for (const f of files) {
+    map.set(f.relativePath, f)
+  }
+  return Array.from(map.values())
+}
+
+
