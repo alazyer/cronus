@@ -157,3 +157,13 @@ export class AstScanner {
     return results
   }
 }
+
+export function summarizeIntelStats(report: ProjectIntelReport): { files: number; routes: number; types: number; components: number } {
+  return {
+    files: report.scannedFilesCount,
+    routes: report.routes.length,
+    types: report.types.length,
+    components: report.components.length
+  }
+}
+

@@ -76,3 +76,8 @@ export class RouteExtractor {
     return routes
   }
 }
+
+export function formatRouteSignature(route: RouteEndpoint): string {
+  return `[${route.method}] ${route.path} (${route.framework})`
+}
+

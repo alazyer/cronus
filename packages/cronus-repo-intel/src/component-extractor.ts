@@ -86,3 +86,9 @@ export class ComponentExtractor {
     return components
   }
 }
+
+export function countComponentsByKind(components: UiComponent[]): { functional: number; class: number } {
+  const functional = components.filter(c => c.kind === 'functional').length
+  return { functional, class: components.length - functional }
+}
+

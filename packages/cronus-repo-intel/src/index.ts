@@ -60,4 +60,9 @@ export class CronusRepoIntelService extends Service {
   }
 }
 
+export function findRouteByPath(routes: RouteEndpoint[], routePath: string): RouteEndpoint | undefined {
+  return routes.find(r => r.path === routePath)
+}
+
 export default CronusRepoIntelService
+

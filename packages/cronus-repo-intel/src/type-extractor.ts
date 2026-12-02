@@ -81,3 +81,8 @@ export class TypeExtractor {
     return results
   }
 }
+
+export function filterExportedTypes(types: TypeDefinition[]): TypeDefinition[] {
+  return types.filter(t => t.exported)
+}
+
