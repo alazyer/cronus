@@ -129,4 +129,13 @@ export class CronusGuardService extends Service {
   }
 }
 
+export function createDefaultTurnAudit(): TurnAuditResult {
+  return { safe: true, issues: [] }
+}
+
+export function isTurnSafe(audit: TurnAuditResult): boolean {
+  return audit.safe && audit.issues.length === 0
+}
+
 export default CronusGuardService
+

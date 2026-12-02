@@ -40,3 +40,9 @@ export class PathProtector {
     }
   }
 }
+
+export function isSystemOrHiddenPath(targetPath: string): boolean {
+  const normalized = targetPath.replace(/\\/g, '/')
+  return normalized.split('/').some(segment => segment.startsWith('.') || segment === 'node_modules')
+}
+

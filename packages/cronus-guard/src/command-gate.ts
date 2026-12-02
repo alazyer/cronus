@@ -83,3 +83,8 @@ export class CommandGate {
     }
   }
 }
+
+export function isGitCommand(command: string): boolean {
+  return /^\s*(?:git|rtk\s+git)\b/.test(command)
+}
+

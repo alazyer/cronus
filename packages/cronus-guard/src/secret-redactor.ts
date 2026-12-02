@@ -86,3 +86,11 @@ export class SecretRedactor {
     return false
   }
 }
+
+export function maskSecret(value: string, visibleChars = 4): string {
+  if (value.length <= visibleChars * 2) return '*'.repeat(value.length)
+  const start = value.slice(0, visibleChars)
+  const end = value.slice(-visibleChars)
+  return `${start}${'*'.repeat(Math.min(8, value.length - visibleChars * 2))}${end}`
+}
+
