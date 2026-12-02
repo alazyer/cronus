@@ -159,3 +159,12 @@ export class VerificationRunner {
     }
   }
 }
+
+export function isStageClean(result: StageResult): boolean {
+  return result.passed && result.exitCode === 0
+}
+
+export function calculateTotalDuration(stages: Record<string, StageResult>): number {
+  return Object.values(stages).reduce((acc, s) => acc + (s.durationMs || 0), 0)
+}
+

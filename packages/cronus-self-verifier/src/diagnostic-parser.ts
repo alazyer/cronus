@@ -141,3 +141,17 @@ export class DiagnosticParser {
     return sections.join('\n')
   }
 }
+
+export function filterErrorsOnly(diagnostics: TsDiagnostic[]): TsDiagnostic[] {
+  return diagnostics.filter(d => d.severity === 'error')
+}
+
+export function groupDiagnosticsByFile(diagnostics: TsDiagnostic[]): Record<string, TsDiagnostic[]> {
+  const groups: Record<string, TsDiagnostic[]> = {}
+  for (const d of diagnostics) {
+    if (!groups[d.file]) groups[d.file] = []
+    groups[d.file]!.push(d)
+  }
+  return groups
+}
+

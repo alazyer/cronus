@@ -69,4 +69,9 @@ export class CronusSelfVerifierService extends Service {
   }
 }
 
+export function isVerificationClean(report: VerificationReport): boolean {
+  return report.ok && report.tsDiagnostics.length === 0 && report.testFailures.length === 0
+}
+
 export default CronusSelfVerifierService
+
