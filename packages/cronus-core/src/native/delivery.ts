@@ -961,3 +961,8 @@ export class NativeDelivery {
     }
   }
 }
+
+export function getActiveCheckCount(status: NativeStatus): number {
+  return status.checks.filter(c => c.status === 'running' || c.status === 'pending').length
+}
+

@@ -162,3 +162,8 @@ export class DeliveryHistoryTracker {
     return lines.join('\n')
   }
 }
+
+export function getLatestRun(history: HistorySummary): DeliveryRunRecord | undefined {
+  return history.records.length > 0 ? history.records[history.records.length - 1] : undefined
+}
+

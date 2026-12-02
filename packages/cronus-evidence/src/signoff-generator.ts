@@ -143,3 +143,8 @@ export class SignoffGenerator {
     return { reportPath, content }
   }
 }
+
+export function isSignoffReportClean(reportMarkdown: string): boolean {
+  return reportMarkdown.includes('🟢 PASSED & VERIFIED') && !reportMarkdown.includes('🔴 VERIFICATION FAILED') && !reportMarkdown.includes('| FAIL |')
+}
+

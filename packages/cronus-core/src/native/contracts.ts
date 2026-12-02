@@ -230,3 +230,8 @@ export function parseNativePolicy(value: unknown): NativePolicy {
   }
   return result
 }
+
+export function isTerminalOutcome(outcome: NativeOutcome): boolean {
+  return outcome === 'completed' || outcome === 'failed' || outcome === 'cancelled'
+}
+

@@ -32,3 +32,7 @@ export async function createCronusKernel(config: HarnessConfig = {}): Promise<Cr
 
   return ctx
 }
+
+export const CRONUS_VERSION = '0.2.0'
+export const CRONUS_EVOLUTION_LEVEL = 50
+
