@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { User, UserPreferences, Role, CreateUserInput } from '../types/user.js'
+import { User, UserPreferences, Role, CreateUserInput, UserStatsResponse } from '../types/user.js'
 
 const inMemoryUsers: Map<string, User> = new Map([
   [
@@ -31,6 +31,22 @@ export async function registerUserRoutes(fastify: FastifyInstance): Promise<void
   // GET /api/users
   fastify.get('/api/users', async (_req: FastifyRequest, reply: FastifyReply) => {
     return reply.status(200).send(Array.from(inMemoryUsers.values()))
+  })
+
+  // GET /api/users/stats
+  fastify.get('/api/users/stats', async (_req: FastifyRequest, reply: FastifyReply) => {
+    const users = Array.from(inMemoryUsers.values())
+    const byRole: Record<string, number> = {}
+    for (const u of users) {
+      const role = u.role || 'unknown'
+      byRole[role] = (byRole[role] || 0) + 1
+    }
+    const stats: UserStatsResponse = {
+      total: users.length,
+      byRole,
+      generatedAt: new Date().toISOString()
+    }
+    return reply.status(200).send(stats)
   })
 
   // GET /api/users/:id

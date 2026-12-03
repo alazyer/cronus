@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import fastify from 'fastify'
 import { registerUserRoutes } from '../src/backend/routes.js'
-import { User, UserPreferences } from '../src/types/user.js'
+import { User, UserPreferences, UserStatsResponse } from '../src/types/user.js'
 
 describe('Mock Client Fastify API Integration', () => {
   it('serves GET /api/users with typed user records', async () => {
@@ -176,4 +176,22 @@ describe('Mock Client Fastify API Integration', () => {
     })
     expect(deleteNonexistent.statusCode).toBe(404)
   })
+
+  it('serves GET /api/users/stats returning total and role aggregation (AC-01, AC-02, AC-04)', async () => {
+    const app = fastify()
+    await registerUserRoutes(app)
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/users/stats'
+    })
+
+    expect(res.statusCode).toBe(200)
+    const stats = JSON.parse(res.payload) as UserStatsResponse
+    expect(typeof stats.total).toBe('number')
+    expect(stats.total).toBeGreaterThanOrEqual(1)
+    expect(stats.byRole).toBeDefined()
+    expect(typeof stats.generatedAt).toBe('string')
+  })
 })
+

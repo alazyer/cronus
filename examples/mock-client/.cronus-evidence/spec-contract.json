@@ -1,0 +1,62 @@
+{
+  "title": "User Data Export & Statistics Feature",
+  "summary": "User Data Export & Statistics Feature",
+  "goals": [
+    "Allow enterprise clients to retrieve summary statistics of registered users.",
+    "Provide JSON data export endpoint for user profiles with sanitized preferences."
+  ],
+  "scope": {
+    "inScope": [
+      "In Scope: GET /api/users/stats endpoint, user role aggregation, sanitized export."
+    ],
+    "outOfScope": [
+      "Out of Scope: Streaming export to S3 or Kafka, binary zip exports."
+    ]
+  },
+  "acceptanceCriteria": [
+    {
+      "id": "AC-01",
+      "title": "GET /api/users/stats returns status 200 with total",
+      "description": "GET /api/users/stats returns status 200 with total count and counts grouped by role.",
+      "sourceQuote": "GET /api/users/stats returns status 200 with total count and counts grouped by role.",
+      "verifiableType": "machine-testable",
+      "suggestedCheck": "pnpm test"
+    },
+    {
+      "id": "AC-02",
+      "title": "Stats endpoint must calculate role counts dynamica",
+      "description": "Stats endpoint must calculate role counts dynamically from current in-memory store.",
+      "sourceQuote": "Stats endpoint must calculate role counts dynamically from current in-memory store.",
+      "verifiableType": "review-verifiable"
+    },
+    {
+      "id": "AC-03",
+      "title": "Unknown roles must not crash the calculation and b",
+      "description": "Unknown roles must not crash the calculation and be grouped safely.",
+      "sourceQuote": "Unknown roles must not crash the calculation and be grouped safely.",
+      "verifiableType": "review-verifiable"
+    },
+    {
+      "id": "AC-04",
+      "title": "Response adheres strictly to typed UserStatsRespon",
+      "description": "Response adheres strictly to typed UserStatsResponse schema.",
+      "sourceQuote": "Response adheres strictly to typed UserStatsResponse schema.",
+      "verifiableType": "machine-testable",
+      "suggestedCheck": "pnpm test"
+    }
+  ],
+  "ambiguities": [
+    {
+      "id": "AMB-1",
+      "topic": "Should inactive or deleted use",
+      "question": "Should inactive or deleted users be included in statistics?",
+      "impact": "Potential requirement drift if unspecified assumption taken."
+    }
+  ],
+  "risks": [
+    {
+      "dimension": "security",
+      "description": "Ensure user passwords or sensitive tokens are never exposed in statistics responses."
+    }
+  ]
+}

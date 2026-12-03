@@ -19,3 +19,10 @@ export interface CreateUserInput {
   role?: Role
   preferences?: Partial<UserPreferences>
 }
+
+export interface UserStatsResponse {
+  total: number
+  byRole: Record<Role | string, number>
+  generatedAt: string
+}
+

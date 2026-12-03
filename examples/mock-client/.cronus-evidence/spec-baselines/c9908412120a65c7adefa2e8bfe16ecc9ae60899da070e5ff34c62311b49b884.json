@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-12-03T05:37:47.817Z",
+  "goal": "Delivery Run",
+  "targetDir": "/Users/u0047928/Codes/alazyer/cronus/examples/mock-client",
+  "specFilesHash": {
+    "AGENTS.md": "24049e3e690e79904815c9f6dd1fdb09e182c612ae461553fc4cadde234f1fec",
+    "cronus.config.json": "0762f29367984b57135a4f377bd9c21b804680ca698ed099c876950ffd365f11",
+    "docs/PRD-user-stats.md": "b0026ae208ddcde49f39e2fa61ba32738e8bb581671640e31ec08fec7bdad909"
+  },
+  "astTopologyHash": "0dd7d8949b7c3bab36030f1d366a13c221bcc540580e8d2eeb89940f7a2981b9",
+  "routesCount": 6,
+  "typesCount": 5,
+  "combinedHash": "c9908412120a65c7adefa2e8bfe16ecc9ae60899da070e5ff34c62311b49b884"
+}
