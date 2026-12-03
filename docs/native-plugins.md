@@ -10,6 +10,21 @@ merge or deploy. A successful local signoff is not a production permit.
 See [host compatibility and probe evidence](host-compatibility.md) for tested
 interfaces and limitations.
 
+## PRD drafting in any host
+
+Use the model already selected for the Pi, DSH, OpenCode or Copilot CLI
+session. Before starting a managed delivery run (or after the human releases
+one), the host agent runs `cronus prd context <brief.md>` to obtain numbered
+brief/repository facts and a digest. It writes
+`.cronus-evidence/prd-candidate.json` with `contextDigest` and a `draft`
+containing `title`, `user`, `problem`, `outcomes`, `inScope`, `outOfScope`,
+`flows`, `acceptanceCriteria`, `edgeCases`, `risks` and `openQuestions`.
+`title` is a string, `user` and `problem` are items or null, and the remaining
+fields are item arrays. Each item has `text` and `sourceIds` from the facts;
+unsourced proposals use an empty `sourceIds` array. The agent then runs
+`cronus prd draft <brief.md>` to validate and save an unapproved draft.
+Cronus does not call a model or approve business decisions in this flow.
+
 ## Installation
 
 The packaged CLI includes all four self-contained payloads. Installation is a

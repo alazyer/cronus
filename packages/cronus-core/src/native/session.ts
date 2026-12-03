@@ -44,7 +44,15 @@ export type NativeControlResult = NativeStatus | KnowledgeResult
   | { outcome: 'maintenance-opened' | 'maintenance-closed'; source?: KnowledgeSource }
 
 export const NATIVE_TOOLS = [
-  { name: 'cronus_status', description: 'Read authoritative delivery state and required next work.', transition: false },
+  { name: 'cronus_status', description: `Read authoritative delivery state and required next work.
+PRD drafting outside managed delivery uses this host session's selected model.
+Run cronus prd context <brief.md> for facts and digest. Write
+.cronus-evidence/prd-candidate.json with contextDigest and draft fields:
+title, user, problem, outcomes, inScope, outOfScope, flows, acceptanceCriteria,
+edgeCases, risks, openQuestions. Title is a string; user and problem are items
+or null; the rest are item arrays. Items have text and sourceIds from facts
+(or [] for proposals). Run cronus prd draft <brief.md> to validate an
+unapproved draft; human approval remains separate.`, transition: false },
   { name: 'cronus_plan', description: 'Submit a plan; implementation waits for human approval.', transition: true },
   { name: 'cronus_implemented', description: 'Finish approved implementation and invalidate older evidence.', transition: true },
   { name: 'cronus_verify', description: 'Queue exact checks for native host shell execution; does not spawn hidden processes.', transition: true },

@@ -74,6 +74,20 @@ human-accepted records. No candidate means no knowledge file or forced recap.
 Knowledge never blocks delivery, grants permissions, or edits global rules.
 See [knowledge workflow and controls](docs/native-plugins.md#optional-project-knowledge).
 
+## PRD drafting
+
+Ask the active host harness (Pi, DSH, OpenCode or Copilot CLI) to draft a PRD
+from `docs/brief.md` using that session's selected model. Cronus supplies
+numbered facts with `cronus prd context docs/brief.md`; the host agent writes
+`.cronus-evidence/prd-candidate.json`, then runs
+`cronus prd draft docs/brief.md`. Cronus validates citations and input freshness
+before saving `.cronus-evidence/prd-draft.md`. Cronus makes no model API call;
+the host agent composes the candidate. The draft is **not approved**; resolve
+questions with the product owner and put the approved PRD under `docs/`. Then use
+`cronus prd docs/PRD.md` or `cronus run "<goal>" --prd=docs/PRD.md`;
+approved-PRD compilation checks structure and verbatim acceptance-criterion
+quotes without a model call.
+
 ## Legacy standalone SDLC gates
 
 ```mermaid

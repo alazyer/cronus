@@ -3,6 +3,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PathProtector, SecretRedactor } from '@cronus/guard'
+import { AstScanner } from '@cronus/repo-intel'
 import { nativePluginCommand, PLUGIN_HELP } from '../dist/plugin-command.js'
 import { createCronusKernel } from '../dist/kernel.js'
 import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
@@ -17,8 +19,87 @@ import { CronusCiRunner } from '../dist/ci.js'
 import { CronusWatcher } from '../dist/watcher.js'
 import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
 import { decomposePrd, formatPrdContractMarkdown } from '../dist/prd-decomposer.js'
+import { preparePrdDraft, writePrdDraft } from '../dist/prd-draft.js'
+import { productInputPath, scopedPath } from '../dist/native/storage.js'
 import { RsiEvolutionEngine } from '../dist/rsi/index.js'
 
+
+async function runPrdCommand(args) {
+  const protector = new PathProtector()
+  const redactor = new SecretRedactor()
+  const services = {
+    guard: {
+      assertSafePath: target => protector.assertAllowed(target),
+      containsSecrets: text => redactor.containsSecrets(text)
+    },
+    intel: new AstScanner()
+  }
+
+  if (args[1] === 'context') {
+    if (!args[2] || args.length !== 3) {
+      console.error('Usage: cronus prd context <brief.md>')
+      process.exitCode = 1
+      return
+    }
+    console.log(JSON.stringify(preparePrdDraft(process.cwd(), args[2], services), null, 2))
+    return
+  }
+  if (args[1] === 'draft') {
+    if (!args[2] || args.length !== 3) {
+      console.error('Usage: cronus prd draft <brief.md>')
+      process.exitCode = 1
+      return
+    }
+    try {
+      const root = fs.realpathSync(process.cwd())
+      const candidatePath = scopedPath(root, '.cronus-evidence/prd-candidate.json')
+      const stat = fs.statSync(candidatePath)
+      if (!stat.isFile() || stat.size > 100_000) {
+        throw new Error('[Cronus PRD Draft] Candidate must be a JSON file of at most 100 KB')
+      }
+      const raw = fs.readFileSync(candidatePath, 'utf8')
+      let candidate
+      try {
+        candidate = JSON.parse(raw)
+      } catch {
+        throw new Error('[Cronus PRD Draft] Candidate file must contain valid JSON')
+      }
+      const result = writePrdDraft(root, args[2], candidate, services)
+      console.log(`Draft saved: ${path.relative(process.cwd(), result.path)} (NOT APPROVED)`)
+      for (const finding of result.findings) console.log(`Review: ${finding}`)
+    } catch (error) {
+      const safe = error instanceof Error && (
+        error.message.startsWith('[Cronus PRD Draft]') ||
+        ['NativeDeliveryError', 'ProtectedPathViolationError'].includes(error.name) ||
+        ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code)
+      )
+      console.error(safe ? error.message : 'PRD drafting failed; check the brief and candidate input')
+      process.exitCode = 1
+    }
+    return
+  }
+  const prdPath = args[1]
+  if (!prdPath) {
+    console.error('Usage: cronus prd <path-to-prd.md>')
+    process.exitCode = 1
+    return
+  }
+  const fullPath = productInputPath(fs.realpathSync(process.cwd()), prdPath)
+  protector.assertAllowed(fullPath)
+  if (!fs.existsSync(fullPath)) {
+    console.error(`File not found: ${fullPath}`)
+    process.exitCode = 1
+    return
+  }
+  const raw = fs.readFileSync(fullPath, 'utf-8')
+  console.log(`📋 [PRD Decomposer] Analyzing specification from: ${prdPath}`)
+  const decomposed = await decomposePrd(raw, { strict: true })
+  console.log(formatPrdContractMarkdown(decomposed))
+  const evidenceDir = path.resolve(process.cwd(), '.cronus-evidence')
+  fs.mkdirSync(evidenceDir, { recursive: true })
+  fs.writeFileSync(path.join(evidenceDir, 'spec-contract.json'), JSON.stringify(decomposed, null, 2), 'utf-8')
+  console.log(`\n💾 Saved contract to: .cronus-evidence/spec-contract.json`)
+}
 
 async function main() {
   const args = process.argv.slice(2)
@@ -46,6 +127,11 @@ async function main() {
     })
     console.log(JSON.stringify(result, null, 2))
     if ('ok' in result && !result.ok) process.exitCode = 1
+    return
+  }
+
+  if (command === 'prd') {
+    await runPrdCommand(args)
     return
   }
 
@@ -184,28 +270,6 @@ async function main() {
       if (!verdict.passed || verdict.hasBlockers) {
         process.exit(1)
       }
-      break
-    }
-
-    case 'prd': {
-      const prdPath = args[1]
-      if (!prdPath) {
-        console.error('Usage: cronus prd <path-to-prd.md>')
-        process.exit(1)
-      }
-      const fullPath = path.resolve(process.cwd(), prdPath)
-      if (!fs.existsSync(fullPath)) {
-        console.error(`File not found: ${fullPath}`)
-        process.exit(1)
-      }
-      const raw = fs.readFileSync(fullPath, 'utf-8')
-      console.log(`📋 [PRD Decomposer] Analyzing specification from: ${prdPath}`)
-      const decomposed = await decomposePrd(raw, { llm: kernel.llm })
-      console.log(formatPrdContractMarkdown(decomposed))
-      const evidenceDir = path.resolve(process.cwd(), '.cronus-evidence')
-      fs.mkdirSync(evidenceDir, { recursive: true })
-      fs.writeFileSync(path.join(evidenceDir, 'spec-contract.json'), JSON.stringify(decomposed, null, 2), 'utf-8')
-      console.log(`\n💾 Saved contract to: .cronus-evidence/spec-contract.json`)
       break
     }
 
@@ -470,7 +534,9 @@ Configuration & Management:
   dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
   hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
   plugin, p [install|uninstall|doctor] Native Pi/DSH/OpenCode/Copilot CLI plugin management
-  prd <file.md>                   Decompose PRD into structured AC contract & Decision Cards
+  prd context <brief.md>          Ground brief and return numbered source facts
+  prd draft <brief.md>            Validate host candidate and save reviewable PRD
+  prd <file.md>                   Validate source-backed ACs in approved PRD
   review [targetDir]              Run heuristic or multi-model subagent review
 
 Aliases:
