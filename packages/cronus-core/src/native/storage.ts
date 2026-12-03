@@ -36,6 +36,16 @@ export function scopedPath(root: string, relative: string): string {
   return resolved
 }
 
+export function productInputPath(root: string, relative: string): string {
+  const resolved = scopedPath(root, relative)
+  if (path.relative(root, resolved).split(path.sep).some(segment =>
+    segment === '.git' || segment === '.cronus-evidence'
+  )) {
+    throw new NativeDeliveryError('PROTECTED_INPUT', 'Product inputs cannot be Git or Cronus evidence files')
+  }
+  return resolved
+}
+
 export function digest(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex')
 }

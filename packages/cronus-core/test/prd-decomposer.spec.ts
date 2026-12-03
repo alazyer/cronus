@@ -60,6 +60,23 @@ describe('PrdDecomposer (Specification Decomposition Engine)', () => {
     expect(res.risks[0].dimension).toBe('security')
   })
 
+  it('keeps outcome and separate scope headings from an approved draft', async () => {
+    const approved = `# User statistics
+## Outcomes & Success Measures
+- 90% of requests finish within 2 seconds.
+## In Scope
+- User statistics endpoint.
+## Out of Scope
+- CSV export.
+## Acceptance Criteria
+- Endpoint returns role counts.`
+    const contract = await decomposePrd(approved, { strict: true })
+    expect(contract.goals).toEqual(['90% of requests finish within 2 seconds.'])
+    expect(contract.scope.inScope).toEqual(['User statistics endpoint.'])
+    expect(contract.scope.outOfScope).toEqual(['CSV export.'])
+    expect(contract.acceptanceCriteria[0].sourceQuote).toBe('Endpoint returns role counts.')
+  })
+
   it('converts decomposed ACs to NativeCriterion records', () => {
     const res = heuristicDecompose(samplePrd)
     const nativeCriteria = toNativeCriteria(res)
@@ -118,10 +135,33 @@ describe('PrdDecomposer (Specification Decomposition Engine)', () => {
       })
     }
 
-    const res = await decomposePrd('Some PRD text', { llm: mockLlm })
+    const res = await decomposePrd('Endpoint returns 200 OK', { llm: mockLlm })
     expect(res.title).toBe('Structured LLM PRD')
     expect(res.acceptanceCriteria[0].id).toBe('AC-01')
     expect(mockLlm.chat).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects invented acceptance-criterion quotes and model failures for approved PRDs', async () => {
+    const kernel = await createCronusKernel()
+    vi.spyOn(kernel.llm, 'chat').mockResolvedValue({
+      content: JSON.stringify({
+        title: 'Untrusted', summary: 'Untrusted', goals: ['Goal'],
+        scope: { inScope: [], outOfScope: [] },
+        acceptanceCriteria: [{
+          id: 'AC-01', title: 'Claim', description: 'Claim', sourceQuote: 'Not in source',
+          verifiableType: 'machine-testable'
+        }],
+        ambiguities: [], risks: []
+      }),
+      model: 'mock-model', provider: 'mock-llm', durationMs: 1
+    })
+    await expect(decomposePrd('Actual requirement', { llm: kernel.llm, strict: true }))
+      .rejects.toThrow('Could not validate the approved specification')
+    vi.mocked(kernel.llm.chat).mockRejectedValueOnce(new Error('Model unavailable'))
+    await expect(decomposePrd('Actual requirement', { llm: kernel.llm, strict: true }))
+      .rejects.toThrow('Could not validate the approved specification')
+    await expect(decomposePrd('# Goal\n- A generic bullet', { strict: true }))
+      .rejects.toThrow('Explicit acceptance criteria')
   })
 
   it('integrates seamlessly with DeliveryPipeline Gate 2 and PRD evidence', async () => {
@@ -148,7 +188,34 @@ describe('PrdDecomposer (Specification Decomposition Engine)', () => {
     // Gate 2 tasks must be populated directly from ACs
     expect(result.gate2.tasks.length).toBe(4)
     expect(result.gate2.tasks[0].title).toContain('Export endpoint returns valid JSON')
+    expect(result.planReview?.approved).toBe(true)
 
     fs.rmSync(testDir, { recursive: true, force: true })
+  })
+
+  it('uses a supplied PRD path as a strict, source-backed delivery input', async () => {
+    const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-prd-path-test-'))
+    try {
+      fs.writeFileSync(path.join(testDir, 'package.json'), '{"name":"prd-path-test"}')
+      const kernel = await createCronusKernel()
+      const chat = vi.spyOn(kernel.llm, 'chat').mockRejectedValue(new Error('No external model expected'))
+      const pipeline = new DeliveryPipeline(kernel)
+      await expect(pipeline.runFullDeliveryLoop({
+        goal: 'User export', targetDir: testDir, level: 'L1', prdPath: 'missing.md'
+      })).rejects.toThrow('ENOENT')
+      await expect(pipeline.runFullDeliveryLoop({
+        goal: 'User export', targetDir: testDir, level: 'L1', prdPath: '.cronus-evidence/prd-draft.md'
+      })).rejects.toThrow('Product inputs cannot be Git or Cronus evidence files')
+      expect(chat).not.toHaveBeenCalled()
+      fs.writeFileSync(path.join(testDir, 'approved.md'), samplePrd)
+      const result = await pipeline.runFullDeliveryLoop({
+        goal: 'User export', targetDir: testDir, level: 'L1', prdPath: 'approved.md'
+      })
+      expect(result.planReview?.approved).toBe(true)
+      expect(result.gate2.tasks).toHaveLength(4)
+      expect(chat).not.toHaveBeenCalled()
+    } finally {
+      fs.rmSync(testDir, { recursive: true, force: true })
+    }
   })
 })

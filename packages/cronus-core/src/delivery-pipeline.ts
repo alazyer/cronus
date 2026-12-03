@@ -13,6 +13,7 @@ import { SpecFreshnessEngine, SpecFingerprint, FreshnessVerificationResult } fro
 import { AdversarialReviewEngine, PlanReviewResult, CodeReviewVerdict, ReviewMethodology } from './adversarial-review.js'
 import { DecisionCardGenerator, DecisionCard } from './decision-cards.js'
 import { decomposePrd, DecomposedPrd, heuristicDecompose } from './prd-decomposer.js'
+import { productInputPath } from './native/storage.js'
 import { RsiEvolutionEngine, EvolutionCycleResult } from './rsi/index.js'
 import {
   StateMachine,
@@ -500,16 +501,15 @@ export class DeliveryPipeline {
       // PRD Specification Decomposition (if provided)
       let prdContent = options.prdContent
       if (!prdContent && options.prdPath) {
-        const fullPrdPath = path.resolve(targetDir, options.prdPath)
-        if (fs.existsSync(fullPrdPath)) {
-          prdContent = fs.readFileSync(fullPrdPath, 'utf-8')
-        }
+        const fullPrdPath = productInputPath(fs.realpathSync(targetDir), options.prdPath)
+        this.ctx.guard.assertSafePath(fullPrdPath)
+        prdContent = fs.readFileSync(fullPrdPath, 'utf-8')
       }
 
       let decomposedPrd: DecomposedPrd | undefined
       let specContractPath: string | undefined
       if (prdContent) {
-        decomposedPrd = await decomposePrd(prdContent, { llm: this.ctx.llm })
+        decomposedPrd = await decomposePrd(prdContent, { strict: Boolean(options.prdPath) })
         const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
         fs.mkdirSync(evidenceDir, { recursive: true })
         specContractPath = path.join(evidenceDir, 'spec-contract.json')
@@ -527,7 +527,7 @@ export class DeliveryPipeline {
       const reviewEngine = new AdversarialReviewEngine(this.ctx)
       const effectiveAcs = options.acceptanceCriteria ?? (
         decomposedPrd && decomposedPrd.acceptanceCriteria.length > 0
-          ? decomposedPrd.acceptanceCriteria.map(ac => `[${ac.id}] ${ac.title}: ${ac.description}`)
+          ? decomposedPrd.acceptanceCriteria.map(ac => `[${ac.verifiableType}] ${ac.description}`)
           : gate2.tasks.flatMap(t => t.acceptanceCriteria)
       )
       this.stateMachine.transition('reviewing', 'Checking plan coverage with heuristic review')

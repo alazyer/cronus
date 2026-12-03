@@ -1,5 +1,6 @@
 import type { LlmProvider } from '@cronus/llm'
 import type { NativeCriterion } from './native/contracts.js'
+import { isRecord } from './native/contracts.js'
 import { DecisionCardGenerator, type DecisionCard } from './decision-cards.js'
 
 export type VerifiableType = 'machine-testable' | 'review-verifiable'
@@ -42,6 +43,34 @@ export interface DecomposedPrd {
 export interface DecomposeOptions {
   llm?: LlmProvider
   model?: string
+  strict?: boolean
+}
+
+function isValidContract(value: unknown, source: string): value is DecomposedPrd {
+  const text = (item: unknown): item is string => typeof item === 'string' && item.trim().length > 0
+  const texts = (items: unknown): items is string[] =>
+    Array.isArray(items) && items.every((item: unknown) => text(item))
+  if (!isRecord(value) || !text(value.title) || !text(value.summary) ||
+      !texts(value.goals) || value.goals.length === 0 || !isRecord(value.scope) ||
+      !texts(value.scope.inScope) || !texts(value.scope.outOfScope) ||
+      value.scope.inScope.length === 0 || value.scope.outOfScope.length === 0 ||
+      !Array.isArray(value.acceptanceCriteria) || value.acceptanceCriteria.length === 0 ||
+      !Array.isArray(value.ambiguities) || !Array.isArray(value.risks)) return false
+  const seen = new Set<string>()
+  return value.acceptanceCriteria.every((ac: unknown) => {
+    if (!isRecord(ac) || !text(ac.id) || !text(ac.title) || !text(ac.description) ||
+        !text(ac.sourceQuote) || !source.includes(ac.sourceQuote) ||
+        !['machine-testable', 'review-verifiable'].includes(String(ac.verifiableType)) ||
+        (ac.suggestedCheck !== undefined && !text(ac.suggestedCheck)) || seen.has(ac.id)) return false
+    seen.add(ac.id)
+    return true
+  }) && value.ambiguities.every((amb: unknown) =>
+    isRecord(amb) && text(amb.id) && text(amb.topic) && text(amb.question) &&
+    text(amb.impact) && (amb.suggestedDefault === undefined || text(amb.suggestedDefault))
+  ) && value.risks.every((risk: unknown) =>
+    isRecord(risk) && ['correctness', 'security', 'performance'].includes(String(risk.dimension)) &&
+    text(risk.description)
+  )
 }
 
 /**
@@ -60,6 +89,7 @@ export function heuristicDecompose(rawContent: string): DecomposedPrd {
   const risks: PrdRisk[] = []
 
   let currentSection = 'header'
+  let scopeDirection: 'in' | 'out' | undefined
   let acCounter = 1
 
   for (const rawLine of lines) {
@@ -74,11 +104,13 @@ export function heuristicDecompose(rawContent: string): DecomposedPrd {
 
     // Section header detection
     const lower = line.toLowerCase()
-    if (/^#{2,3}\s+.*(goal|objective)/i.test(line)) {
+    if (/^#{2,3}\s+.*(goal|objective|outcome|success measure)/i.test(line)) {
       currentSection = 'goals'
       continue
     } else if (/^#{2,3}\s+.*(scope|boundary)/i.test(line)) {
       currentSection = 'scope'
+      scopeDirection = /\b(out of scope|non-goal)/i.test(line) ? 'out'
+        : /\bin scope\b/i.test(line) ? 'in' : undefined
       continue
     } else if (/^#{2,3}\s+.*(acceptance|ac|criteria|requirement)/i.test(line)) {
       currentSection = 'ac'
@@ -100,7 +132,7 @@ export function heuristicDecompose(rawContent: string): DecomposedPrd {
     } else if (currentSection === 'goals' && bulletMatch) {
       goals.push(text)
     } else if (currentSection === 'scope' && bulletMatch) {
-      if (lower.includes('out of scope') || lower.includes('non-goal') || lower.includes('exclude')) {
+      if (scopeDirection === 'out' || lower.includes('out of scope') || lower.includes('non-goal') || lower.includes('exclude')) {
         outOfScope.push(text)
       } else {
         inScope.push(text)
@@ -167,8 +199,17 @@ export async function decomposePrd(
   rawContent: string,
   options?: DecomposeOptions
 ): Promise<DecomposedPrd> {
-  if (!options?.llm) {
+  const fallback = (reason: string): DecomposedPrd => {
+    console.warn(`[Cronus PRD] ${reason}; using heuristic decomposition`)
     return heuristicDecompose(rawContent)
+  }
+  if (!options?.llm) {
+    const result = heuristicDecompose(rawContent)
+    if (options?.strict && (!/^#{2,3}\s+.*(acceptance|criteria)/im.test(rawContent) ||
+      !isValidContract(result, rawContent))) {
+      throw new Error('[Cronus PRD] Explicit acceptance criteria and valid source quotes required')
+    }
+    return result
   }
 
   const systemPrompt = `You are an expert SDLC Specification Compiler following the Ponytail Principle (smallest complete spec, zero fluff).
@@ -197,19 +238,22 @@ Rules:
     })
 
     const text = response.content.trim()
-    const jsonMatch = text.match(/\{[\s\S]*\}/)
+    const jsonMatch = options.strict ? [text] : text.match(/\{[\s\S]*\}/)
     if (!jsonMatch) {
-      return heuristicDecompose(rawContent)
+      return fallback('Model returned no contract')
     }
 
-    const parsed = JSON.parse(jsonMatch[0]) as DecomposedPrd
-    if (!parsed.acceptanceCriteria || !Array.isArray(parsed.acceptanceCriteria)) {
-      return heuristicDecompose(rawContent)
+    const parsed: unknown = JSON.parse(jsonMatch[0]!)
+    if (!isValidContract(parsed, rawContent)) {
+      if (options.strict) throw new Error('[Cronus PRD] Invalid contract or acceptance-criterion source quote')
+      return fallback('Model contract invalid or unsupported by source')
     }
-
     return parsed
-  } catch {
-    return heuristicDecompose(rawContent)
+  } catch (error) {
+    if (options?.strict) {
+      throw new Error('[Cronus PRD] Could not validate the approved specification', { cause: error })
+    }
+    return fallback('Model extraction failed')
   }
 }
 
