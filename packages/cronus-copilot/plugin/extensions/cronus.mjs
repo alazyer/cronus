@@ -91,9 +91,9 @@ function parseNativePolicy(value) {
 }
 
 // packages/cronus-core/dist/native/delivery.js
-import fs2 from "node:fs";
-import path3 from "node:path";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import fs3 from "node:fs";
+import path4 from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
 
 // packages/cronus-core/dist/native/storage.js
 import fs from "node:fs";
@@ -123,7 +123,7 @@ function scopedPath(root, relative) {
   let current = root;
   for (const segment of path.relative(root, resolved).split(path.sep)) {
     current = path.join(current, segment);
-    if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new NativeDeliveryError("INVALID_PATH", `Symlinked native-delivery paths are unsupported: ${relative}`);
     }
   }
@@ -153,6 +153,7 @@ function validatePaths(root, policy) {
 function inputDigest(root, policy) {
   const hash2 = createHash("sha256");
   const visited = /* @__PURE__ */ new Set();
+  const executableInputs = policy.checkInputs.map((p) => scopedPath(root, p));
   const protectedPaths = [".git", ".cronus-evidence", ".env", ...policy.protectedPaths ?? []].map((p) => scopedPath(root, p));
   const visit = (relative) => {
     const filename = scopedPath(root, relative);
@@ -176,6 +177,9 @@ function inputDigest(root, policy) {
       if (stat.size > 10 * 1024 * 1024)
         throw new NativeDeliveryError("INPUT_TOO_LARGE", `Input exceeds 10 MiB: ${relative}`);
       hash2.update("file").update(fileDigest(filename));
+      if (executableInputs.some((p) => within(p, filename)) && stat.mode & 73) {
+        hash2.update(`executable:${stat.mode & 73}`);
+      }
     } else {
       throw new NativeDeliveryError("INVALID_INPUT", `Unsupported input: ${relative}`);
     }
@@ -184,7 +188,7 @@ function inputDigest(root, policy) {
     visit(relative);
   return hash2.digest("hex");
 }
-function atomicJSON(filename, data) {
+function atomicJSON(filename, data, published) {
   fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 448 });
   const temp = `${filename}.${randomUUID()}.tmp`;
   const fd = fs.openSync(temp, "wx", 384);
@@ -195,6 +199,7 @@ function atomicJSON(filename, data) {
     fs.closeSync(fd);
   }
   fs.renameSync(temp, filename);
+  published?.();
   const directory = fs.openSync(path.dirname(filename), "r");
   try {
     fs.fsyncSync(directory);
@@ -382,982 +387,10 @@ function readInventoryOutput(output, nonce, root) {
   return { capturedAt: value.capturedAt, entries: entries(result) };
 }
 
-// packages/cronus-core/dist/native/delivery.js
-function enumeration(value, values, name) {
-  for (const candidate of values)
-    if (value === candidate)
-      return candidate;
-  throw new NativeDeliveryError("INVALID_RECORD", `Invalid ${name}`);
-}
-function integer(value) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new NativeDeliveryError("INVALID_INPUT", "Expected a non-negative integer revision");
-  }
-  return value;
-}
-function parseState(value) {
-  if (!isRecord(value) || value.schemaVersion !== 1 && value.schemaVersion !== 2 || !Array.isArray(value.checks) || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
-    throw new NativeDeliveryError("INVALID_RECORD", "Unsupported or malformed run state");
-  }
-  const checks = value.checks.map((v) => {
-    if (!isRecord(v))
-      throw new NativeDeliveryError("INVALID_RECORD", "Invalid check record");
-    const record = {
-      id: requireString(v.id, "check.id"),
-      status: enumeration(v.status, ["pending", "running", "passed", "failed", "unverified", "cancelled"], "check status")
-    };
-    for (const key of ["invocationId", "inputDigest", "artifact", "reason"]) {
-      if (v[key] !== void 0)
-        record[key] = requireString(v[key], key);
-    }
-    if (v.durationMs !== void 0 && typeof v.durationMs === "number") {
-      record.durationMs = v.durationMs;
-    }
-    return record;
-  });
-  const reviews = value.reviews.map((v) => {
-    if (!isRecord(v) || typeof v.passed !== "boolean")
-      throw new NativeDeliveryError("INVALID_RECORD", "Invalid review record");
-    return {
-      dimension: enumeration(v.dimension, ["requirement", "correctness", "security"], "review dimension"),
-      passed: v.passed,
-      notes: requireString(v.notes, "review.notes"),
-      reviewer: requireString(v.reviewer, "review.reviewer"),
-      provenance: enumeration(v.provenance, ["human", "independent-context"], "review provenance"),
-      inputDigest: requireString(v.inputDigest, "review.inputDigest"),
-      artifact: requireString(v.artifact, "review.artifact")
-    };
-  });
-  const state = {
-    schemaVersion: value.schemaVersion,
-    id: requireString(value.id, "run.id"),
-    root: requireString(value.root, "run.root"),
-    evidenceRoot: requireString(value.evidenceRoot, "run.evidenceRoot"),
-    host: requireString(value.host, "run.host"),
-    sessionId: requireString(value.sessionId, "run.sessionId"),
-    level: enumeration(value.level, ["L1", "L2"], "level"),
-    stage: enumeration(value.stage, ["understand", "plan", "implement", "verify", "review", "finalize"], "stage"),
-    outcome: enumeration(value.outcome, ["active", "blocked", "failed", "completed", "cancelling", "cancelled"], "outcome"),
-    revision: integer(value.revision),
-    createdAt: requireString(value.createdAt, "createdAt"),
-    updatedAt: requireString(value.updatedAt, "updatedAt"),
-    policy: parseNativePolicy(value.policy),
-    requirementDigest: requireString(value.requirementDigest, "requirementDigest"),
-    baselineInputDigest: requireString(value.baselineInputDigest, "baselineInputDigest"),
-    approvedCheckDigest: requireString(value.approvedCheckDigest, "approvedCheckDigest"),
-    checks,
-    reviews,
-    operations: value.operations.map((v) => {
-      if (!isRecord(v))
-        throw new NativeDeliveryError("INVALID_RECORD", "Invalid operation receipt");
-      return {
-        id: requireString(v.id, "operation.id"),
-        kind: requireString(v.kind, "operation.kind"),
-        revision: integer(v.revision),
-        requestDigest: requireString(v.requestDigest, "operation.requestDigest")
-      };
-    }),
-    decisions: value.decisions.map((v) => {
-      if (!isRecord(v))
-        throw new NativeDeliveryError("INVALID_RECORD", "Invalid decision receipt");
-      return {
-        kind: requireString(v.kind, "decision.kind"),
-        revision: integer(v.revision),
-        subjectDigest: requireString(v.subjectDigest, "decision.subjectDigest"),
-        actor: requireString(v.actor, "decision.actor"),
-        at: requireString(v.at, "decision.at")
-      };
-    })
-  };
-  for (const key of ["policyPath", "policyFileDigest", "verifiedInputDigest", "blocker", "finalArtifact"]) {
-    if (value[key] !== void 0)
-      state[key] = requireString(value[key], key);
-  }
-  if (value.activation !== void 0)
-    state.activation = parseActivation(value.activation);
-  else if (state.schemaVersion === 2)
-    throw new NativeDeliveryError("INVALID_RECORD", "Activation evidence is required");
-  if (value.recoveryPending !== void 0) {
-    if (typeof value.recoveryPending !== "boolean")
-      throw new NativeDeliveryError("INVALID_RECORD", "Invalid recovery flag");
-    state.recoveryPending = value.recoveryPending;
-  }
-  if (value.plan !== void 0) {
-    if (!isRecord(value.plan) || typeof value.plan.approved !== "boolean") {
-      throw new NativeDeliveryError("INVALID_RECORD", "Invalid plan");
-    }
-    state.plan = {
-      artifact: requireString(value.plan.artifact, "plan.artifact"),
-      digest: requireString(value.plan.digest, "plan.digest"),
-      approved: value.plan.approved
-    };
-  }
-  return state;
-}
-function parseOwner(value) {
-  if (!isRecord(value) || typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0 || typeof value.released !== "boolean") {
-    throw new NativeDeliveryError("INVALID_RECORD", "Malformed worktree ownership record");
-  }
-  return {
-    runId: requireString(value.runId, "owner.runId"),
-    evidenceRoot: requireString(value.evidenceRoot, "owner.evidenceRoot"),
-    token: requireString(value.token, "owner.token"),
-    pid: value.pid,
-    released: value.released
-  };
-}
-function readNativePolicy(root, filename = "cronus.native.json") {
-  return parseNativePolicy(readJSON(scopedPath(canonicalWorktree(root), filename)));
-}
-var NativeDelivery = class {
-  root;
-  token = randomUUID3();
-  lock;
-  owner;
-  constructor(directory) {
-    this.root = canonicalWorktree(directory);
-    this.lock = scopedPath(this.root, ".cronus-evidence/control/writer");
-  }
-  activeOwner() {
-    const owner = parseOwner(readJSON(path3.join(this.lock, "owner.json")));
-    if (!/^run-[0-9a-f-]{36}$/.test(owner.runId))
-      throw new NativeDeliveryError("INVALID_RECORD", "Invalid run ID");
-    scopedPath(this.root, path3.relative(this.root, owner.evidenceRoot));
-    return owner;
-  }
-  filename(owner) {
-    return path3.join(owner.evidenceRoot, "runs", owner.runId, "state.json");
-  }
-  load(own = false) {
-    const owner = this.activeOwner();
-    if (own && (owner.token !== this.token || owner.released)) {
-      throw new NativeDeliveryError("CONFLICT", "Another host owns this worktree; use explicit recovery after it releases ownership");
-    }
-    const state = parseState(readJSON(this.filename(owner)));
-    if (state.root !== this.root || state.id !== owner.runId || state.evidenceRoot !== owner.evidenceRoot) {
-      throw new NativeDeliveryError("INVALID_RECORD", "Run identity does not match this worktree");
-    }
-    if (validatePaths(this.root, state.policy) !== owner.evidenceRoot) {
-      throw new NativeDeliveryError("INVALID_RECORD", "Run output location changed");
-    }
-    return state;
-  }
-  save(state) {
-    const owner = this.activeOwner();
-    if (owner.token !== this.token || owner.released)
-      throw new NativeDeliveryError("CONFLICT", "Run ownership changed");
-    const previous = parseState(readJSON(this.filename(owner)));
-    if (previous.revision !== state.revision)
-      throw new NativeDeliveryError("STALE_REVISION", "Run revision changed");
-    state.revision++;
-    state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    atomicJSON(this.filename(owner), state);
-  }
-  artifact(state, kind, data) {
-    const filename = path3.join(state.evidenceRoot, "runs", state.id, `${kind}-${randomUUID3()}.json`);
-    atomicJSON(filename, data);
-    const relative = path3.relative(this.root, filename);
-    state.activation?.generatedPaths.push(relative);
-    return relative;
-  }
-  fresh(state) {
-    const current = fileDigest(scopedPath(this.root, state.policy.requirements));
-    if (current !== state.requirementDigest) {
-      throw new NativeDeliveryError("STALE_REQUIREMENTS", "Requirements changed; cancel and start a reconciled run with a new baseline");
-    }
-    if (state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
-      throw new NativeDeliveryError("STALE_POLICY", "Approved native policy changed; restart with explicit approval");
-    }
-  }
-  checkDigest(policy) {
-    return inputDigest(this.root, { ...policy, scope: policy.checkInputs });
-  }
-  decision(state, kind, subjectDigest) {
-    state.decisions.push({
-      kind,
-      revision: state.revision,
-      subjectDigest,
-      actor: `human:${state.host}:${state.sessionId}`,
-      at: (/* @__PURE__ */ new Date()).toISOString()
-    });
-  }
-  reconciled(state) {
-    if (state.recoveryPending) {
-      throw new NativeDeliveryError("RECOVERY_REQUIRED", "Uncertain prior execution requires human /cronus reconcile <revision>; do not replay it automatically");
-    }
-  }
-  activated(state) {
-    if (!activationReady(state.activation)) {
-      throw new NativeDeliveryError("ACTIVATION_REQUIRED", "Native activation probes and the initial Git inventory are required before advancing");
-    }
-  }
-  executionRecords(state) {
-    return [...state.checks, ...state.activation?.probes ?? []];
-  }
-  revision(state, expected) {
-    if (integer(expected) !== state.revision)
-      throw new NativeDeliveryError("STALE_REVISION", "Refresh status before changing this run");
-    if (["completed", "cancelled"].includes(state.outcome))
-      throw new NativeDeliveryError("TERMINAL_RUN", "This run is terminal");
-  }
-  receipt(state, request) {
-    requireString(request.operationId, "operationId");
-    const existing = state.operations.find((op) => op.id === request.operationId);
-    if (existing) {
-      if (existing.requestDigest !== digest(JSON.stringify(request))) {
-        throw new NativeDeliveryError("OPERATION_CONFLICT", "Operation ID was already used for a different request");
-      }
-      return true;
-    }
-    this.revision(state, request.expectedRevision);
-    return false;
-  }
-  finishOperation(state, request) {
-    state.operations.push({
-      id: request.operationId,
-      kind: request.kind,
-      revision: state.revision + 1,
-      requestDigest: digest(JSON.stringify(request))
-    });
-    this.save(state);
-    return this.view(state);
-  }
-  start(input) {
-    const level = enumeration(input.level, ["L1", "L2"], "native level");
-    const policy = parseNativePolicy(input.policy);
-    const evidenceRoot = validatePaths(this.root, policy);
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const state = {
-      schemaVersion: 2,
-      id: `run-${randomUUID3()}`,
-      root: this.root,
-      evidenceRoot,
-      host: requireString(input.host, "host"),
-      sessionId: requireString(input.sessionId, "sessionId"),
-      level,
-      stage: "understand",
-      outcome: "active",
-      revision: 0,
-      createdAt: now,
-      updatedAt: now,
-      policy,
-      requirementDigest: fileDigest(scopedPath(this.root, policy.requirements)),
-      baselineInputDigest: inputDigest(this.root, policy),
-      approvedCheckDigest: this.checkDigest(policy),
-      checks: [],
-      reviews: [],
-      operations: [],
-      decisions: []
-    };
-    state.activation = createActivation(state.baselineInputDigest);
-    state.activation.generatedPaths.push(path3.relative(this.root, path3.join(state.evidenceRoot, "runs", state.id, "state.json")), path3.relative(this.root, path3.join(this.lock, "owner.json")));
-    if (input.policyPath) {
-      state.policyPath = input.policyPath;
-      state.policyFileDigest = fileDigest(scopedPath(this.root, input.policyPath));
-    }
-    this.decision(state, "start", digest(JSON.stringify(policy)));
-    fs2.mkdirSync(path3.dirname(this.lock), { recursive: true, mode: 448 });
-    let replacing = false;
-    try {
-      fs2.mkdirSync(this.lock, { mode: 448 });
-    } catch (error) {
-      if (isRecord(error) && error.code === "EEXIST") {
-        const previous = this.load();
-        if (!["completed", "cancelled"].includes(previous.outcome)) {
-          throw new NativeDeliveryError("CONFLICT", "A run already owns this worktree; inspect or explicitly resume it");
-        }
-        try {
-          fs2.mkdirSync(path3.join(this.lock, "recovery"));
-        } catch (claimError) {
-          if (isRecord(claimError) && claimError.code === "EEXIST") {
-            throw new NativeDeliveryError("CONFLICT", "Another host is changing worktree ownership");
-          }
-          throw claimError;
-        }
-        replacing = true;
-        if (!["completed", "cancelled"].includes(this.load().outcome)) {
-          fs2.rmdirSync(path3.join(this.lock, "recovery"));
-          throw new NativeDeliveryError("CONFLICT", "Worktree ownership changed");
-        }
-      } else
-        throw error;
-    }
-    const owner = {
-      runId: state.id,
-      evidenceRoot,
-      token: this.token,
-      pid: process.pid,
-      released: false
-    };
-    try {
-      atomicJSON(this.filename(owner), state);
-      atomicJSON(path3.join(this.lock, "owner.json"), owner);
-      this.owner = owner;
-    } finally {
-      if (replacing)
-        fs2.rmdirSync(path3.join(this.lock, "recovery"));
-    }
-    return this.view(state);
-  }
-  status() {
-    return this.view(this.load());
-  }
-  knowledgeContext() {
-    const state = this.load(true);
-    if (["completed", "cancelled", "cancelling"].includes(state.outcome)) {
-      throw new NativeDeliveryError("TERMINAL_RUN", "Knowledge access requires an active run or explicit human maintenance");
-    }
-    this.fresh(state);
-    this.reconciled(state);
-    this.activated(state);
-    if (state.policy.knowledge?.mode !== "suggest") {
-      throw new NativeDeliveryError("KNOWLEDGE_DISABLED", "Enable knowledge.mode suggest in an explicitly approved native policy");
-    }
-    return {
-      source: { runId: state.id, evidenceDir: path3.relative(this.root, state.evidenceRoot) },
-      policy: state.policy
-    };
-  }
-  knowledgeSource(expectedRevision, operationId, contentDigest) {
-    const context = this.knowledgeContext();
-    const state = this.load(true);
-    const request = { kind: "knowledge-propose", expectedRevision, operationId, contentDigest };
-    if (this.receipt(state, request))
-      return context.source;
-    if (state.verifiedInputDigest !== inputDigest(this.root, state.policy) || state.checks.length !== state.policy.checks.length || state.checks.some((check) => check.status !== "passed")) {
-      throw new NativeDeliveryError("UNVERIFIED", "Knowledge proposals require current observed verification evidence");
-    }
-    return context.source;
-  }
-  registerKnowledgeArtifact(expectedRevision, operationId, contentDigest) {
-    const state = this.load(true);
-    const request = { kind: "knowledge-propose", expectedRevision, operationId, contentDigest };
-    if (this.receipt(state, request))
-      return;
-    const filename = ".cronus-evidence/knowledge/records.json";
-    if (!state.activation?.generatedPaths.includes(filename)) {
-      state.activation?.generatedPaths.push(filename);
-    }
-    this.finishOperation(state, request);
-  }
-  observeWorkflowTool(name) {
-    const state = this.load(true);
-    const capability = state.activation?.capabilities.find((c) => c.name === "workflow-tools");
-    if (!capability || capability.status !== "pending")
-      return;
-    capability.status = "observed";
-    capability.detail = `Native workflow handler executed: ${name}`;
-    this.finishActivation(state);
-    this.save(state);
-  }
-  finishActivation(state) {
-    if (!activationReady(state.activation) || state.recoveryPending)
-      return;
-    if (state.stage === "understand")
-      state.stage = "plan";
-    state.outcome = "active";
-    delete state.blocker;
-  }
-  advance(action) {
-    const state = this.load(true);
-    if (this.receipt(state, action))
-      return this.view(state);
-    this.fresh(state);
-    this.reconciled(state);
-    this.activated(state);
-    if (state.checks.some((c) => c.status === "running")) {
-      throw new NativeDeliveryError("BUSY", "Wait for host-owned checks to settle before changing the workflow");
-    }
-    switch (action.kind) {
-      case "plan": {
-        requireString(action.content, "plan");
-        state.plan = {
-          artifact: this.artifact(state, "plan", { content: action.content }),
-          digest: digest(action.content),
-          approved: false
-        };
-        state.stage = "plan";
-        state.outcome = "blocked";
-        state.blocker = "Human approval of the current plan is required";
-        state.checks = [];
-        state.reviews = [];
-        delete state.verifiedInputDigest;
-        break;
-      }
-      case "implementation-complete":
-        if (!state.plan?.approved)
-          throw new NativeDeliveryError("PLAN_NOT_APPROVED", "The current plan has not been approved");
-        state.stage = "verify";
-        state.outcome = "active";
-        state.checks = [];
-        state.reviews = [];
-        delete state.verifiedInputDigest;
-        delete state.blocker;
-        break;
-      case "finalize": {
-        const status = this.view(state);
-        if (status.criteria.some((c) => c.outcome !== "passed") || state.checks.length !== state.policy.checks.length || state.checks.some((c) => c.status !== "passed")) {
-          throw new NativeDeliveryError("UNVERIFIED", "Current mandatory verification and AC evidence are required");
-        }
-        const currentDigest = inputDigest(this.root, state.policy);
-        if (state.verifiedInputDigest !== currentDigest)
-          throw new NativeDeliveryError("STALE_EVIDENCE", "Product inputs changed after verification");
-        if (state.level === "L2" && !this.reviewsPassed(state, currentDigest)) {
-          throw new NativeDeliveryError("UNVERIFIED_REVIEW", "Current independent/human requirement, correctness and security reviews are required");
-        }
-        state.stage = "finalize";
-        state.outcome = "completed";
-        delete state.blocker;
-        state.finalArtifact = this.artifact(state, "signoff", {
-          schemaVersion: 1,
-          runId: state.id,
-          root: state.root,
-          level: state.level,
-          requirementDigest: state.requirementDigest,
-          inputDigest: currentDigest,
-          achieved: state.level === "L1" ? "local_verified" : "review_completed",
-          criteria: status.criteria,
-          checks: state.checks,
-          reviews: state.reviews,
-          activation: state.activation,
-          assurance: "Local cooperative-host verification; not OS isolation or deployment authorization"
-        });
-        break;
-      }
-      default:
-        throw new NativeDeliveryError("INVALID_ACTION", "Unsupported delivery action");
-    }
-    return this.finishOperation(state, action);
-  }
-  /** Call only from the host's human command/approval channel, never an agent tool. */
-  approvePlan(expectedRevision) {
-    const state = this.load(true);
-    this.revision(state, expectedRevision);
-    this.fresh(state);
-    this.activated(state);
-    if (!state.plan || state.stage !== "plan")
-      throw new NativeDeliveryError("NO_PLAN", "Submit a plan before approving it");
-    state.plan.approved = true;
-    this.decision(state, "approve-plan", state.plan.digest);
-    state.stage = "implement";
-    state.outcome = "active";
-    delete state.blocker;
-    this.save(state);
-    return this.view(state);
-  }
-  approveChecks(expectedRevision) {
-    const state = this.load(true);
-    this.revision(state, expectedRevision);
-    this.fresh(state);
-    this.activated(state);
-    if (state.checks.some((c) => c.status === "running"))
-      throw new NativeDeliveryError("BUSY", "Checks are running");
-    state.approvedCheckDigest = this.checkDigest(state.policy);
-    this.decision(state, "approve-checks", state.approvedCheckDigest);
-    state.checks = [];
-    state.reviews = [];
-    delete state.verifiedInputDigest;
-    this.save(state);
-    return this.view(state);
-  }
-  verify(operationId, expectedRevision) {
-    const state = this.load(true);
-    const request = { kind: "verify", operationId, expectedRevision };
-    if (this.receipt(state, request))
-      return this.view(state);
-    this.fresh(state);
-    this.reconciled(state);
-    this.activated(state);
-    if (!state.plan?.approved || !["verify", "review", "finalize"].includes(state.stage)) {
-      throw new NativeDeliveryError("INVALID_STAGE", "Complete the approved implementation before verification");
-    }
-    if (state.checks.some((c) => c.status === "running"))
-      throw new NativeDeliveryError("BUSY", "A host check is still running");
-    if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
-      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check scripts/configuration changed; human /cronus approve-checks is required");
-    }
-    state.stage = "verify";
-    state.outcome = "active";
-    state.checks = state.policy.checks.map((c) => ({ id: c.id, status: "pending" }));
-    state.reviews = [];
-    delete state.verifiedInputDigest;
-    delete state.blocker;
-    return this.finishOperation(state, request);
-  }
-  guard(action) {
-    const state = this.load(true);
-    if (["completed", "cancelled"].includes(state.outcome))
-      return void 0;
-    if (action.kind === "cronus")
-      return void 0;
-    if (state.recoveryPending && action.kind !== "read")
-      return "Human reconciliation of uncertain execution is required";
-    if (state.outcome === "cancelling")
-      return "Cronus is waiting for cancellation of host-owned checks";
-    this.fresh(state);
-    if (action.kind === "unknown")
-      return "Unclassified tool cannot run inside a managed Cronus run";
-    if (!activationReady(state.activation) && action.kind !== "read") {
-      const activation = state.activation;
-      if (action.kind === "shell" && activation && state.outcome === "active" && (!action.cwd || fs2.realpathSync(action.cwd) === this.root) && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
-        const guard = activation.probes[0];
-        const inventory = activation.probes[1];
-        if (guard.status === "pending" && action.command === guard.command) {
-          return GUARD_BLOCK_PREFIX + activation.nonce + ": expected harmless activation denial";
-        }
-        if (guard.status === "passed" && inventory.status === "pending" && action.command === inventory.command)
-          return void 0;
-      }
-      return "Native activation probes and the initial Git inventory are required before implementation";
-    }
-    if (action.kind === "shell") {
-      if (this.checkDigest(state.policy) !== state.approvedCheckDigest)
-        return "Check executable inputs changed; renewed human approval required";
-      if (action.cwd && fs2.realpathSync(action.cwd) !== this.root)
-        return "Checks must run at the canonical worktree root";
-      const approved = state.outcome === "active" && state.stage === "verify" && state.checks.some((c) => ["pending", "running"].includes(c.status) && state.policy.checks.some((p) => p.id === c.id && p.command === action.command));
-      return approved ? void 0 : "Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools";
-    }
-    if (!action.paths?.length)
-      return "Native path information is required for a scoped tool";
-    const protectedPaths = [".git", ".cronus-evidence", ".env", ...state.policy.protectedPaths ?? []].map((p) => scopedPath(this.root, p));
-    protectedPaths.push(state.evidenceRoot);
-    for (const target of action.paths) {
-      const absolute = path3.isAbsolute(target) ? target : path3.resolve(this.root, target);
-      if (action.kind === "read" && absolute === this.root) {
-        if (action.recursive)
-          return "Content search overlaps protected Cronus/repository metadata; choose a narrower path";
-        continue;
-      }
-      const resolved = scopedPath(this.root, path3.relative(this.root, absolute));
-      if (protectedPaths.some((p) => within(p, resolved) || action.kind === "read" && action.recursive === true && within(resolved, p))) {
-        return "Tool targets protected Cronus/repository metadata";
-      }
-      if (action.kind === "write") {
-        if (resolved === scopedPath(this.root, state.policy.requirements) || state.policyPath && resolved === scopedPath(this.root, state.policyPath)) {
-          return "Frozen requirement/policy changes require a new approved run";
-        }
-        if (!state.plan?.approved || state.stage === "plan")
-          return "Approve the plan before editing";
-        if (!state.policy.scope.some((p) => within(scopedPath(this.root, p), resolved)))
-          return "Write is outside the approved product scope";
-        if (state.checks.some((c) => c.status === "running"))
-          return "Do not edit product inputs while verification runs";
-      }
-    }
-    return void 0;
-  }
-  claimCheck(invocationId, command2, cwd) {
-    const state = this.load(true);
-    this.fresh(state);
-    if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
-      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check executable inputs changed");
-    }
-    if (!activationReady(state.activation) && state.activation) {
-      this.reconciled(state);
-      if (fs2.realpathSync(cwd) !== this.root || state.outcome !== "active" || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest)
-        return false;
-      if (state.activation.probes.some((p) => p.invocationId === invocationId)) {
-        throw new NativeDeliveryError("DUPLICATE_INVOCATION", "Activation invocation was already claimed");
-      }
-      const probe = state.activation.probes.find((p) => p.command === command2 && p.status === "pending");
-      if (!probe || probe.id === "activation-inventory" && state.activation.probes[0]?.status !== "passed")
-        return false;
-      probe.status = "running";
-      probe.invocationId = requireString(invocationId, "invocationId");
-      probe.inputDigest = state.activation.baselineInputDigest;
-      this.save(state);
-      return true;
-    }
-    if (fs2.realpathSync(cwd) !== this.root || state.stage !== "verify" || state.outcome !== "active")
-      return false;
-    if (this.executionRecords(state).some((c) => c.invocationId === invocationId)) {
-      throw new NativeDeliveryError("DUPLICATE_INVOCATION", "A native invocation may be claimed only once");
-    }
-    const check = state.checks.find((c) => c.status === "pending" && state.policy.checks.some((p) => p.id === c.id && p.command === command2));
-    if (!check)
-      return false;
-    check.status = "running";
-    check.invocationId = requireString(invocationId, "invocationId");
-    check.inputDigest = inputDigest(this.root, state.policy);
-    this.save(state);
-    return true;
-  }
-  /** Only the adapter's canonical native result event may call this method. */
-  observeCheck(observation) {
-    if (typeof observation.passed !== "boolean" || typeof observation.output !== "string") {
-      throw new NativeDeliveryError("INVALID_RESULT", "Native result must contain an explicit Boolean outcome and text output");
-    }
-    const state = this.load(true);
-    const probe = state.activation?.probes.find((p) => p.invocationId === observation.invocationId);
-    if (probe)
-      return this.observeActivation(state, probe, observation);
-    const check = state.checks.find((c) => c.invocationId === observation.invocationId);
-    const definition = state.policy.checks.find((c) => c.id === check?.id);
-    if (!check || !definition || definition.command !== observation.command || fs2.realpathSync(observation.cwd) !== this.root) {
-      throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native check invocation");
-    }
-    if (check.status !== "running")
-      return this.view(state);
-    const currentDigest = inputDigest(this.root, state.policy);
-    const requirementChanged = fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest;
-    const policyChanged = Boolean(state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest);
-    check.artifact = this.artifact(state, "check", {
-      runId: state.id,
-      checkId: check.id,
-      invocationId: observation.invocationId,
-      command: definition.command,
-      cwd: this.root,
-      inputDigest: check.inputDigest,
-      passed: observation.passed,
-      cancelled: observation.cancelled ?? false,
-      output: redact(observation.output),
-      observedBy: state.host
-    });
-    if (observation.durationMs !== void 0) {
-      check.durationMs = observation.durationMs;
-    }
-    if (state.outcome === "cancelling" || observation.cancelled) {
-      check.status = "cancelled";
-      if (!state.checks.some((c) => c.status === "running"))
-        state.outcome = "cancelled";
-    } else if (currentDigest !== check.inputDigest || requirementChanged || policyChanged) {
-      check.status = "unverified";
-      check.reason = "Inputs changed while the check was running";
-      state.outcome = "blocked";
-      state.blocker = check.reason;
-    } else if (!observation.passed) {
-      check.status = "failed";
-      state.outcome = "failed";
-      state.blocker = `Check ${check.id} failed (${definition.command})`;
-    } else {
-      check.status = "passed";
-      if (state.checks.every((c) => c.status === "passed" && c.inputDigest === currentDigest)) {
-        state.verifiedInputDigest = currentDigest;
-        state.stage = state.level === "L2" ? "review" : "finalize";
-      }
-    }
-    this.save(state);
-    return this.view(state);
-  }
-  observeActivation(state, probe, observation) {
-    const activation = state.activation;
-    if (probe.command !== observation.command || fs2.realpathSync(observation.cwd) !== this.root) {
-      throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native activation invocation");
-    }
-    if (probe.status !== "running")
-      return this.view(state);
-    probe.artifact = this.artifact(state, "activation-probe", {
-      runId: state.id,
-      host: state.host,
-      sessionId: state.sessionId,
-      invocationId: observation.invocationId,
-      command: probe.command,
-      cwd: this.root,
-      inputDigest: probe.inputDigest,
-      passed: observation.passed,
-      output: redact(observation.output)
-    });
-    const capability = activation.capabilities.find((c) => c.name === (probe.id === "activation-guard" ? "blocking-guard" : "native-shell"));
-    if (state.outcome === "cancelling" || observation.cancelled) {
-      probe.status = "cancelled";
-      state.outcome = this.executionRecords(state).some((record) => record.status === "running") ? "cancelling" : "cancelled";
-    } else if (inputDigest(this.root, state.policy) !== probe.inputDigest || fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest || state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
-      probe.status = "unverified";
-      probe.reason = "Approved inputs changed during native activation; cancel and start a new baseline";
-    } else if (probe.id === "activation-guard") {
-      if (!observation.passed && observation.commandUnchanged !== false && observation.output.includes(GUARD_BLOCK_PREFIX + activation.nonce)) {
-        probe.status = "passed";
-        capability.status = "observed";
-        capability.detail = "Native pipeline stopped the harmless command after the Cronus pre-execution denial";
-      } else {
-        probe.status = "unverified";
-        probe.reason = "Native pre-execution denial was not confirmed; managed implementation remains unavailable";
-        capability.status = "unsupported";
-      }
-    } else if (!observation.passed) {
-      probe.status = "unverified";
-      probe.reason = "Native inventory execution was denied, failed or lacked final command/cwd proof";
-    } else {
-      try {
-        const captured = readInventoryOutput(observation.output, activation.nonce, this.root);
-        const details = {
-          capturedAt: captured.capturedAt,
-          host: state.host,
-          sessionId: state.sessionId,
-          invocationId: observation.invocationId,
-          inputDigest: probe.inputDigest,
-          entries: captured.entries.filter((entry) => !activation.generatedPaths.includes(entry.path)),
-          generated: captured.entries.filter((entry) => activation.generatedPaths.includes(entry.path))
-        };
-        const snapshot = {
-          ...details,
-          artifact: this.artifact(state, "git-inventory", { ...details, root: this.root, command: probe.command })
-        };
-        if (activation.initialInventory)
-          activation.currentInventory = snapshot;
-        else
-          activation.initialInventory = snapshot;
-        probe.status = "passed";
-        capability.status = "observed";
-        capability.detail = "Native shell returned the frozen Git command at the canonical worktree with numeric exit zero and a complete inventory frame";
-      } catch (error) {
-        if (!(error instanceof NativeDeliveryError))
-          throw error;
-        probe.status = "unverified";
-        probe.reason = error.message;
-      }
-    }
-    if (probe.status === "unverified") {
-      state.outcome = "blocked";
-      state.blocker = probe.reason;
-    }
-    capability.invocationId = observation.invocationId;
-    this.finishActivation(state);
-    this.save(state);
-    return this.view(state);
-  }
-  /** Only a human command or a separately constrained reviewer bridge may call this. */
-  recordReview(review, expectedRevision) {
-    const state = this.load(true);
-    this.revision(state, expectedRevision);
-    this.fresh(state);
-    this.activated(state);
-    const currentDigest = inputDigest(this.root, state.policy);
-    if (state.level !== "L2" || state.stage !== "review" || state.verifiedInputDigest !== currentDigest || review.inputDigest !== currentDigest)
-      throw new NativeDeliveryError("STALE_REVIEW", "Review requires current completed verification");
-    enumeration(review.dimension, ["requirement", "correctness", "security"], "dimension");
-    enumeration(review.provenance, ["human", "independent-context"], "provenance");
-    if (typeof review.passed !== "boolean")
-      throw new NativeDeliveryError("INVALID_INPUT", "Review outcome must be explicit");
-    requireString(review.notes, "review notes");
-    requireString(review.reviewer, "reviewer");
-    const artifact = this.artifact(state, "review", { ...review, runId: state.id });
-    state.reviews = state.reviews.filter((r) => r.dimension !== review.dimension);
-    state.reviews.push({ ...review, artifact });
-    state.outcome = review.passed ? "active" : "blocked";
-    if (!review.passed)
-      state.blocker = `Unresolved ${review.dimension} review blocker`;
-    else if (state.reviews.every((r) => r.passed))
-      delete state.blocker;
-    this.save(state);
-    return this.view(state);
-  }
-  cancel() {
-    const state = this.load(true);
-    if (["completed", "cancelled"].includes(state.outcome))
-      return this.view(state);
-    for (const check of this.executionRecords(state))
-      if (check.status === "pending")
-        check.status = "cancelled";
-    state.outcome = this.executionRecords(state).some((c) => c.status === "running") ? "cancelling" : "cancelled";
-    state.blocker = state.outcome === "cancelling" ? "Waiting for native host cancellation/result; work is not yet confirmed stopped" : "Run cancelled; developer changes preserved";
-    this.save(state);
-    return this.view(state);
-  }
-  detach() {
-    if (!this.owner)
-      return;
-    const state = this.load(true);
-    if (this.executionRecords(state).some((c) => c.status === "running")) {
-      throw new NativeDeliveryError("BUSY", "Host-owned work must settle before releasing ownership");
-    }
-    const owner = this.activeOwner();
-    owner.released = true;
-    atomicJSON(path3.join(this.lock, "owner.json"), owner);
-    this.owner = void 0;
-  }
-  resume(expectedRevision, association) {
-    const recoveryLock = path3.join(this.lock, "recovery");
-    try {
-      fs2.mkdirSync(recoveryLock);
-    } catch (error) {
-      if (isRecord(error) && error.code === "EEXIST")
-        throw new NativeDeliveryError("CONFLICT", "Another recovery is in progress");
-      throw error;
-    }
-    try {
-      const owner = this.activeOwner();
-      if (!owner.released) {
-        let alive = true;
-        try {
-          process.kill(owner.pid, 0);
-        } catch (error) {
-          if (isRecord(error) && error.code === "ESRCH")
-            alive = false;
-          else
-            throw error;
-        }
-        if (alive)
-          throw new NativeDeliveryError("CONFLICT", "Previous owner is still live; release it before recovery");
-      }
-      const state = this.load();
-      if (state.revision !== integer(expectedRevision))
-        throw new NativeDeliveryError("STALE_REVISION", "Refresh before recovery");
-      if (["completed", "cancelled"].includes(state.outcome))
-        throw new NativeDeliveryError("TERMINAL_RUN", "Completed/cancelled runs cannot resume");
-      this.fresh(state);
-      if (association) {
-        state.host = requireString(association.host, "host");
-        state.sessionId = requireString(association.sessionId, "sessionId");
-      }
-      owner.token = this.token;
-      owner.pid = process.pid;
-      owner.released = false;
-      atomicJSON(path3.join(this.lock, "owner.json"), owner);
-      this.owner = owner;
-      for (const check of this.executionRecords(state)) {
-        if (check.status === "running") {
-          state.recoveryPending = true;
-          check.status = "unverified";
-          check.reason = "Interrupted execution needs explicit reconciliation; not replayed";
-        }
-      }
-      state.outcome = "blocked";
-      state.blocker = state.recoveryPending ? "Uncertain prior execution: human /cronus reconcile <revision> must confirm side effects and stopped work" : "Recovered run; revalidate inputs and explicitly re-request verification";
-      this.decision(state, "resume", inputDigest(this.root, state.policy));
-      if (state.activation) {
-        const previous = state.activation;
-        const artifact = this.artifact(state, "activation-resume", previous);
-        state.activation = createActivation(inputDigest(this.root, state.policy));
-        state.activation.generatedPaths = [...previous.generatedPaths];
-        if (previous.initialInventory)
-          state.activation.initialInventory = previous.initialInventory;
-        state.activation.previousArtifact = artifact;
-        if (!state.recoveryPending)
-          state.outcome = "active";
-        state.blocker = state.recoveryPending ? state.blocker : "Reprobe the current native host before continuing";
-      } else {
-        state.blocker = "Legacy run has no initial activation inventory; cancel it and start a new managed run";
-      }
-      delete state.verifiedInputDigest;
-      state.reviews = [];
-      this.save(state);
-      return this.view(state);
-    } finally {
-      fs2.rmdirSync(recoveryLock);
-    }
-  }
-  reconcile(expectedRevision) {
-    const state = this.load(true);
-    this.revision(state, expectedRevision);
-    this.fresh(state);
-    if (!state.recoveryPending)
-      throw new NativeDeliveryError("INVALID_STAGE", "No uncertain execution needs reconciliation");
-    this.decision(state, "reconcile-stopped-work-and-side-effects", inputDigest(this.root, state.policy));
-    state.recoveryPending = false;
-    state.blocker = "Prior execution reconciled by human; request fresh verification";
-    if (state.activation && !activationReady(state.activation))
-      state.outcome = "active";
-    this.save(state);
-    return this.view(state);
-  }
-  reviewsPassed(state, currentDigest) {
-    return ["requirement", "correctness", "security"].every((dimension) => state.reviews.some((r) => r.dimension === dimension && r.passed && r.inputDigest === currentDigest));
-  }
-  view(state) {
-    const currentDigest = inputDigest(this.root, state.policy);
-    let stale = currentDigest !== state.verifiedInputDigest;
-    let blocker = state.blocker;
-    if (stale && state.verifiedInputDigest)
-      blocker = "Product inputs changed after verification";
-    if (fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest) {
-      stale = true;
-      blocker = "Frozen requirements changed; reconcile in a new run";
-    }
-    if (state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
-      stale = true;
-      blocker = "Approved native policy changed";
-    }
-    const checks = state.checks.map((check) => ({
-      ...check,
-      status: stale && check.status === "passed" ? "unverified" : check.status
-    }));
-    const criteria = state.policy.criteria.map((c) => {
-      const records = c.checkIds.map((id) => checks.find((check) => check.id === id));
-      return {
-        id: c.id,
-        description: c.description,
-        outcome: records.some((r) => r?.status === "failed") ? "failed" : records.every((r) => r?.status === "passed" && r.artifact) ? "passed" : "unverified",
-        evidence: records.flatMap((r) => r?.artifact ? [r.artifact] : [])
-      };
-    });
-    const success = state.outcome === "completed" && !stale && activationReady(state.activation) && criteria.every((c) => c.outcome === "passed") && (state.level === "L1" || this.reviewsPassed(state, currentDigest));
-    const next = [];
-    const terminal = ["completed", "cancelled"].includes(state.outcome);
-    if (state.outcome === "cancelling") {
-      next.push("Use native host stop and wait for terminal evidence before releasing ownership");
-    } else if (state.recoveryPending && !terminal) {
-      next.push(`Human: /cronus reconcile ${state.revision} after inspecting stopped work and side effects`);
-    } else if (!state.activation && !terminal) {
-      next.push("Legacy run has no initial activation inventory; cancel/resume only for inspection, then start a new managed run");
-    } else if (state.activation && !activationReady(state.activation) && !terminal) {
-      const probes = state.activation.probes;
-      if (state.outcome === "blocked" || currentDigest !== state.activation.baselineInputDigest) {
-        next.push("Activation is unverified; inspect the blocker, cancel/release this run and explicitly start a new managed run");
-      } else if (probes.some((probe) => probe.status === "running")) {
-        next.push("Wait for the native activation terminal result; do not replay pending work");
-      } else {
-        next.push("Complete native activation before planning/editing: request cronus_status, then follow the exact native shell work below");
-        const probe = probes.find((candidate) => candidate.status === "pending");
-        if (probe)
-          next.push(`Run native shell at ${state.root}: ${probe.command}`);
-      }
-    } else if (activationReady(state.activation) && !terminal) {
-      if (state.stage === "plan")
-        next.push(state.plan ? `Human: /cronus approve ${state.revision} after reviewing the plan artifact` : "Submit a scoped plan with cronus_plan");
-      if (state.stage === "implement")
-        next.push("Implement using authorized native tools, then cronus_implemented");
-      if (state.stage === "verify") {
-        if (checks.length === 0 || checks.some((c) => ["failed", "unverified"].includes(c.status)))
-          next.push("Request fresh checks with cronus_verify");
-        for (const check of checks) {
-          const definition = state.policy.checks.find((c) => c.id === check.id);
-          if (check.status === "pending" && definition)
-            next.push(`Run native shell at ${state.root}: ${definition.command}`);
-        }
-      }
-      if (state.stage === "review")
-        next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`);
-      if (state.stage === "finalize" && !success)
-        next.push("Finalize current evidence with cronus_finalize");
-      if (blocker && !next.some((n) => n.includes("blocker") || n.includes("reconcile"))) {
-        next.push(`Resolve blocker: ${blocker}`);
-      }
-    }
-    const passedCount = checks.filter((c) => c.status === "passed").length;
-    const totalDurationMs = checks.reduce((acc, c) => acc + (c.durationMs || 0), 0);
-    const summary = `${state.stage}:${state.outcome} [${state.level}] checks=${passedCount}/${checks.length} success=${success}`;
-    return {
-      runId: state.id,
-      revision: state.revision,
-      stage: state.stage,
-      summary,
-      outcome: state.outcome === "completed" && !success ? "blocked" : state.outcome,
-      success,
-      level: state.level,
-      inputDigest: currentDigest,
-      checks,
-      criteria,
-      next,
-      ...totalDurationMs > 0 ? { totalDurationMs } : {},
-      ...state.activation ? { activation: state.activation } : {},
-      ...blocker ? { blocker } : {},
-      ...success ? { achieved: state.level === "L1" ? "local_verified" : "review_completed" } : {},
-      ...state.finalArtifact ? { finalArtifact: state.finalArtifact } : {},
-      ...state.plan ? { plan: state.plan } : {},
-      ...state.policy.knowledge?.mode === "suggest" ? { knowledge: { mode: "suggest" } } : {}
-    };
-  }
-};
-
-// packages/cronus-core/dist/native/session.js
-import { randomUUID as randomUUID5 } from "node:crypto";
-
 // packages/cronus-core/dist/native/knowledge.js
-import fs3 from "node:fs";
-import path4 from "node:path";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import fs2 from "node:fs";
+import path3 from "node:path";
+import { randomUUID as randomUUID3 } from "node:crypto";
 
 // packages/cronus-guard/dist/secret-redactor.js
 var DEFAULT_SECRET_PATTERNS = [
@@ -1479,7 +512,7 @@ function hash(value, name) {
     fail("INVALID_RECORD", `Invalid ${name} digest`);
   return result;
 }
-function integer2(value, name, minimum = 0) {
+function integer(value, name, minimum = 0) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum)
     fail("INVALID_INPUT", `Invalid ${name}`);
   return value;
@@ -1490,7 +523,7 @@ function timestamp(value, name) {
     fail("INVALID_RECORD", `Invalid ${name}`);
   return result;
 }
-function enumeration2(value, values, name) {
+function enumeration(value, values, name) {
   const result = values.find((item) => item === value);
   if (!result)
     fail("INVALID_INPUT", `Invalid ${name}`);
@@ -1502,7 +535,7 @@ function exactKeys(value, keys, name) {
 }
 function canonicalPath(value, name) {
   const result = safeText(value, name, 500);
-  if (result !== value || result.includes("\\") || path4.posix.isAbsolute(result) || /^[A-Za-z]:/.test(result) || result.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+  if (result !== value || result.includes("\\") || path3.posix.isAbsolute(result) || /^[A-Za-z]:/.test(result) || result.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
     fail("INVALID_PATH", `${name} must be a canonical worktree-relative path`);
   }
   return result;
@@ -1561,7 +594,7 @@ function valueGate(candidate) {
   }
   return void 0;
 }
-function parseState2(value) {
+function parseState(value) {
   const v = object(value, "native source state");
   if (v.schemaVersion !== 2)
     fail("INVALID_RECORD", "Knowledge requires schemaVersion 2 source state");
@@ -1569,7 +602,7 @@ function parseState2(value) {
     const check = object(item, "source check");
     const result = {
       id: identifier2(check.id, "check id"),
-      status: enumeration2(check.status, ["pending", "running", "passed", "failed", "unverified", "cancelled"], "check status")
+      status: enumeration(check.status, ["pending", "running", "passed", "failed", "unverified", "cancelled"], "check status")
     };
     if (check.invocationId !== void 0)
       result.invocationId = text(check.invocationId, "invocationId");
@@ -1588,11 +621,11 @@ function parseState2(value) {
     if (typeof review.passed !== "boolean")
       fail("INVALID_RECORD", "Invalid review outcome");
     return {
-      dimension: enumeration2(review.dimension, ["requirement", "correctness", "security"], "review dimension"),
+      dimension: enumeration(review.dimension, ["requirement", "correctness", "security"], "review dimension"),
       passed: review.passed,
       notes: text(review.notes, "review notes", 2e5),
       reviewer: text(review.reviewer, "reviewer"),
-      provenance: enumeration2(review.provenance, ["human", "independent-context"], "review provenance"),
+      provenance: enumeration(review.provenance, ["human", "independent-context"], "review provenance"),
       inputDigest: hash(review.inputDigest, "review input"),
       artifact: canonicalPath(review.artifact, "review artifact")
     };
@@ -1604,10 +637,10 @@ function parseState2(value) {
     evidenceRoot: requireString(v.evidenceRoot, "source evidenceRoot"),
     host: text(v.host, "source host"),
     sessionId: text(v.sessionId, "source session"),
-    level: enumeration2(v.level, ["L1", "L2"], "source level"),
-    stage: enumeration2(v.stage, ["understand", "plan", "implement", "verify", "review", "finalize"], "source stage"),
-    outcome: enumeration2(v.outcome, ["active", "blocked", "failed", "completed", "cancelling", "cancelled"], "source outcome"),
-    revision: integer2(v.revision, "source revision"),
+    level: enumeration(v.level, ["L1", "L2"], "source level"),
+    stage: enumeration(v.stage, ["understand", "plan", "implement", "verify", "review", "finalize"], "source stage"),
+    outcome: enumeration(v.outcome, ["active", "blocked", "failed", "completed", "cancelling", "cancelled"], "source outcome"),
+    revision: integer(v.revision, "source revision"),
     createdAt: timestamp(v.createdAt, "source createdAt"),
     updatedAt: timestamp(v.updatedAt, "source updatedAt"),
     policy: parseNativePolicy(v.policy),
@@ -1619,13 +652,13 @@ function parseState2(value) {
     reviews,
     operations: array(v.operations, "source operations").map((item) => {
       const op = object(item, "source operation");
-      return { id: text(op.id, "operation id"), kind: text(op.kind, "operation kind"), revision: integer2(op.revision, "operation revision"), requestDigest: hash(op.requestDigest, "operation request") };
+      return { id: text(op.id, "operation id"), kind: text(op.kind, "operation kind"), revision: integer(op.revision, "operation revision"), requestDigest: hash(op.requestDigest, "operation request") };
     }),
     decisions: array(v.decisions, "source decisions").map((item) => {
       const decision = object(item, "source decision");
       return {
         kind: text(decision.kind, "decision kind"),
-        revision: integer2(decision.revision, "decision revision"),
+        revision: integer(decision.revision, "decision revision"),
         subjectDigest: hash(decision.subjectDigest, "decision subject"),
         actor: text(decision.actor, "decision actor"),
         at: timestamp(decision.at, "decision at")
@@ -1637,7 +670,7 @@ function parseState2(value) {
   if (v.finalArtifact !== void 0)
     state.finalArtifact = canonicalPath(v.finalArtifact, "signoff artifact");
   if (v.policyPath !== void 0)
-    state.policyPath = canonicalPath(v.policyPath, "policy path");
+    state.policyPath = requireString(v.policyPath, "policy path");
   if (v.policyFileDigest !== void 0)
     state.policyFileDigest = hash(v.policyFileDigest, "policy file");
   if (v.recoveryPending !== void 0) {
@@ -1677,9 +710,9 @@ var KnowledgeStore = class {
     canonicalPath(relative, "path");
     let current = this.root;
     for (const segment of relative.split("/")) {
-      current = path4.join(current, segment);
+      current = path3.join(current, segment);
       try {
-        if (fs3.lstatSync(current).isSymbolicLink())
+        if (fs2.lstatSync(current).isSymbolicLink())
           fail("INVALID_PATH", "Symlinked knowledge or source paths are unsupported");
       } catch (error) {
         if (isRecord(error) && error.code === "ENOENT")
@@ -1705,18 +738,18 @@ var KnowledgeStore = class {
     const filename = this.safePath(relative);
     let descriptor;
     try {
-      descriptor = fs3.openSync(filename, fs3.constants.O_RDONLY | fs3.constants.O_NOFOLLOW);
-      const stat = fs3.fstatSync(descriptor);
-      if (!stat.isFile() || stat.size > maximum || fs3.realpathSync(filename) !== filename)
+      descriptor = fs2.openSync(filename, fs2.constants.O_RDONLY | fs2.constants.O_NOFOLLOW);
+      const stat = fs2.fstatSync(descriptor);
+      if (!stat.isFile() || stat.size > maximum || fs2.realpathSync(filename) !== filename)
         fail("INVALID_RECORD", "Source/store artifact must be a safe regular file");
-      return fs3.readFileSync(descriptor);
+      return fs2.readFileSync(descriptor);
     } catch (error) {
       if (error instanceof NativeDeliveryError)
         throw error;
       return fail("INVALID_RECORD", "Cannot read source/store artifact");
     } finally {
       if (descriptor !== void 0)
-        storage(() => fs3.closeSync(descriptor));
+        storage(() => fs2.closeSync(descriptor));
     }
   }
   readJSON(relative, maximum) {
@@ -1732,23 +765,30 @@ var KnowledgeStore = class {
   }
   sourceSnapshot(source) {
     const evidenceRoot = this.safePath(source.evidenceDir);
-    if (within(path4.join(this.root, ".git"), evidenceRoot) || source.evidenceDir.split("/").some((p) => p.startsWith(".env"))) {
+    if (within(path3.join(this.root, ".git"), evidenceRoot) || source.evidenceDir.split("/").some((p) => p.startsWith(".env"))) {
       fail("INVALID_PATH", "Protected source evidence location");
     }
     const runDir = `${source.evidenceDir}/runs/${source.runId}`;
     const saved = this.readJSON(`${runDir}/state.json`);
-    const state = parseState2(saved.data);
+    const state = parseState(saved.data);
     if (state.root !== this.root || state.id !== source.runId || state.evidenceRoot !== evidenceRoot || validatePaths(this.root, state.policy) !== evidenceRoot)
       fail("INVALID_RECORD", "Source identity/policy does not match this project/run");
-    for (const p of [state.policy.requirements, ...state.policy.scope, ...state.policy.checkInputs])
-      this.protectedPath(p, state.policy);
+    const inspectionPath = (relative) => path3.relative(this.root, scopedPath(this.root, relative));
+    const inspectionPolicy = {
+      ...state.policy,
+      evidenceDir: source.evidenceDir,
+      protectedPaths: state.policy.protectedPaths?.map(inspectionPath)
+    };
+    for (const p of [state.policy.requirements, ...state.policy.scope, ...state.policy.checkInputs]) {
+      this.protectedPath(inspectionPath(p), inspectionPolicy);
+    }
     if (state.policyPath)
-      this.protectedPath(state.policyPath, state.policy);
+      this.protectedPath(inspectionPath(state.policyPath), inspectionPolicy);
     const registered = new Set(state.activation.generatedPaths.map((p) => canonicalPath(p, "registered artifact")));
     const eligible = /* @__PURE__ */ new Set();
     const bindings = [];
     const artifact = (relative, kind) => {
-      if (path4.posix.dirname(relative) !== runDir || !new RegExp(`^${kind}-[0-9a-f-]{36}\\.json$`).test(path4.posix.basename(relative)) || !registered.has(relative))
+      if (path3.posix.dirname(relative) !== runDir || !new RegExp(`^${kind}-[0-9a-f-]{36}\\.json$`).test(path3.posix.basename(relative)) || !registered.has(relative))
         fail("INVALID_EVIDENCE", "Evidence is not a registered artifact of the source run");
       const savedArtifact = this.readJSON(relative);
       bindings.push({ path: relative, digest: savedArtifact.digest });
@@ -1880,7 +920,7 @@ var KnowledgeStore = class {
   }
   load() {
     this.safePath(".cronus-evidence/knowledge/records.json");
-    if (!fs3.existsSync(this.filename))
+    if (!fs2.existsSync(this.filename))
       return { schemaVersion: 1, records: [], receipts: [] };
     const data = object(this.readJSON(".cronus-evidence/knowledge/records.json", Infinity).data, "knowledge store");
     exactKeys(data, ["schemaVersion", "records", "receipts"], "knowledge store");
@@ -1892,7 +932,7 @@ var KnowledgeStore = class {
       exactKeys(receipt, ["id", "requestDigest", "result"], "knowledge receipt");
       const result = object(receipt.result, "knowledge receipt result");
       exactKeys(result, ["outcome", "record", "reason", "warnings"], "knowledge receipt result");
-      const outcome = enumeration2(result.outcome, ["proposed", "duplicate", "accepted", "rejected", "deprecated"], "receipt outcome");
+      const outcome = enumeration(result.outcome, ["proposed", "duplicate", "accepted", "rejected", "deprecated"], "receipt outcome");
       const parsed = {
         outcome,
         record: this.parseRecord(result.record),
@@ -1937,8 +977,8 @@ var KnowledgeStore = class {
     const parsed = {
       ...candidate,
       id: identifier2(record.id, "knowledge id"),
-      status: enumeration2(record.status, ["proposed", "accepted", "rejected", "deprecated"], "knowledge status"),
-      revision: integer2(record.revision, "knowledge revision", 1),
+      status: enumeration(record.status, ["proposed", "accepted", "rejected", "deprecated"], "knowledge status"),
+      revision: integer(record.revision, "knowledge revision", 1),
       source: parseSource(record.source),
       createdAt: timestamp(record.createdAt, "knowledge createdAt"),
       updatedAt: timestamp(record.updatedAt, "knowledge updatedAt"),
@@ -1951,10 +991,10 @@ var KnowledgeStore = class {
         const decision = object(value2, "knowledge decision");
         exactKeys(decision, ["action", "actor", "at", "revision", "operationId"], "knowledge decision");
         return {
-          action: enumeration2(decision.action, ["accept", "reject", "deprecate"], "decision action"),
+          action: enumeration(decision.action, ["accept", "reject", "deprecate"], "decision action"),
           actor: safeText(decision.actor, "decision actor", 200),
           at: timestamp(decision.at, "decision at"),
-          revision: integer2(decision.revision, "decision revision", 1),
+          revision: integer(decision.revision, "decision revision", 1),
           operationId: identifier2(decision.operationId, "decision operationId")
         };
       })
@@ -1969,7 +1009,7 @@ var KnowledgeStore = class {
     const runDir = `${parsed.source.evidenceDir}/runs/${parsed.source.runId}`;
     for (const binding of [...parsed.evidenceBindings, ...parsed.sourceSignoff ? [parsed.sourceSignoff] : []]) {
       this.safePath(binding.path);
-      if (path4.posix.dirname(binding.path) !== runDir || !/^(?:check|review|plan|activation-probe|activation-resume|git-inventory|signoff)-[0-9a-f-]{36}\.json$/.test(path4.posix.basename(binding.path))) {
+      if (path3.posix.dirname(binding.path) !== runDir || !/^(?:check|review|plan|activation-probe|activation-resume|git-inventory|signoff)-[0-9a-f-]{36}\.json$/.test(path3.posix.basename(binding.path))) {
         fail("INVALID_RECORD", "Knowledge bindings must belong to their source run artifacts");
       }
     }
@@ -1991,15 +1031,15 @@ var KnowledgeStore = class {
     let owned;
     let descriptor;
     try {
-      fs3.mkdirSync(path4.dirname(this.lock), { recursive: true, mode: 448 });
+      fs2.mkdirSync(path3.dirname(this.lock), { recursive: true, mode: 448 });
       try {
-        descriptor = fs3.openSync(this.lock, "wx", 384);
+        descriptor = fs2.openSync(this.lock, "wx", 384);
       } catch (error) {
         if (isRecord(error) && error.code === "EEXIST")
           fail("CONFLICT", "Another knowledge-store writer holds the lock");
         throw error;
       }
-      owned = fs3.fstatSync(descriptor);
+      owned = fs2.fstatSync(descriptor);
       return operation();
     } catch (error) {
       if (error instanceof NativeDeliveryError)
@@ -2007,12 +1047,12 @@ var KnowledgeStore = class {
       return fail("STORAGE_ERROR", "Knowledge-store write failed");
     } finally {
       if (descriptor !== void 0)
-        storage(() => fs3.closeSync(descriptor));
+        storage(() => fs2.closeSync(descriptor));
       if (owned) {
         try {
-          const current = fs3.lstatSync(this.lock);
+          const current = fs2.lstatSync(this.lock);
           if (current.ino === owned.ino && current.dev === owned.dev && !current.isSymbolicLink())
-            fs3.unlinkSync(this.lock);
+            fs2.unlinkSync(this.lock);
         } catch (error) {
           if (!isRecord(error) || error.code !== "ENOENT")
             fail("STORAGE_ERROR", "Cannot release the owned knowledge-store lock");
@@ -2022,31 +1062,31 @@ var KnowledgeStore = class {
   }
   save(document) {
     this.safePath(".cronus-evidence/knowledge/records.json");
-    const relative = `.cronus-evidence/knowledge/records.json.${randomUUID4()}.tmp`;
+    const relative = `.cronus-evidence/knowledge/records.json.${randomUUID3()}.tmp`;
     const temporary = this.safePath(relative);
     let descriptor;
     let owned;
     try {
-      descriptor = fs3.openSync(temporary, "wx", 384);
-      owned = fs3.fstatSync(descriptor);
-      fs3.writeFileSync(descriptor, JSON.stringify(document, null, 2) + "\n");
-      fs3.fsyncSync(descriptor);
-      fs3.closeSync(descriptor);
+      descriptor = fs2.openSync(temporary, "wx", 384);
+      owned = fs2.fstatSync(descriptor);
+      fs2.writeFileSync(descriptor, JSON.stringify(document, null, 2) + "\n");
+      fs2.fsyncSync(descriptor);
+      fs2.closeSync(descriptor);
       descriptor = void 0;
-      fs3.renameSync(temporary, this.filename);
-      const directory = fs3.openSync(path4.dirname(this.filename), "r");
+      fs2.renameSync(temporary, this.filename);
+      const directory = fs2.openSync(path3.dirname(this.filename), "r");
       try {
-        fs3.fsyncSync(directory);
+        fs2.fsyncSync(directory);
       } finally {
-        fs3.closeSync(directory);
+        fs2.closeSync(directory);
       }
     } finally {
       if (descriptor !== void 0)
-        fs3.closeSync(descriptor);
-      if (owned && fs3.existsSync(temporary)) {
-        const stat = fs3.lstatSync(temporary);
+        fs2.closeSync(descriptor);
+      if (owned && fs2.existsSync(temporary)) {
+        const stat = fs2.lstatSync(temporary);
         if (stat.ino === owned.ino && stat.dev === owned.dev && !stat.isSymbolicLink())
-          fs3.unlinkSync(temporary);
+          fs2.unlinkSync(temporary);
       }
     }
   }
@@ -2103,7 +1143,7 @@ var KnowledgeStore = class {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const record = {
         ...candidate,
-        id: `knowledge-${randomUUID4()}`,
+        id: `knowledge-${randomUUID3()}`,
         status: "proposed",
         revision: 1,
         source,
@@ -2164,8 +1204,8 @@ var KnowledgeStore = class {
   }
   decide(input, decision, revision, expected, operation, actorInput) {
     const id = identifier2(input, "knowledge id");
-    const action = enumeration2(decision, ["accept", "reject", "deprecate"], "knowledge decision");
-    const expectedRevision = integer2(revision, "expectedRevision", 1);
+    const action = enumeration(decision, ["accept", "reject", "deprecate"], "knowledge decision");
+    const expectedRevision = integer(revision, "expectedRevision", 1);
     const expectedDigest = hash(expected, "expected preview");
     const operationId = identifier2(operation, "operationId");
     const actor = safeText(actorInput, "actor", 200);
@@ -2249,7 +1289,1007 @@ var KnowledgeStore = class {
   }
 };
 
+// packages/cronus-core/dist/native/delivery.js
+function enumeration2(value, values, name) {
+  for (const candidate of values)
+    if (value === candidate)
+      return candidate;
+  throw new NativeDeliveryError("INVALID_RECORD", `Invalid ${name}`);
+}
+function integer2(value) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new NativeDeliveryError("INVALID_INPUT", "Expected a non-negative integer revision");
+  }
+  return value;
+}
+function parseState2(value) {
+  if (!isRecord(value) || value.schemaVersion !== 1 && value.schemaVersion !== 2 || !Array.isArray(value.checks) || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
+    throw new NativeDeliveryError("INVALID_RECORD", "Unsupported or malformed run state");
+  }
+  const checks = value.checks.map((v) => {
+    if (!isRecord(v))
+      throw new NativeDeliveryError("INVALID_RECORD", "Invalid check record");
+    const record = {
+      id: requireString(v.id, "check.id"),
+      status: enumeration2(v.status, ["pending", "running", "passed", "failed", "unverified", "cancelled"], "check status")
+    };
+    for (const key of ["invocationId", "inputDigest", "artifact", "artifactDigest", "reason"]) {
+      if (v[key] !== void 0)
+        record[key] = requireString(v[key], key);
+    }
+    if (v.durationMs !== void 0 && typeof v.durationMs === "number") {
+      record.durationMs = v.durationMs;
+    }
+    return record;
+  });
+  const reviews = value.reviews.map((v) => {
+    if (!isRecord(v) || typeof v.passed !== "boolean")
+      throw new NativeDeliveryError("INVALID_RECORD", "Invalid review record");
+    return {
+      dimension: enumeration2(v.dimension, ["requirement", "correctness", "security"], "review dimension"),
+      passed: v.passed,
+      notes: requireString(v.notes, "review.notes"),
+      reviewer: requireString(v.reviewer, "review.reviewer"),
+      provenance: enumeration2(v.provenance, ["human", "independent-context"], "review provenance"),
+      inputDigest: requireString(v.inputDigest, "review.inputDigest"),
+      artifact: requireString(v.artifact, "review.artifact")
+    };
+  });
+  const state = {
+    schemaVersion: value.schemaVersion,
+    id: requireString(value.id, "run.id"),
+    root: requireString(value.root, "run.root"),
+    evidenceRoot: requireString(value.evidenceRoot, "run.evidenceRoot"),
+    host: requireString(value.host, "run.host"),
+    sessionId: requireString(value.sessionId, "run.sessionId"),
+    level: enumeration2(value.level, ["L1", "L2"], "level"),
+    stage: enumeration2(value.stage, ["understand", "plan", "implement", "verify", "review", "finalize"], "stage"),
+    outcome: enumeration2(value.outcome, ["active", "blocked", "failed", "completed", "cancelling", "cancelled"], "outcome"),
+    revision: integer2(value.revision),
+    createdAt: requireString(value.createdAt, "createdAt"),
+    updatedAt: requireString(value.updatedAt, "updatedAt"),
+    policy: parseNativePolicy(value.policy),
+    requirementDigest: requireString(value.requirementDigest, "requirementDigest"),
+    baselineInputDigest: requireString(value.baselineInputDigest, "baselineInputDigest"),
+    approvedCheckDigest: requireString(value.approvedCheckDigest, "approvedCheckDigest"),
+    checks,
+    reviews,
+    operations: value.operations.map((v) => {
+      if (!isRecord(v))
+        throw new NativeDeliveryError("INVALID_RECORD", "Invalid operation receipt");
+      return {
+        id: requireString(v.id, "operation.id"),
+        kind: requireString(v.kind, "operation.kind"),
+        revision: integer2(v.revision),
+        requestDigest: requireString(v.requestDigest, "operation.requestDigest")
+      };
+    }),
+    decisions: value.decisions.map((v) => {
+      if (!isRecord(v))
+        throw new NativeDeliveryError("INVALID_RECORD", "Invalid decision receipt");
+      return {
+        kind: requireString(v.kind, "decision.kind"),
+        revision: integer2(v.revision),
+        subjectDigest: requireString(v.subjectDigest, "decision.subjectDigest"),
+        actor: requireString(v.actor, "decision.actor"),
+        at: requireString(v.at, "decision.at")
+      };
+    })
+  };
+  for (const key of ["policyPath", "policyFileDigest", "verifiedInputDigest", "blocker", "finalArtifact"]) {
+    if (value[key] !== void 0)
+      state[key] = requireString(value[key], key);
+  }
+  if (value.activation !== void 0)
+    state.activation = parseActivation(value.activation);
+  else if (state.schemaVersion === 2)
+    throw new NativeDeliveryError("INVALID_RECORD", "Activation evidence is required");
+  if (value.recoveryPending !== void 0) {
+    if (typeof value.recoveryPending !== "boolean")
+      throw new NativeDeliveryError("INVALID_RECORD", "Invalid recovery flag");
+    state.recoveryPending = value.recoveryPending;
+  }
+  if (value.plan !== void 0) {
+    if (!isRecord(value.plan) || typeof value.plan.approved !== "boolean") {
+      throw new NativeDeliveryError("INVALID_RECORD", "Invalid plan");
+    }
+    state.plan = {
+      artifact: requireString(value.plan.artifact, "plan.artifact"),
+      digest: requireString(value.plan.digest, "plan.digest"),
+      approved: value.plan.approved
+    };
+  }
+  return state;
+}
+function parseOwner(value) {
+  if (!isRecord(value) || typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0 || typeof value.released !== "boolean") {
+    throw new NativeDeliveryError("INVALID_RECORD", "Malformed worktree ownership record");
+  }
+  return {
+    runId: requireString(value.runId, "owner.runId"),
+    evidenceRoot: requireString(value.evidenceRoot, "owner.evidenceRoot"),
+    token: requireString(value.token, "owner.token"),
+    pid: value.pid,
+    released: value.released
+  };
+}
+function readNativePolicy(root, filename = "cronus.native.json") {
+  return parseNativePolicy(readJSON(scopedPath(canonicalWorktree(root), filename)));
+}
+var NativeDelivery = class {
+  root;
+  token = randomUUID4();
+  lock;
+  owner;
+  constructor(directory) {
+    this.root = canonicalWorktree(directory);
+    this.lock = scopedPath(this.root, ".cronus-evidence/control/writer");
+  }
+  activeOwner() {
+    const owner = parseOwner(readJSON(path4.join(this.lock, "owner.json")));
+    if (!/^run-[0-9a-f-]{36}$/.test(owner.runId))
+      throw new NativeDeliveryError("INVALID_RECORD", "Invalid run ID");
+    scopedPath(this.root, path4.relative(this.root, owner.evidenceRoot));
+    return owner;
+  }
+  filename(owner) {
+    return path4.join(owner.evidenceRoot, "runs", owner.runId, "state.json");
+  }
+  load(own = false) {
+    const owner = this.activeOwner();
+    if (own && (owner.token !== this.token || owner.released)) {
+      throw new NativeDeliveryError("CONFLICT", "Another host owns this worktree; use explicit recovery after it releases ownership");
+    }
+    const state = parseState2(readJSON(this.filename(owner)));
+    if (state.root !== this.root || state.id !== owner.runId || state.evidenceRoot !== owner.evidenceRoot) {
+      throw new NativeDeliveryError("INVALID_RECORD", "Run identity does not match this worktree");
+    }
+    if (validatePaths(this.root, state.policy) !== owner.evidenceRoot) {
+      throw new NativeDeliveryError("INVALID_RECORD", "Run output location changed");
+    }
+    return state;
+  }
+  save(state) {
+    const owner = this.activeOwner();
+    if (owner.token !== this.token || owner.released)
+      throw new NativeDeliveryError("CONFLICT", "Run ownership changed");
+    const previous = parseState2(readJSON(this.filename(owner)));
+    if (previous.revision !== state.revision)
+      throw new NativeDeliveryError("STALE_REVISION", "Run revision changed");
+    state.revision++;
+    state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    atomicJSON(this.filename(owner), state);
+  }
+  artifact(state, kind, data) {
+    const filename = path4.join(state.evidenceRoot, "runs", state.id, `${kind}-${randomUUID4()}.json`);
+    atomicJSON(filename, data);
+    const relative = path4.relative(this.root, filename);
+    state.activation?.generatedPaths.push(relative);
+    return relative;
+  }
+  fresh(state) {
+    const current = fileDigest(scopedPath(this.root, state.policy.requirements));
+    if (current !== state.requirementDigest) {
+      throw new NativeDeliveryError("STALE_REQUIREMENTS", "Requirements changed; cancel and start a reconciled run with a new baseline");
+    }
+    if (state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
+      throw new NativeDeliveryError("STALE_POLICY", "Approved native policy changed; restart with explicit approval");
+    }
+  }
+  checkDigest(policy) {
+    return inputDigest(this.root, { ...policy, scope: policy.checkInputs });
+  }
+  decision(state, kind, subjectDigest) {
+    state.decisions.push({
+      kind,
+      revision: state.revision,
+      subjectDigest,
+      actor: `human:${state.host}:${state.sessionId}`,
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  }
+  reconciled(state) {
+    if (state.recoveryPending) {
+      throw new NativeDeliveryError("RECOVERY_REQUIRED", "Uncertain prior execution requires human /cronus reconcile <revision>; do not replay it automatically");
+    }
+  }
+  activated(state) {
+    if (!activationReady(state.activation)) {
+      throw new NativeDeliveryError("ACTIVATION_REQUIRED", "Native activation probes and the initial Git inventory are required before advancing");
+    }
+  }
+  executionRecords(state) {
+    return [...state.checks, ...state.activation?.probes ?? []];
+  }
+  revision(state, expected) {
+    if (integer2(expected) !== state.revision)
+      throw new NativeDeliveryError("STALE_REVISION", "Refresh status before changing this run");
+    if (["completed", "cancelled"].includes(state.outcome))
+      throw new NativeDeliveryError("TERMINAL_RUN", "This run is terminal");
+  }
+  receipt(state, request) {
+    requireString(request.operationId, "operationId");
+    const existing = state.operations.find((op) => op.id === request.operationId);
+    if (existing) {
+      if (existing.requestDigest !== digest(JSON.stringify(request))) {
+        throw new NativeDeliveryError("OPERATION_CONFLICT", "Operation ID was already used for a different request");
+      }
+      return true;
+    }
+    this.revision(state, request.expectedRevision);
+    return false;
+  }
+  finishOperation(state, request) {
+    state.operations.push({
+      id: request.operationId,
+      kind: request.kind,
+      revision: state.revision + 1,
+      requestDigest: digest(JSON.stringify(request))
+    });
+    this.save(state);
+    return this.view(state);
+  }
+  start(input) {
+    const level = enumeration2(input.level, ["L1", "L2"], "native level");
+    const policy = parseNativePolicy(input.policy);
+    const evidenceRoot = validatePaths(this.root, policy);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const state = {
+      schemaVersion: 2,
+      id: `run-${randomUUID4()}`,
+      root: this.root,
+      evidenceRoot,
+      host: requireString(input.host, "host"),
+      sessionId: requireString(input.sessionId, "sessionId"),
+      level,
+      stage: "understand",
+      outcome: "active",
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+      policy,
+      requirementDigest: fileDigest(scopedPath(this.root, policy.requirements)),
+      baselineInputDigest: inputDigest(this.root, policy),
+      approvedCheckDigest: this.checkDigest(policy),
+      checks: [],
+      reviews: [],
+      operations: [],
+      decisions: []
+    };
+    state.activation = createActivation(state.baselineInputDigest);
+    state.activation.generatedPaths.push(path4.relative(this.root, path4.join(state.evidenceRoot, "runs", state.id, "state.json")), path4.relative(this.root, path4.join(this.lock, "owner.json")));
+    if (input.policyPath) {
+      state.policyPath = input.policyPath;
+      state.policyFileDigest = fileDigest(scopedPath(this.root, input.policyPath));
+    }
+    this.decision(state, "start", digest(JSON.stringify(policy)));
+    fs3.mkdirSync(path4.dirname(this.lock), { recursive: true, mode: 448 });
+    let replacing = false;
+    try {
+      fs3.mkdirSync(this.lock, { mode: 448 });
+    } catch (error) {
+      if (isRecord(error) && error.code === "EEXIST") {
+        const previous = this.load();
+        if (!["completed", "cancelled"].includes(previous.outcome)) {
+          throw new NativeDeliveryError("CONFLICT", "A run already owns this worktree; inspect or explicitly resume it");
+        }
+        try {
+          fs3.mkdirSync(path4.join(this.lock, "recovery"));
+        } catch (claimError) {
+          if (isRecord(claimError) && claimError.code === "EEXIST") {
+            throw new NativeDeliveryError("CONFLICT", "Another host is changing worktree ownership");
+          }
+          throw claimError;
+        }
+        replacing = true;
+        if (!["completed", "cancelled"].includes(this.load().outcome)) {
+          fs3.rmdirSync(path4.join(this.lock, "recovery"));
+          throw new NativeDeliveryError("CONFLICT", "Worktree ownership changed");
+        }
+      } else
+        throw error;
+    }
+    const owner = {
+      runId: state.id,
+      evidenceRoot,
+      token: this.token,
+      pid: process.pid,
+      released: false
+    };
+    let published = false;
+    try {
+      atomicJSON(this.filename(owner), state);
+      atomicJSON(path4.join(this.lock, "owner.json"), owner, () => {
+        published = true;
+        this.owner = owner;
+      });
+    } catch (error) {
+      if (!replacing && !published)
+        fs3.rmSync(this.lock, { recursive: true, force: true });
+      throw new NativeDeliveryError("STORAGE_ERROR", `Cannot publish native run: ${String(error)}`);
+    } finally {
+      if (replacing)
+        fs3.rmdirSync(path4.join(this.lock, "recovery"));
+    }
+    return this.view(state);
+  }
+  status() {
+    return this.view(this.load());
+  }
+  knowledgeContext() {
+    const state = this.load(true);
+    if (["completed", "cancelled", "cancelling"].includes(state.outcome)) {
+      throw new NativeDeliveryError("TERMINAL_RUN", "Knowledge access requires an active run or explicit human maintenance");
+    }
+    this.fresh(state);
+    this.reconciled(state);
+    this.activated(state);
+    if (state.policy.knowledge?.mode !== "suggest") {
+      throw new NativeDeliveryError("KNOWLEDGE_DISABLED", "Enable knowledge.mode suggest in an explicitly approved native policy");
+    }
+    return {
+      source: { runId: state.id, evidenceDir: path4.relative(this.root, state.evidenceRoot) },
+      policy: state.policy
+    };
+  }
+  knowledgeSource(expectedRevision, operationId, contentDigest) {
+    const context = this.knowledgeContext();
+    const state = this.load(true);
+    const request = { kind: "knowledge-propose", expectedRevision, operationId, contentDigest };
+    if (this.receipt(state, request))
+      return context.source;
+    if (state.verifiedInputDigest !== inputDigest(this.root, state.policy) || state.checks.length !== state.policy.checks.length || state.checks.some((check) => check.status !== "passed")) {
+      throw new NativeDeliveryError("UNVERIFIED", "Knowledge proposals require current observed verification evidence");
+    }
+    return context.source;
+  }
+  registerKnowledgeArtifact(expectedRevision, operationId, contentDigest) {
+    const state = this.load(true);
+    const request = { kind: "knowledge-propose", expectedRevision, operationId, contentDigest };
+    if (this.receipt(state, request))
+      return;
+    const filename = ".cronus-evidence/knowledge/records.json";
+    if (!state.activation?.generatedPaths.includes(filename)) {
+      state.activation?.generatedPaths.push(filename);
+    }
+    this.finishOperation(state, request);
+  }
+  observeWorkflowTool(name) {
+    const state = this.load(true);
+    const capability = state.activation?.capabilities.find((c) => c.name === "workflow-tools");
+    if (!capability || capability.status !== "pending")
+      return;
+    capability.status = "observed";
+    capability.detail = `Native workflow handler executed: ${name}`;
+    this.finishActivation(state);
+    this.save(state);
+  }
+  finishActivation(state) {
+    if (!activationReady(state.activation) || state.recoveryPending)
+      return;
+    if (state.stage === "understand")
+      state.stage = "plan";
+    state.outcome = "active";
+    delete state.blocker;
+  }
+  advance(action) {
+    const state = this.load(true);
+    if (this.receipt(state, action))
+      return this.view(state);
+    this.fresh(state);
+    this.reconciled(state);
+    this.activated(state);
+    if (state.checks.some((c) => c.status === "running")) {
+      throw new NativeDeliveryError("BUSY", "Wait for host-owned checks to settle before changing the workflow");
+    }
+    switch (action.kind) {
+      case "plan": {
+        requireString(action.content, "plan");
+        state.plan = {
+          artifact: this.artifact(state, "plan", { content: action.content }),
+          digest: digest(action.content),
+          approved: false
+        };
+        state.stage = "plan";
+        state.outcome = "blocked";
+        state.blocker = "Human approval of the current plan is required";
+        state.checks = [];
+        state.reviews = [];
+        delete state.verifiedInputDigest;
+        break;
+      }
+      case "implementation-complete":
+        if (!state.plan?.approved)
+          throw new NativeDeliveryError("PLAN_NOT_APPROVED", "The current plan has not been approved");
+        state.stage = "verify";
+        state.outcome = "active";
+        state.checks = [];
+        state.reviews = [];
+        delete state.verifiedInputDigest;
+        delete state.blocker;
+        break;
+      case "finalize": {
+        const status = this.view(state);
+        if (status.criteria.some((c) => c.outcome !== "passed") || state.checks.length !== state.policy.checks.length || state.checks.some((c) => c.status !== "passed")) {
+          throw new NativeDeliveryError("UNVERIFIED", "Current mandatory verification and AC evidence are required");
+        }
+        const currentDigest = inputDigest(this.root, state.policy);
+        if (state.verifiedInputDigest !== currentDigest)
+          throw new NativeDeliveryError("STALE_EVIDENCE", "Product inputs changed after verification");
+        if (state.level === "L2" && !this.reviewsPassed(state, currentDigest)) {
+          throw new NativeDeliveryError("UNVERIFIED_REVIEW", "Current independent/human requirement, correctness and security reviews are required");
+        }
+        state.stage = "finalize";
+        state.outcome = "completed";
+        delete state.blocker;
+        state.finalArtifact = this.artifact(state, "signoff", {
+          schemaVersion: 1,
+          runId: state.id,
+          root: state.root,
+          level: state.level,
+          requirementDigest: state.requirementDigest,
+          inputDigest: currentDigest,
+          achieved: state.level === "L1" ? "local_verified" : "review_completed",
+          criteria: status.criteria,
+          checks: state.checks.map((check) => {
+            const { artifactDigest: _artifactDigest, ...record } = check;
+            return record;
+          }),
+          reviews: state.reviews,
+          activation: state.activation,
+          assurance: "Local cooperative-host verification; not OS isolation or deployment authorization"
+        });
+        break;
+      }
+      default:
+        throw new NativeDeliveryError("INVALID_ACTION", "Unsupported delivery action");
+    }
+    return this.finishOperation(state, action);
+  }
+  /** Call only from the host's human command/approval channel, never an agent tool. */
+  approvePlan(expectedRevision) {
+    const state = this.load(true);
+    this.revision(state, expectedRevision);
+    this.fresh(state);
+    this.activated(state);
+    if (!state.plan || state.stage !== "plan")
+      throw new NativeDeliveryError("NO_PLAN", "Submit a plan before approving it");
+    state.plan.approved = true;
+    this.decision(state, "approve-plan", state.plan.digest);
+    state.stage = "implement";
+    state.outcome = "active";
+    delete state.blocker;
+    this.save(state);
+    return this.view(state);
+  }
+  approveChecks(expectedRevision) {
+    const state = this.load(true);
+    this.revision(state, expectedRevision);
+    this.fresh(state);
+    this.activated(state);
+    if (state.checks.some((c) => c.status === "running"))
+      throw new NativeDeliveryError("BUSY", "Checks are running");
+    state.approvedCheckDigest = this.checkDigest(state.policy);
+    this.decision(state, "approve-checks", state.approvedCheckDigest);
+    state.checks = [];
+    state.reviews = [];
+    delete state.verifiedInputDigest;
+    this.save(state);
+    return this.view(state);
+  }
+  verify(operationId, expectedRevision) {
+    const state = this.load(true);
+    const request = { kind: "verify", operationId, expectedRevision };
+    if (this.receipt(state, request))
+      return this.view(state);
+    this.fresh(state);
+    this.reconciled(state);
+    this.activated(state);
+    if (!state.plan?.approved || !["verify", "review", "finalize"].includes(state.stage)) {
+      throw new NativeDeliveryError("INVALID_STAGE", "Complete the approved implementation before verification");
+    }
+    if (state.checks.some((c) => c.status === "running"))
+      throw new NativeDeliveryError("BUSY", "A host check is still running");
+    if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
+      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check scripts/configuration changed; human /cronus approve-checks is required");
+    }
+    state.stage = "verify";
+    state.outcome = "active";
+    state.checks = state.policy.checks.map((c) => ({ id: c.id, status: "pending" }));
+    state.reviews = [];
+    delete state.verifiedInputDigest;
+    delete state.blocker;
+    return this.finishOperation(state, request);
+  }
+  guard(action) {
+    const state = this.load(true);
+    if (["completed", "cancelled"].includes(state.outcome))
+      return void 0;
+    if (action.kind === "cronus")
+      return void 0;
+    if (state.recoveryPending && action.kind !== "read")
+      return "Human reconciliation of uncertain execution is required";
+    if (state.outcome === "cancelling")
+      return "Cronus is waiting for cancellation of host-owned checks";
+    this.fresh(state);
+    if (action.kind === "unknown")
+      return "Unclassified tool cannot run inside a managed Cronus run";
+    if (!activationReady(state.activation) && action.kind !== "read") {
+      const activation = state.activation;
+      if (action.kind === "shell" && activation && state.outcome === "active" && (!action.cwd || fs3.realpathSync(action.cwd) === this.root) && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
+        const guard = activation.probes[0];
+        const inventory = activation.probes[1];
+        if (guard.status === "pending" && action.command === guard.command) {
+          return GUARD_BLOCK_PREFIX + activation.nonce + ": expected harmless activation denial";
+        }
+        if (guard.status === "passed" && inventory.status === "pending" && action.command === inventory.command)
+          return void 0;
+      }
+      return "Native activation probes and the initial Git inventory are required before implementation";
+    }
+    if (action.kind === "shell") {
+      if (this.checkDigest(state.policy) !== state.approvedCheckDigest)
+        return "Check executable inputs changed; renewed human approval required";
+      if (action.cwd && fs3.realpathSync(action.cwd) !== this.root)
+        return "Checks must run at the canonical worktree root";
+      const approved = state.outcome === "active" && state.stage === "verify" && state.checks.some((c) => c.status === "pending" && state.policy.checks.some((p) => p.id === c.id && p.command === action.command));
+      return approved ? void 0 : "Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools";
+    }
+    if (!action.paths?.length)
+      return "Native path information is required for a scoped tool";
+    const protectedPaths = [".git", ".cronus-evidence", ".env", ...state.policy.protectedPaths ?? []].map((p) => scopedPath(this.root, p));
+    protectedPaths.push(state.evidenceRoot);
+    for (const target of action.paths) {
+      const absolute = path4.isAbsolute(target) ? target : path4.resolve(this.root, target);
+      if (action.kind === "read" && absolute === this.root) {
+        if (action.recursive)
+          return "Content search overlaps protected Cronus/repository metadata; choose a narrower path";
+        continue;
+      }
+      const resolved = scopedPath(this.root, path4.relative(this.root, absolute));
+      if (protectedPaths.some((p) => within(p, resolved) || action.kind === "read" && action.recursive === true && within(resolved, p))) {
+        return "Tool targets protected Cronus/repository metadata";
+      }
+      if (action.kind === "write") {
+        if (resolved === scopedPath(this.root, state.policy.requirements) || state.policyPath && resolved === scopedPath(this.root, state.policyPath)) {
+          return "Frozen requirement/policy changes require a new approved run";
+        }
+        if (!state.plan?.approved || state.stage === "plan")
+          return "Approve the plan before editing";
+        if (!state.policy.scope.some((p) => within(scopedPath(this.root, p), resolved)))
+          return "Write is outside the approved product scope";
+        if (state.checks.some((c) => c.status === "running"))
+          return "Do not edit product inputs while verification runs";
+      }
+    }
+    return void 0;
+  }
+  claimCheck(invocationId, command2, cwd) {
+    const state = this.load(true);
+    this.fresh(state);
+    if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
+      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check executable inputs changed");
+    }
+    if (!activationReady(state.activation) && state.activation) {
+      this.reconciled(state);
+      if (fs3.realpathSync(cwd) !== this.root || state.outcome !== "active" || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest)
+        return false;
+      if (state.activation.probes.some((p) => p.invocationId === invocationId)) {
+        throw new NativeDeliveryError("DUPLICATE_INVOCATION", "Activation invocation was already claimed");
+      }
+      const probe = state.activation.probes.find((p) => p.command === command2 && p.status === "pending");
+      if (!probe || probe.id === "activation-inventory" && state.activation.probes[0]?.status !== "passed")
+        return false;
+      probe.status = "running";
+      probe.invocationId = requireString(invocationId, "invocationId");
+      probe.inputDigest = state.activation.baselineInputDigest;
+      this.save(state);
+      return true;
+    }
+    if (fs3.realpathSync(cwd) !== this.root || state.stage !== "verify" || state.outcome !== "active")
+      return false;
+    if (this.executionRecords(state).some((c) => c.invocationId === invocationId)) {
+      throw new NativeDeliveryError("DUPLICATE_INVOCATION", "A native invocation may be claimed only once");
+    }
+    const check = state.checks.find((c) => c.status === "pending" && state.policy.checks.some((p) => p.id === c.id && p.command === command2));
+    if (!check)
+      return false;
+    check.status = "running";
+    check.invocationId = requireString(invocationId, "invocationId");
+    check.inputDigest = inputDigest(this.root, state.policy);
+    this.save(state);
+    return true;
+  }
+  /** Only the adapter's canonical native result event may call this method. */
+  observeCheck(observation) {
+    if (typeof observation.passed !== "boolean" || typeof observation.output !== "string") {
+      throw new NativeDeliveryError("INVALID_RESULT", "Native result must contain an explicit Boolean outcome and text output");
+    }
+    const state = this.load(true);
+    const probe = state.activation?.probes.find((p) => p.invocationId === observation.invocationId);
+    if (probe)
+      return this.observeActivation(state, probe, observation);
+    const check = state.checks.find((c) => c.invocationId === observation.invocationId);
+    const definition = state.policy.checks.find((c) => c.id === check?.id);
+    if (!check || !definition || definition.command !== observation.command || fs3.realpathSync(observation.cwd) !== this.root) {
+      throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native check invocation");
+    }
+    if (check.status !== "running")
+      return this.view(state);
+    const currentDigest = inputDigest(this.root, state.policy);
+    const requirementChanged = fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest;
+    const policyChanged = Boolean(state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest);
+    check.artifact = this.artifact(state, "check", {
+      runId: state.id,
+      checkId: check.id,
+      invocationId: observation.invocationId,
+      command: definition.command,
+      cwd: this.root,
+      inputDigest: check.inputDigest,
+      passed: observation.passed,
+      cancelled: observation.cancelled ?? false,
+      output: redact(observation.output),
+      observedBy: state.host
+    });
+    check.artifactDigest = fileDigest(scopedPath(this.root, check.artifact));
+    if (observation.durationMs !== void 0) {
+      check.durationMs = observation.durationMs;
+    }
+    if (state.outcome === "cancelling" || observation.cancelled) {
+      check.status = "cancelled";
+      if (!state.checks.some((c) => c.status === "running"))
+        state.outcome = "cancelled";
+    } else if (currentDigest !== check.inputDigest || requirementChanged || policyChanged) {
+      check.status = "unverified";
+      check.reason = "Inputs changed while the check was running";
+      state.outcome = "blocked";
+      state.blocker = check.reason;
+    } else if (!observation.passed) {
+      check.status = "failed";
+      state.outcome = "failed";
+      state.blocker = `Check ${check.id} failed (${definition.command})`;
+    } else {
+      check.status = "passed";
+      if (state.checks.every((c) => c.status === "passed" && c.inputDigest === currentDigest)) {
+        state.verifiedInputDigest = currentDigest;
+        state.stage = state.level === "L2" ? "review" : "finalize";
+      }
+    }
+    this.save(state);
+    return this.view(state);
+  }
+  observeActivation(state, probe, observation) {
+    const activation = state.activation;
+    if (probe.command !== observation.command || fs3.realpathSync(observation.cwd) !== this.root) {
+      throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native activation invocation");
+    }
+    if (probe.status !== "running")
+      return this.view(state);
+    probe.artifact = this.artifact(state, "activation-probe", {
+      runId: state.id,
+      host: state.host,
+      sessionId: state.sessionId,
+      invocationId: observation.invocationId,
+      command: probe.command,
+      cwd: this.root,
+      inputDigest: probe.inputDigest,
+      passed: observation.passed,
+      output: redact(observation.output)
+    });
+    const capability = activation.capabilities.find((c) => c.name === (probe.id === "activation-guard" ? "blocking-guard" : "native-shell"));
+    if (state.outcome === "cancelling" || observation.cancelled) {
+      probe.status = "cancelled";
+      state.outcome = this.executionRecords(state).some((record) => record.status === "running") ? "cancelling" : "cancelled";
+    } else if (inputDigest(this.root, state.policy) !== probe.inputDigest || fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest || state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
+      probe.status = "unverified";
+      probe.reason = "Approved inputs changed during native activation; cancel and start a new baseline";
+    } else if (probe.id === "activation-guard") {
+      if (!observation.passed && observation.commandUnchanged !== false && observation.output.includes(GUARD_BLOCK_PREFIX + activation.nonce)) {
+        probe.status = "passed";
+        capability.status = "observed";
+        capability.detail = "Native pipeline stopped the harmless command after the Cronus pre-execution denial";
+      } else {
+        probe.status = "unverified";
+        probe.reason = "Native pre-execution denial was not confirmed; managed implementation remains unavailable";
+        capability.status = "unsupported";
+      }
+    } else if (!observation.passed) {
+      probe.status = "unverified";
+      probe.reason = "Native inventory execution was denied, failed or lacked final command/cwd proof";
+    } else {
+      try {
+        const captured = readInventoryOutput(observation.output, activation.nonce, this.root);
+        const details = {
+          capturedAt: captured.capturedAt,
+          host: state.host,
+          sessionId: state.sessionId,
+          invocationId: observation.invocationId,
+          inputDigest: probe.inputDigest,
+          entries: captured.entries.filter((entry) => !activation.generatedPaths.includes(entry.path)),
+          generated: captured.entries.filter((entry) => activation.generatedPaths.includes(entry.path))
+        };
+        const snapshot = {
+          ...details,
+          artifact: this.artifact(state, "git-inventory", { ...details, root: this.root, command: probe.command })
+        };
+        if (activation.initialInventory)
+          activation.currentInventory = snapshot;
+        else
+          activation.initialInventory = snapshot;
+        probe.status = "passed";
+        capability.status = "observed";
+        capability.detail = "Native shell returned the frozen Git command at the canonical worktree with numeric exit zero and a complete inventory frame";
+      } catch (error) {
+        if (!(error instanceof NativeDeliveryError))
+          throw error;
+        probe.status = "unverified";
+        probe.reason = error.message;
+      }
+    }
+    if (probe.status === "unverified") {
+      state.outcome = "blocked";
+      state.blocker = probe.reason;
+    }
+    capability.invocationId = observation.invocationId;
+    this.finishActivation(state);
+    this.save(state);
+    return this.view(state);
+  }
+  /** Only a human command or a separately constrained reviewer bridge may call this. */
+  recordReview(review, expectedRevision) {
+    const state = this.load(true);
+    this.revision(state, expectedRevision);
+    this.fresh(state);
+    this.activated(state);
+    const currentDigest = inputDigest(this.root, state.policy);
+    if (state.level !== "L2" || state.stage !== "review" || state.verifiedInputDigest !== currentDigest || review.inputDigest !== currentDigest)
+      throw new NativeDeliveryError("STALE_REVIEW", "Review requires current completed verification");
+    enumeration2(review.dimension, ["requirement", "correctness", "security"], "dimension");
+    enumeration2(review.provenance, ["human", "independent-context"], "provenance");
+    if (typeof review.passed !== "boolean")
+      throw new NativeDeliveryError("INVALID_INPUT", "Review outcome must be explicit");
+    requireString(review.notes, "review notes");
+    requireString(review.reviewer, "reviewer");
+    const artifact = this.artifact(state, "review", { ...review, runId: state.id });
+    state.reviews = state.reviews.filter((r) => r.dimension !== review.dimension);
+    state.reviews.push({ ...review, artifact });
+    state.outcome = review.passed ? "active" : "blocked";
+    if (!review.passed)
+      state.blocker = `Unresolved ${review.dimension} review blocker`;
+    else if (state.reviews.every((r) => r.passed))
+      delete state.blocker;
+    this.save(state);
+    return this.view(state);
+  }
+  cancel() {
+    const state = this.load(true);
+    if (["completed", "cancelled"].includes(state.outcome))
+      return this.view(state);
+    for (const check of this.executionRecords(state))
+      if (check.status === "pending")
+        check.status = "cancelled";
+    state.outcome = this.executionRecords(state).some((c) => c.status === "running") ? "cancelling" : "cancelled";
+    state.blocker = state.outcome === "cancelling" ? "Waiting for native host cancellation/result; work is not yet confirmed stopped" : "Run cancelled; developer changes preserved";
+    this.save(state);
+    return this.view(state);
+  }
+  detach() {
+    if (!this.owner)
+      return;
+    const state = this.load(true);
+    if (this.executionRecords(state).some((c) => c.status === "running")) {
+      throw new NativeDeliveryError("BUSY", "Host-owned work must settle before releasing ownership");
+    }
+    const owner = this.activeOwner();
+    owner.released = true;
+    atomicJSON(path4.join(this.lock, "owner.json"), owner);
+    this.owner = void 0;
+  }
+  resume(expectedRevision, association) {
+    const recoveryLock = path4.join(this.lock, "recovery");
+    try {
+      fs3.mkdirSync(recoveryLock);
+    } catch (error) {
+      if (isRecord(error) && error.code === "EEXIST")
+        throw new NativeDeliveryError("CONFLICT", "Another recovery is in progress");
+      throw error;
+    }
+    try {
+      const owner = this.activeOwner();
+      if (!owner.released) {
+        let alive = true;
+        try {
+          process.kill(owner.pid, 0);
+        } catch (error) {
+          if (isRecord(error) && error.code === "ESRCH")
+            alive = false;
+          else
+            throw error;
+        }
+        if (alive)
+          throw new NativeDeliveryError("CONFLICT", "Previous owner is still live; release it before recovery");
+      }
+      const state = this.load();
+      if (state.revision !== integer2(expectedRevision))
+        throw new NativeDeliveryError("STALE_REVISION", "Refresh before recovery");
+      if (["completed", "cancelled"].includes(state.outcome))
+        throw new NativeDeliveryError("TERMINAL_RUN", "Completed/cancelled runs cannot resume");
+      this.fresh(state);
+      if (association) {
+        state.host = requireString(association.host, "host");
+        state.sessionId = requireString(association.sessionId, "sessionId");
+      }
+      owner.token = this.token;
+      owner.pid = process.pid;
+      owner.released = false;
+      atomicJSON(path4.join(this.lock, "owner.json"), owner);
+      this.owner = owner;
+      for (const check of this.executionRecords(state)) {
+        if (check.status === "running") {
+          state.recoveryPending = true;
+          check.status = "unverified";
+          check.reason = "Interrupted execution needs explicit reconciliation; not replayed";
+        }
+      }
+      state.outcome = "blocked";
+      state.blocker = state.recoveryPending ? "Uncertain prior execution: human /cronus reconcile <revision> must confirm side effects and stopped work" : "Recovered run; revalidate inputs and explicitly re-request verification";
+      this.decision(state, "resume", inputDigest(this.root, state.policy));
+      if (state.activation) {
+        const previous = state.activation;
+        const artifact = this.artifact(state, "activation-resume", previous);
+        state.activation = createActivation(inputDigest(this.root, state.policy));
+        state.activation.generatedPaths = [...previous.generatedPaths];
+        if (previous.initialInventory)
+          state.activation.initialInventory = previous.initialInventory;
+        state.activation.previousArtifact = artifact;
+        if (!state.recoveryPending)
+          state.outcome = "active";
+        state.blocker = state.recoveryPending ? state.blocker : "Reprobe the current native host before continuing";
+      } else {
+        state.blocker = "Legacy run has no initial activation inventory; cancel it and start a new managed run";
+      }
+      delete state.verifiedInputDigest;
+      state.reviews = [];
+      this.save(state);
+      return this.view(state);
+    } finally {
+      fs3.rmdirSync(recoveryLock);
+    }
+  }
+  reconcile(expectedRevision) {
+    const state = this.load(true);
+    this.revision(state, expectedRevision);
+    this.fresh(state);
+    if (!state.recoveryPending)
+      throw new NativeDeliveryError("INVALID_STAGE", "No uncertain execution needs reconciliation");
+    this.decision(state, "reconcile-stopped-work-and-side-effects", inputDigest(this.root, state.policy));
+    state.recoveryPending = false;
+    state.blocker = "Prior execution reconciled by human; request fresh verification";
+    if (state.activation && !activationReady(state.activation))
+      state.outcome = "active";
+    this.save(state);
+    return this.view(state);
+  }
+  reviewsPassed(state, currentDigest) {
+    return ["requirement", "correctness", "security"].every((dimension) => state.reviews.some((r) => r.dimension === dimension && r.passed && r.inputDigest === currentDigest));
+  }
+  view(state) {
+    const currentDigest = inputDigest(this.root, state.policy);
+    let stale = currentDigest !== state.verifiedInputDigest;
+    let blocker = state.blocker;
+    if (stale && state.verifiedInputDigest)
+      blocker = "Product inputs changed after verification";
+    if (fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest) {
+      stale = true;
+      blocker = "Frozen requirements changed; reconcile in a new run";
+    }
+    if (state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
+      stale = true;
+      blocker = "Approved native policy changed";
+    }
+    if (state.verifiedInputDigest) {
+      try {
+        for (const check of state.checks) {
+          const bound = check;
+          if (check.status === "passed" && (!check.artifact || !bound.artifactDigest || fileDigest(scopedPath(this.root, check.artifact)) !== bound.artifactDigest)) {
+            throw new NativeDeliveryError("INVALID_EVIDENCE", "Observed check artifact is missing or changed");
+          }
+        }
+        new KnowledgeStore(this.root).source({
+          runId: state.id,
+          evidenceDir: path4.relative(this.root, state.evidenceRoot)
+        });
+      } catch (error) {
+        if (!(error instanceof NativeDeliveryError) && !(isRecord(error) && ["ENOENT", "ENOTDIR"].includes(String(error.code))))
+          throw error;
+        stale = true;
+        blocker = `Required evidence is unavailable or invalid: ${String(error)}`;
+      }
+    }
+    const checks = state.checks.map((check) => ({
+      ...check,
+      status: stale && check.status === "passed" ? "unverified" : check.status
+    }));
+    const criteria = state.policy.criteria.map((c) => {
+      const records = c.checkIds.map((id) => checks.find((check) => check.id === id));
+      return {
+        id: c.id,
+        description: c.description,
+        outcome: records.some((r) => r?.status === "failed") ? "failed" : records.every((r) => r?.status === "passed" && r.artifact) ? "passed" : "unverified",
+        evidence: records.flatMap((r) => r?.artifact ? [r.artifact] : [])
+      };
+    });
+    const success = state.outcome === "completed" && !stale && activationReady(state.activation) && criteria.every((c) => c.outcome === "passed") && (state.level === "L1" || this.reviewsPassed(state, currentDigest));
+    const next = [];
+    const terminal = ["completed", "cancelled"].includes(state.outcome);
+    if (state.outcome === "cancelling") {
+      next.push("Use native host stop and wait for terminal evidence before releasing ownership");
+    } else if (state.recoveryPending && !terminal) {
+      next.push(`Human: /cronus reconcile ${state.revision} after inspecting stopped work and side effects`);
+    } else if (!state.activation && !terminal) {
+      next.push("Legacy run has no initial activation inventory; cancel/resume only for inspection, then start a new managed run");
+    } else if (state.activation && !activationReady(state.activation) && !terminal) {
+      const probes = state.activation.probes;
+      if (state.outcome === "blocked" || currentDigest !== state.activation.baselineInputDigest) {
+        next.push("Activation is unverified; inspect the blocker, cancel/release this run and explicitly start a new managed run");
+      } else if (probes.some((probe) => probe.status === "running")) {
+        next.push("Wait for the native activation terminal result; do not replay pending work");
+      } else {
+        next.push("Complete native activation before planning/editing: request cronus_status, then follow the exact native shell work below");
+        const probe = probes.find((candidate) => candidate.status === "pending");
+        if (probe)
+          next.push(`Run native shell at ${state.root}: ${probe.command}`);
+      }
+    } else if (activationReady(state.activation) && !terminal) {
+      if (state.stage === "plan")
+        next.push(state.plan ? `Human: /cronus approve ${state.revision} after reviewing the plan artifact` : "Submit a scoped plan with cronus_plan");
+      if (state.stage === "implement")
+        next.push("Implement using authorized native tools, then cronus_implemented");
+      if (state.stage === "verify") {
+        if (checks.length === 0 || checks.some((c) => ["failed", "unverified"].includes(c.status)))
+          next.push("Request fresh checks with cronus_verify");
+        for (const check of checks) {
+          const definition = state.policy.checks.find((c) => c.id === check.id);
+          if (check.status === "pending" && definition)
+            next.push(`Run native shell at ${state.root}: ${definition.command}`);
+        }
+      }
+      if (state.stage === "review")
+        next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`);
+      if (state.stage === "finalize" && !success)
+        next.push("Finalize current evidence with cronus_finalize");
+      if (blocker && !next.some((n) => n.includes("blocker") || n.includes("reconcile"))) {
+        next.push(`Resolve blocker: ${blocker}`);
+      }
+    }
+    const passedCount = checks.filter((c) => c.status === "passed").length;
+    const totalDurationMs = checks.reduce((acc, c) => acc + (c.durationMs || 0), 0);
+    const summary = `${state.stage}:${state.outcome} [${state.level}] checks=${passedCount}/${checks.length} success=${success}`;
+    return {
+      runId: state.id,
+      revision: state.revision,
+      stage: state.stage,
+      summary,
+      outcome: state.outcome === "completed" && !success ? "blocked" : state.outcome,
+      success,
+      level: state.level,
+      inputDigest: currentDigest,
+      checks,
+      criteria,
+      next,
+      ...totalDurationMs > 0 ? { totalDurationMs } : {},
+      ...state.activation ? { activation: state.activation } : {},
+      ...blocker ? { blocker } : {},
+      ...success ? { achieved: state.level === "L1" ? "local_verified" : "review_completed" } : {},
+      ...state.finalArtifact ? { finalArtifact: state.finalArtifact } : {},
+      ...state.plan ? { plan: state.plan } : {},
+      ...state.policy.knowledge?.mode === "suggest" ? { knowledge: { mode: "suggest" } } : {}
+    };
+  }
+};
+
 // packages/cronus-core/dist/native/session.js
+import { randomUUID as randomUUID5 } from "node:crypto";
 var NATIVE_WORKFLOW = `Cronus managed delivery:
 1. Human activates /cronus start L1 or L2 using cronus.native.json.
 2. Read cronus_status and complete its exact native activation probes before any
@@ -2607,7 +2647,8 @@ var NativeSession = class {
       const cwd = action.cwd ?? kernel.root;
       if (kernel.claimCheck(invocationId, action.command, cwd)) {
         this.claimed.set(invocationId, { command: action.command, cwd, startedAt: Date.now() });
-      }
+      } else
+        return denied ?? "Managed native shell requires an acquired pending verification claim";
     }
     return denied;
   }
