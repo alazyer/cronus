@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import createCronusExtension from '../src/index.js'
 import { isRecord } from '@cronus/core/native'
-import { enableTaste } from '../../cronus-core/test/native-fixture.js'
+import { enablePlaybook, enableTaste } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -224,4 +224,22 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
   expect(status.success).toBe(true)
   expect(status.achieved).toBe('local_verified')
   expect(status.taste).toEqual(tasteContext)
+})
+
+it('enforces playbook minLevel and plan sections through the Copilot CLI extension hooks', () => {
+  const { root } = fixture()
+  enablePlaybook(root, 'risky-change')
+  const extension = createCronusExtension(root)
+  const blockedL1 = extension.hooks.onUserPromptSubmitted({
+    sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
+  })
+  expect(isRecord(blockedL1) && blockedL1.decision).toBe('block')
+  expect(isRecord(blockedL1) && String(blockedL1.reason)).toContain('requires delivery level L2')
+
+  enablePlaybook(root, 'bug-fix')
+  const started = parseBlockReason(extension.hooks.onUserPromptSubmitted({
+    sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
+  }))
+  expect(isRecord(started) && isRecord(started.playbook) && started.playbook.id).toBe('bug-fix')
+  extension.hooks.onSessionEnd({ sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, reason: 'user_exit' })
 })

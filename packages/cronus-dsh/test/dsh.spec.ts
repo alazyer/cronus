@@ -6,7 +6,7 @@ import { apply } from '../src/index.js'
 import type { DshHost } from '../src/index.js'
 import type { NativeStatus } from '@cronus/core/native'
 import { KnowledgeStore, isRecord } from '@cronus/core/native'
-import { enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { enablePlaybook, enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 type Tool = Parameters<DshHost['tools']['register']>[0]
 type Guard = Parameters<DshHost['tools']['guard']>[0]
@@ -187,5 +187,42 @@ it('leaves other agent bindings untouched and denies unknown/background paths in
   expect(f.guard(f.execution('bash', { command: 'rtk proxy node --test', run_in_background: true }))).toContain('Background')
   const patch = f.execution('apply_patch', { patch: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: .git/config\n*** End Patch' })
   expect(f.guard(patch)).toContain('protected')
+  f.dispose()
+})
+
+it('enforces playbook minLevel and required plan sections through DSH host flow', async () => {
+  const f = fixture()
+  enablePlaybook(f.root, 'risky-change')
+  expect(() => f.human('start L1')).toThrow('requires delivery level L2')
+
+  enablePlaybook(f.root, 'bug-fix', { withTaste: true })
+  let status = f.human('start L1')
+  expect(status.playbook).toMatchObject({ id: 'bug-fix', source: 'builtin' })
+  status = await f.tool('cronus_status')
+  const activation = status.activation!
+  for (const probe of activation.probes) {
+    const exec = f.execution('bash', { command: probe.command, workdir: f.root })
+    const denied = f.guard(exec)
+    f.result(exec, denied ? { isError: true, error: { message: denied } }
+      : { isError: false, value: { kind: 'foreground', exitCode: 0, stdout: { text: inventoryOutput(activation.nonce, f.root) } } })
+  }
+  status = await f.tool('cronus_status')
+  await expect(f.tool('cronus_plan', { expectedRevision: status.revision, content: 'Missing headings' })).rejects.toThrow('missing required')
+  status = await f.tool('cronus_plan', {
+    expectedRevision: status.revision,
+    content: '## Reproduction\nBug.\n## Root Cause\nCause.\n## Fix Plan\nFix.\n## Verification Plan\nRun test.'
+  })
+  status = f.human(`approve ${status.revision}`)
+  status = await f.tool('cronus_implemented', { expectedRevision: status.revision })
+  status = await f.tool('cronus_verify', { expectedRevision: status.revision })
+  const exec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root, run_in_background: false })
+  expect(f.guard(exec)).toBeUndefined()
+  f.result(exec, {
+    isError: false, value: { kind: 'foreground', exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: 'ok' }, stderr: { text: '' } }
+  })
+  status = await f.tool('cronus_status')
+  const final = await f.tool('cronus_finalize', { expectedRevision: status.revision })
+  expect(final.success).toBe(true)
+  expect(final.playbook?.id).toBe('bug-fix')
   f.dispose()
 })

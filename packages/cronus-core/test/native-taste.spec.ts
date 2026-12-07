@@ -165,7 +165,7 @@ it.each([1, 2] as const)('rejects taste-bearing old schema %s without granting n
   expect(() => f.delivery.status()).toThrow('schemaVersion 3')
   fs.writeFileSync(path.join(f.root, '.cronus-evidence/runs', valid.id, 'state.json'), JSON.stringify({ ...valid, schemaVersion }))
   if (schemaVersion === 1) {
-    expect(() => new KnowledgeStore(f.root).source({ runId: valid.id, evidenceDir: '.cronus-evidence' })).toThrow('schemaVersion 2 or 3')
+    expect(() => new KnowledgeStore(f.root).source({ runId: valid.id, evidenceDir: '.cronus-evidence' })).toThrow('schemaVersion 2, 3 or 4')
   } else expect(new KnowledgeStore(f.root).source({ runId: valid.id, evidenceDir: '.cronus-evidence' }).taste).toBeUndefined()
 })
 

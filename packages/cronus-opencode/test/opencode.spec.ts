@@ -6,7 +6,7 @@ import type { ToolContext } from '@opencode-ai/plugin'
 import cronus from '../src/index.js'
 import { isRecord, KnowledgeStore } from '@cronus/core/native'
 import type { NativeStatus } from '@cronus/core/native'
-import { enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { enablePlaybook, enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 const disposers: (() => Promise<void>)[] = []
@@ -315,4 +315,17 @@ it('releases idle ownership on native disposal and does not hijack existing slas
   if (!replacement.tool?.cronus_status) throw new Error('Missing status')
   const owner = JSON.parse(fs.readFileSync(path.join(f.root, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
   expect(owner.released).toBe(true)
+})
+
+it('binds playbook preview into OpenCode permission scope and rejects mid-approval playbook changes', async () => {
+  const f = await fixture()
+  enablePlaybook(f.root, 'bug-fix')
+  let seenPlaybook: unknown
+  const started = await f.control('start L1', async (request, callID, ctx) => {
+    seenPlaybook = request.metadata?.scope && isRecord(request.metadata.scope)
+      ? request.metadata.scope.playbook : undefined
+    await f.permission(request, callID, ctx.messageID)
+  })
+  expect(seenPlaybook).toMatchObject({ id: 'bug-fix', source: 'builtin' })
+  expect(started.playbook).toMatchObject({ id: 'bug-fix', activeStage: 'understand' })
 })

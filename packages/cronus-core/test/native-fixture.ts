@@ -21,6 +21,41 @@ export function enableTaste(root: string, policyFilename = 'cronus.native.json')
   return taste
 }
 
+export function enablePlaybook(
+  root: string,
+  id = 'bug-fix',
+  options: { withTaste?: boolean; policyFilename?: string } = {}
+) {
+  const filename = path.join(root, options.policyFilename ?? 'cronus.native.json')
+  const raw: unknown = JSON.parse(fs.readFileSync(filename, 'utf8'))
+  const policy = typeof raw === 'object' && raw !== null && 'policy' in raw
+    ? (raw as { policy: unknown }).policy
+    : raw
+  const playbook = { id }
+  let taste: { profile: string } | undefined
+  if (options.withTaste) {
+    taste = { profile: 'minimal-change' }
+    fs.writeFileSync(path.join(root, 'cronus.taste.json'), JSON.stringify({
+      schemaVersion: 1,
+      profiles: {
+        'minimal-change': {
+          design: ['Prefer existing seams.'],
+          implementation: ['Smallest complete change.'],
+          testing: ['Focused boundary tests.'],
+          delivery: ['Concise evidence summary.']
+        }
+      }
+    }))
+  }
+  fs.writeFileSync(filename, JSON.stringify({
+    schemaVersion: 2,
+    policy,
+    playbook,
+    ...(taste ? { taste } : {})
+  }))
+  return { playbook, ...(taste ? { taste } : {}) }
+}
+
 export function inventoryOutput(nonce: string, root: string, status = ''): string {
   return `CRONUS_ACTIVATION_V1:${nonce} ` + JSON.stringify({ root, capturedAt: new Date().toISOString(), status })
 }

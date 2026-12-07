@@ -10,27 +10,32 @@ import { KnowledgeStore } from './knowledge.js'
 import type { KnowledgeDecision, KnowledgeResult, KnowledgeSource } from './knowledge.js'
 import { digest, scopedPath, within } from './storage.js'
 import { formatTasteContext } from '../taste.js'
+import { formatPlaybookContext } from '../playbook.js'
 
 export const NATIVE_WORKFLOW = `Cronus managed delivery:
 1. Human activates /cronus start L1 or L2 using cronus.native.json.
 2. Read cronus_status and complete its exact native activation probes before any
    edit or plan: the harmless guard probe must be denied; the Git inventory
    command must return real native evidence. Native permissions still apply.
-   Refresh cronus_status: taste, when present, is frozen advisory context for
-   design, implementation, testing and delivery, never check/permission authority.
-   Submit factual scoped plan content with cronus_plan; put preference discussion
-   in separate advisoryNotes, never promote it into functional evidence.
+   Refresh cronus_status: playbook, when present, freezes stage guidance plus
+   enforced minLevel, required ## plan sections and verify-failure stop rules;
+   taste, when present, is frozen advisory context for design, implementation,
+   testing and delivery, never check/permission authority. Submit factual scoped
+   plan content with cronus_plan (including all playbook requiredPlanSections);
+   put preference discussion in separate advisoryNotes, never functional evidence.
 3. Wait for human /cronus approve <revision>. Implement with scoped native file tools.
 4. Call cronus_implemented, then cronus_verify. Run each exact requested command
    through the host's normal shell tool at the worktree root. Native result
-   events, not submitted PASS text, provide verification evidence.
+   events, not submitted PASS text, provide verification evidence. Repeated
+   failed verify waves trigger the playbook stop rule back to plan + human approval.
 5. L2 needs current human or independent-context requirement, correctness and
    security reviews. Missing reviews remain unverified. Independent handoff must
-   supply current cronus_status.reviewRequest {runId,revision,inputDigest,tasteDigest}
-   and full taste snapshot to reviewer. Submit result {dimension,passed,notes,
-   reviewer,provenance:"independent-context",runId,revision,inputDigest,tasteDigest}
-   through independent review bridge, not human review syntax. Taste digest proves
-   supplied approved context, not subjective compliance. Never stamp unrelated results.
+   supply current cronus_status.reviewRequest {runId,revision,inputDigest,tasteDigest,
+   playbookDigest} and active playbook/taste context to reviewer. Submit result
+   {dimension,passed,notes,reviewer,provenance:"independent-context",runId,
+   revision,inputDigest,tasteDigest,playbookDigest} through independent review
+   bridge, not human review syntax. Digests prove supplied approved context, not
+   subjective compliance. Never stamp unrelated results.
 6. Call cronus_finalize. Report completed only if its structured success=true.
 Use current revision from cronus_status for every transition. Changed executable
 inputs require human /cronus approve-checks. Explain blockers and wait for the
@@ -169,14 +174,16 @@ export class NativeSession {
           }
         }
         const status = kernel.status()
-        if (status.taste && provenance !== 'human') {
-          throw new NativeDeliveryError('INVALID_REVIEW', 'Independent taste reviews require the result bridge with submitted runId, tasteDigest, inputDigest and revision')
+        if ((status.taste || status.playbook) && provenance !== 'human') {
+          throw new NativeDeliveryError('INVALID_REVIEW', 'Independent context-bound reviews require the result bridge with submitted runId, context digest(s), inputDigest and revision')
         }
         return this.owned().recordReview({
           dimension: dimension as ReviewDimension, passed: args[1] === 'pass',
           notes: noteTokens.join(' '), reviewer,
           provenance, inputDigest: requireString(status.inputDigest, 'inputDigest'),
-          ...(status.taste ? { runId: status.runId, tasteDigest: status.taste.digest, revision: status.revision } : {})
+          ...(status.taste || status.playbook ? { runId: status.runId, revision: status.revision } : {}),
+          ...(status.taste ? { tasteDigest: status.taste.digest } : {}),
+          ...(status.playbook ? { playbookDigest: status.playbook.digest } : {})
         }, this.commandRevision(args[2]))
       }
       case 'cancel':
@@ -447,6 +454,7 @@ export function formatNativeStatus(status: NativeStatus): string {
       lines.push(`  - ${action}`)
     }
   }
+  if (status.playbook) lines.push(formatPlaybookContext(status.playbook))
   if (status.taste) lines.push(formatTasteContext(status.taste))
   return lines.join('\n')
 }

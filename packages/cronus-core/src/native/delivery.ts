@@ -17,6 +17,7 @@ import type { NATIVE_TOOLS } from './session.js'
 import { KnowledgeStore } from './knowledge.js'
 import type { KnowledgeSource } from './knowledge.js'
 import { resolveTaste } from '../taste.js'
+import { checkPlanSections, projectPlaybookView, resolvePlaybook } from '../playbook.js'
 import { parseTasteProof, planDigest, tasteSubject } from './taste-proof.js'
 
 type BoundCheckRecord = NativeCheckRecord & { artifactDigest?: string }
@@ -61,7 +62,7 @@ function integer(value: unknown): number {
 }
 
 function parseState(value: unknown): NativeRunState {
-  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3) || !Array.isArray(value.checks)
+  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4) || !Array.isArray(value.checks)
     || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
     throw new NativeDeliveryError('INVALID_RECORD', 'Unsupported or malformed run state')
   }
@@ -174,10 +175,12 @@ export function previewNativeStart(directory: string, filename = 'cronus.native.
   const startPolicy = readNativePolicy(root, filename)
   const policy = 'policy' in startPolicy ? startPolicy.policy : startPolicy
   const taste = resolveTaste(root, 'policy' in startPolicy ? startPolicy.taste : undefined)
+  const playbook = resolvePlaybook(root, 'policy' in startPolicy && startPolicy.schemaVersion === 2 ? startPolicy.playbook : undefined)
   validatePaths(root, policy)
   return {
     policy,
     ...(taste ? { taste } : {}),
+    ...(playbook ? { playbook } : {}),
     policyDigest: fileDigest(scopedPath(root, filename)),
     requirementDigest: fileDigest(scopedPath(root, policy.requirements)),
     inputDigest: inputDigest(root, policy),
@@ -221,7 +224,7 @@ export class NativeDelivery {
     if (validatePaths(this.root, state.policy) !== owner.evidenceRoot) {
       throw new NativeDeliveryError('INVALID_RECORD', 'Run output location changed')
     }
-    if (state.taste) new KnowledgeStore(this.root).source({
+    if (state.taste || state.playbook) new KnowledgeStore(this.root).source({
       runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot)
     })
     return state
@@ -263,7 +266,8 @@ export class NativeDelivery {
     state.decisions.push({
       kind, revision: state.revision, subjectDigest,
       actor: `human:${state.host}:${state.sessionId}`, at: new Date().toISOString(),
-      ...(state.taste ? { tasteDigest: state.taste.digest } : {})
+      ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
+      ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
     })
   }
 
@@ -315,10 +319,20 @@ export class NativeDelivery {
     const startPolicy = parseNativeStartPolicy(input.policy)
     const policy = 'policy' in startPolicy ? startPolicy.policy : startPolicy
     const taste = resolveTaste(this.root, 'policy' in startPolicy ? startPolicy.taste : undefined)
+    const playbook = resolvePlaybook(this.root, 'policy' in startPolicy && startPolicy.schemaVersion === 2 ? startPolicy.playbook : undefined)
+    if (playbook && playbook.minLevel === 'L2' && level !== 'L2') {
+      throw new NativeDeliveryError(
+        'PLAYBOOK_LEVEL_REQUIRED',
+        `Playbook "${playbook.id}" requires delivery level L2`,
+        'Start with /cronus start L2'
+      )
+    }
     const evidenceRoot = validatePaths(this.root, policy)
     const now = new Date().toISOString()
     const state: NativeRunState = {
-      schemaVersion: taste ? 3 : 2, ...(taste ? { taste } : {}),
+      schemaVersion: playbook ? 4 : taste ? 3 : 2,
+      ...(taste ? { taste } : {}),
+      ...(playbook ? { playbook, consecutiveVerifyFailures: 0, verifyWaveFailed: false } : {}),
       id: `run-${randomUUID()}`, root: this.root, evidenceRoot,
       host: requireString(input.host, 'host'), sessionId: requireString(input.sessionId, 'sessionId'),
       level, stage: 'understand', outcome: 'active', revision: 0,
@@ -456,14 +470,27 @@ export class NativeDelivery {
       case 'plan': {
         requireString(action.content, 'plan')
         if (action.advisoryNotes !== undefined) requireString(action.advisoryNotes, 'plan advisoryNotes')
-        const context = state.taste ? { tasteDigest: state.taste.digest } : {}
+        if (state.playbook) {
+          const missing = checkPlanSections(action.content, state.playbook.requiredPlanSections)
+          if (missing.length > 0) {
+            throw new NativeDeliveryError(
+              'PLAN_INCOMPLETE',
+              `Plan for playbook "${state.playbook.id}" is missing required non-empty sections: ${missing.map(s => `## ${s}`).join(', ')}`,
+              'Add non-empty ## headings for each required playbook section and resubmit cronus_plan'
+            )
+          }
+        }
+        const context = {
+          ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
+          ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
+        }
         state.plan = {
           artifact: this.artifact(state, 'plan', {
             content: action.content,
             ...(action.advisoryNotes !== undefined ? { advisoryNotes: action.advisoryNotes } : {}),
             ...context
           }),
-          digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest), approved: false,
+          digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest, state.playbook?.digest), approved: false,
           ...context
         }
         state.stage = 'plan'
@@ -500,6 +527,7 @@ export class NativeDelivery {
         state.finalArtifact = this.artifact(state, 'signoff', {
           schemaVersion: 1, runId: state.id, root: state.root, level: state.level,
           ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
+          ...(state.playbook ? { playbookDigest: state.playbook.digest } : {}),
           requirementDigest: state.requirementDigest, inputDigest: currentDigest,
           achieved: state.level === 'L1' ? 'local_verified' : 'review_completed',
           criteria: status.criteria,
@@ -528,6 +556,10 @@ export class NativeDelivery {
     if (!state.plan || state.stage !== 'plan') throw new NativeDeliveryError('NO_PLAN', 'Submit a plan before approving it')
     state.plan.approved = true
     this.decision(state, 'approve-plan', tasteSubject(state, 'approve-plan'))
+    if (state.playbook) {
+      state.consecutiveVerifyFailures = 0
+      state.verifyWaveFailed = false
+    }
     state.stage = 'implement'
     state.outcome = 'active'
     delete state.blocker
@@ -566,6 +598,7 @@ export class NativeDelivery {
     }
     state.stage = 'verify'
     state.outcome = 'active'
+    if (state.playbook) state.verifyWaveFailed = false
     state.checks = state.policy.checks.map(c => ({ id: c.id, status: 'pending' }))
     state.reviews = []
     delete state.verifiedInputDigest
@@ -704,12 +737,33 @@ export class NativeDelivery {
       state.blocker = check.reason
     } else if (!observation.passed) {
       check.status = 'failed'
-      state.outcome = 'failed'
-      state.blocker = `Check ${check.id} failed (${definition.command})`
+      if (state.playbook) {
+        if (!state.verifyWaveFailed) {
+          state.verifyWaveFailed = true
+          state.consecutiveVerifyFailures = (state.consecutiveVerifyFailures ?? 0) + 1
+        }
+        const limit = state.playbook.maxConsecutiveVerifyFailures
+        if (limit !== undefined && (state.consecutiveVerifyFailures ?? 0) >= limit) {
+          state.stage = 'plan'
+          state.outcome = 'blocked'
+          delete state.plan
+          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan and obtain human /cronus approve`
+        } else {
+          state.outcome = 'failed'
+          state.blocker = `Check ${check.id} failed (${definition.command})`
+        }
+      } else {
+        state.outcome = 'failed'
+        state.blocker = `Check ${check.id} failed (${definition.command})`
+      }
     } else {
       check.status = 'passed'
       if (state.checks.every(c => c.status === 'passed' && c.inputDigest === currentDigest)) {
         state.verifiedInputDigest = currentDigest
+        if (state.playbook) {
+          state.consecutiveVerifyFailures = 0
+          state.verifyWaveFailed = false
+        }
         state.stage = state.level === 'L2' ? 'review' : 'finalize'
       }
     }
@@ -802,19 +856,21 @@ export class NativeDelivery {
     }
     for (const review of reviews) {
       if (Object.keys(review).some(key => ![
-        'dimension', 'passed', 'notes', 'reviewer', 'provenance', 'inputDigest', 'runId', 'tasteDigest', 'revision'
+        'dimension', 'passed', 'notes', 'reviewer', 'provenance', 'inputDigest', 'runId', 'tasteDigest', 'playbookDigest', 'revision'
       ].includes(key))) {
         throw new NativeDeliveryError('INVALID_REVIEW', 'Unsupported review result fields')
       }
       if (state.level !== 'L2' || state.stage !== 'review' || state.verifiedInputDigest !== currentDigest
         || review.inputDigest !== currentDigest) throw new NativeDeliveryError('STALE_REVIEW', 'Review requires current completed verification')
-      if (state.taste && (review.runId !== state.id || review.tasteDigest !== state.taste.digest
-        || review.revision !== expectedRevision)) {
-        throw new NativeDeliveryError('STALE_REVIEW', 'Review requires submitted current runId, tasteDigest and revision')
-      }
-      if (!state.taste && (review.tasteDigest !== undefined
+      if (state.taste || state.playbook) {
+        if (review.runId !== state.id || review.revision !== expectedRevision
+          || (state.taste ? review.tasteDigest !== state.taste.digest : review.tasteDigest !== undefined)
+          || (state.playbook ? review.playbookDigest !== state.playbook.digest : review.playbookDigest !== undefined)) {
+          throw new NativeDeliveryError('STALE_REVIEW', 'Review requires submitted current runId, context digest(s) and revision')
+        }
+      } else if (review.tasteDigest !== undefined || review.playbookDigest !== undefined
         || review.runId !== undefined && review.runId !== state.id
-        || review.revision !== undefined && review.revision !== expectedRevision)) {
+        || review.revision !== undefined && review.revision !== expectedRevision) {
         throw new NativeDeliveryError('STALE_REVIEW', 'Review run/context/revision does not match')
       }
       enumeration(review.dimension, ['requirement', 'correctness', 'security'], 'dimension')
@@ -918,7 +974,8 @@ export class NativeDelivery {
       }
       delete state.verifiedInputDigest
       state.reviews = []
-      if (state.taste) state.checks = []
+      if (state.taste || state.playbook) state.checks = []
+      if (state.playbook) state.verifyWaveFailed = false
       this.save(state)
       return this.view(state)
     } finally {
@@ -1012,7 +1069,15 @@ export class NativeDelivery {
         if (probe) next.push(`Run native shell at ${state.root}: ${probe.command}`)
       }
     } else if (activationReady(state.activation) && !terminal) {
-      if (state.stage === 'plan') next.push(state.plan ? `Human: /cronus approve ${state.revision} after reviewing the plan artifact` : 'Submit a scoped plan with cronus_plan')
+      if (state.stage === 'plan') {
+        if (state.plan) {
+          next.push(`Human: /cronus approve ${state.revision} after reviewing the plan artifact`)
+        } else if (state.playbook) {
+          next.push(`Submit a scoped plan with cronus_plan including required sections: ${state.playbook.requiredPlanSections.map(s => `## ${s}`).join(', ')}`)
+        } else {
+          next.push('Submit a scoped plan with cronus_plan')
+        }
+      }
       if (state.stage === 'implement') next.push('Implement using authorized native tools, then cronus_implemented')
       if (state.stage === 'verify') {
         if (checks.length === 0 || checks.some(c => ['failed', 'unverified'].includes(c.status))) next.push('Request fresh checks with cronus_verify')
@@ -1035,10 +1100,12 @@ export class NativeDelivery {
       outcome: state.outcome === 'completed' && !success ? 'blocked' : state.outcome,
       success, level: state.level, inputDigest: currentDigest, checks, criteria, next,
       ...(state.taste ? { taste: state.taste } : {}),
+      ...(state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0) } : {}),
       ...(state.stage === 'review' ? {
         reviewRequest: {
           runId: state.id, revision: state.revision, inputDigest: currentDigest,
-          ...(state.taste ? { tasteDigest: state.taste.digest } : {})
+          ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
+          ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
         }
       } : {}),
       ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
