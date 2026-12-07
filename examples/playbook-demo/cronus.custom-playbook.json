@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "policy": {
+    "requirements": "SPEC.md",
+    "scope": ["src", "test"],
+    "checkInputs": ["test"],
+    "checks": [
+      {
+        "id": "price-tests",
+        "description": "AC1 & AC2: parsePriceCents handles valid decimals and rejects invalid inputs",
+        "command": "node --test test/price.test.mjs"
+      }
+    ],
+    "criteria": [
+      {
+        "id": "AC1",
+        "description": "Accurate non-negative cent conversion without floating-point drift",
+        "checkIds": ["price-tests"]
+      },
+      {
+        "id": "AC2",
+        "description": "Reject negative, malformed, or >2 decimal inputs",
+        "checkIds": ["price-tests"]
+      }
+    ]
+  },
+  "playbook": {
+    "id": "api-hotfix"
+  }
+}

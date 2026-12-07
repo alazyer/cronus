@@ -222,6 +222,80 @@ commands or downgrade required negative reviews. A digest certifies supplied
 context identity, not subjective adherence. Taste is not new functional evidence
 or automatically reusable knowledge; historical source taste is advisory only.
 
+## Optional playbooks
+
+Playbooks specialize **how** an agent executes inside Cronus's existing delivery
+stages (`understand -> plan -> implement -> verify -> review -> finalize`). They
+are strictly opt-in: no `playbook` selector means zero catalog reads and no
+behavior change.
+
+Cronus ships four immutable built-in playbooks inside `@cronus/core` (usable
+without any extra catalog file):
+
+| Built-in ID | `minLevel` | Required `##` plan sections | Verify stop rule |
+| --- | --- | --- | --- |
+| `bug-fix` | `L1` | `Reproduction`, `Root Cause`, `Fix Plan`, `Verification Plan` | 3 consecutive failed waves |
+| `feature` | `L1` | `Requirements & ACs`, `Data Shapes & Seams`, `Verification Plan` | None |
+| `refactor` | `L1` | `Behavior Invariant`, `Scope & Callers`, `Verification Plan` | None |
+| `risky-change` | `L2` | `Blast Radius`, `Rollback Plan`, `Security & Data Impact`, `Verification Plan` | 3 consecutive failed waves |
+
+Select a playbook (optionally combined with `taste`) using the `schemaVersion: 2`
+policy envelope in `cronus.native.json`:
+
+```json
+{
+  "schemaVersion": 2,
+  "policy": {
+    "requirements": "SPEC.md",
+    "scope": ["src", "test"],
+    "checkInputs": ["test"],
+    "checks": [
+      {
+        "id": "price-tests",
+        "description": "AC1 & AC2: parsePriceCents behavioral checks",
+        "command": "node --test test/price.test.mjs"
+      }
+    ],
+    "criteria": [
+      {
+        "id": "AC1",
+        "description": "Accurate cent conversion",
+        "checkIds": ["price-tests"]
+      }
+    ]
+  },
+  "playbook": { "id": "bug-fix" },
+  "taste": { "profile": "minimal-change" }
+}
+```
+
+Projects can also define custom playbooks in a single worktree-root
+`cronus.playbooks.json` (`{ "schemaVersion": 1, "playbooks": { "<id>": { ... } } }`).
+Built-in IDs are reserved and cannot be shadowed. Custom catalogs follow the
+same no-follow regular-file security rules as `cronus.taste.json` (64 KiB
+catalog cap, 6 KiB resolved snapshot cap, strict UTF-8, secret scanning, no
+shell commands).
+
+Playbook runs store `schemaVersion: 4` run state with the frozen playbook
+snapshot and enforce three runtime invariants in the host-neutral kernel:
+
+1. **`minLevel`**: Starting a `minLevel: "L2"` playbook at `L1` fails before
+   acquiring ownership (`PLAYBOOK_LEVEL_REQUIRED`).
+2. **`requiredPlanSections`**: `cronus_plan` rejects plans missing any required
+   non-empty `##`/`###` Markdown heading (`PLAN_INCOMPLETE`, ignoring fenced
+   code blocks).
+3. **`maxConsecutiveVerifyFailures`**: Consecutive failed verification waves
+   (one increment per failed wave, not per individual check) halt the run back
+   to `plan`, clearing the previous plan until the agent submits a revised
+   `cronus_plan` and obtains fresh human `/cronus approve`.
+
+Stage steps, stop rules and review focus remain structured guidance projected
+into `cronus_status.playbook`. `playbookDigest` is bound into start receipts,
+plans, human/independent reviews, final signoff and optional historical
+`KnowledgeRecord.sourcePlaybook`. Resume preserves the frozen snapshot and
+failure streak without re-reading `cronus.playbooks.json`. See the runnable
+[playbook demo](../examples/playbook-demo/README.md).
+
 ## Managed workflow
 
 Launch at the Git worktree root. Pi's native bash has no per-call cwd option;

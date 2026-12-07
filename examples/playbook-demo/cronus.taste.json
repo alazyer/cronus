@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "profiles": {
+    "minimal-change": {
+      "design": ["Keep parsing pure and dependency-free."],
+      "implementation": ["Prefer small localized diffs with clear validation."],
+      "testing": ["Cover boundary cases without redundant assertions."],
+      "delivery": ["Summarize root cause, fix, and observed test evidence concisely."]
+    }
+  }
+}

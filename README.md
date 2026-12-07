@@ -20,6 +20,7 @@ agent/model loop.
 * [DSH Profiles](./profiles/)
 * [Client Injection Templates](./templates/)
 * [Mock Client Example](./examples/mock-client/)
+* [Playbook Demo Example](./examples/playbook-demo/)
 * [Cordis Plugins Monorepo](./packages/)
 
 ---
@@ -84,10 +85,23 @@ stages inherit, and `[]` clears soft preferences. No selection means no catalog
 read or behavior change.
 
 Native plugins use a versioned `cronus.native.json` envelope containing
-`schemaVersion: 1`, the existing `policy`, and `taste: { profile, overrides? }`.
-One saved context follows planning, approval, review and signoff; resume does not
-adopt catalog edits or another developer's preferences. See
-[catalog, complete policy example and limits](docs/native-plugins.md#optional-developer-taste).
+`schemaVersion: 1`, the existing `policy`, and `taste: { profile, overrides? }`,
+or `schemaVersion: 2` to combine `policy` with an optional `playbook` and/or
+`taste`. One saved context follows planning, approval, review and signoff;
+resume does not adopt catalog edits or another developer's preferences. See
+[developer taste](docs/native-plugins.md#optional-developer-taste) and
+[playbooks](docs/native-plugins.md#optional-playbooks).
+
+## Playbooks
+
+Opt-in playbooks add task-shaped rigor inside Cronus's native delivery gates
+(`bug-fix`, `feature`, `refactor`, `risky-change`, plus optional project-root
+`cronus.playbooks.json` definitions). Selected via `schemaVersion: 2` in
+`cronus.native.json`, a playbook is frozen into `schemaVersion: 4` run state and
+enforces `minLevel`, required `##` plan sections (`PLAN_INCOMPLETE`), and
+consecutive failed verify-wave stop rules across Pi, DSH, OpenCode and Copilot
+CLI. Try the runnable demo: `node examples/playbook-demo/run-demo.mjs`
+(see [examples/playbook-demo](./examples/playbook-demo/README.md)).
 
 Legacy delivery has an explicit entrypoint:
 

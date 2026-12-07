@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "playbooks": {
+    "api-hotfix": {
+      "title": "API Hotfix",
+      "summary": "L2-governed hotfix for public API parsing or validation regressions.",
+      "minLevel": "L2",
+      "requiredPlanSections": [
+        "Incident Scope",
+        "Root Cause",
+        "Rollback Plan",
+        "Verification Plan"
+      ],
+      "maxConsecutiveVerifyFailures": 2,
+      "stages": {
+        "understand": [
+          "Confirm exact failing API contract from frozen SPEC.md before editing."
+        ],
+        "plan": [
+          "Document blast radius, root cause, rollback path, and regression tests."
+        ],
+        "implement": [
+          "Fix the defect with minimal surface area and add boundary tests."
+        ],
+        "verify": [
+          "Run all approved verification checks at the canonical worktree root."
+        ],
+        "review": [
+          "Verify input validation, backward compatibility, and rollback safety."
+        ],
+        "finalize": [
+          "Confirm all L2 reviews and check evidence are current before signoff."
+        ]
+      },
+      "stopRules": [
+        "Requires L2 delivery level.",
+        "Halt back to plan after 2 consecutive failed verify waves."
+      ],
+      "reviewFocus": [
+        "Fail-closed validation at API input boundaries.",
+        "Zero silent breaking changes for valid callers."
+      ]
+    }
+  }
+}
