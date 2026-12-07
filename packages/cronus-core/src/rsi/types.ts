@@ -61,8 +61,13 @@ export interface RsiRevision {
   version: number
   proposalId: string
   appliedAt: string
-  previousConfigSnapshot?: string
-  previousAgentsMdSnapshot?: string
+  /** null proves prior absence; undefined supports historical revisions only. */
+  previousConfigSnapshot?: string | null
+  previousAgentsMdSnapshot?: string | null
+  appliedConfigSnapshot?: string
+  appliedAgentsMdSnapshot?: string
+  /** Archived revisions retain restoration material but are no longer active. */
+  rolledBackAt?: string
   mutation: RsiMutation
 }
 

@@ -1,6 +1,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadCronusConfig } from './config.js'
+import { atomicJSON } from './native/storage.js'
+
+function isRunRecord(value: unknown): value is DeliveryRunRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  const count = (number: unknown): boolean => typeof number === 'number' && Number.isSafeInteger(number) && number >= 0
+  return typeof record.id === 'string' && record.id.length > 0 &&
+    typeof record.timestamp === 'string' && typeof record.goal === 'string' && typeof record.passed === 'boolean' &&
+    typeof record.totalDurationMs === 'number' && Number.isFinite(record.totalDurationMs) && record.totalDurationMs >= 0 &&
+    count(record.tsErrorsCount) && count(record.testFailuresCount) &&
+    (record.autoRepaired === undefined || typeof record.autoRepaired === 'boolean') &&
+    (record.changedFilesCount === undefined || count(record.changedFilesCount))
+}
 
 export interface DeliveryRunRecord {
   id: string
@@ -40,7 +53,6 @@ export class DeliveryHistoryTracker {
    */
   static recordRun(targetDir: string, record: Omit<DeliveryRunRecord, 'id' | 'timestamp'> & { id?: string; timestamp?: string }): DeliveryRunRecord {
     const historyFile = this.getHistoryFilePath(targetDir)
-    fs.mkdirSync(path.dirname(historyFile), { recursive: true })
 
     const fullRecord: DeliveryRunRecord = {
       id: record.id || `run-${Date.now().toString(36)}`,
@@ -55,28 +67,40 @@ export class DeliveryHistoryTracker {
     }
 
     const records = this.getRecords(targetDir)
+    if (!isRunRecord(fullRecord)) throw new Error('[Cronus History] Invalid delivery run record')
     records.push(fullRecord)
 
     // Keep last 100 runs
     const capped = records.slice(-100)
-    fs.writeFileSync(historyFile, JSON.stringify(capped, null, 2) + '\n', 'utf-8')
+    try {
+      atomicJSON(historyFile, capped)
+    } catch (error) {
+      throw new Error(`[Cronus History] Cannot save history ${historyFile}: ${String(error)}`, { cause: error })
+    }
     return fullRecord
   }
 
   /**
-   * Retrieves all delivery records from history.json.
+   * Retrieves delivery records; only a missing history file means no records.
    */
   static getRecords(targetDir: string = process.cwd()): DeliveryRunRecord[] {
     const historyFile = this.getHistoryFilePath(targetDir)
-    if (!fs.existsSync(historyFile)) {
-      return []
+    let content: string
+    try {
+      if (!fs.lstatSync(historyFile).isFile()) throw new Error('Expected a regular, non-symlink history file')
+      const bytes = fs.readFileSync(historyFile)
+      content = bytes.toString('utf8')
+      if (!bytes.equals(Buffer.from(content, 'utf8'))) throw new Error('Invalid UTF-8 history')
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return []
+      throw new Error(`[Cronus History] Cannot read history ${historyFile}: ${String(error)}`, { cause: error })
     }
     try {
-      const content = fs.readFileSync(historyFile, 'utf-8')
-      const parsed = JSON.parse(content)
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
+      const parsed: unknown = JSON.parse(content)
+      if (!Array.isArray(parsed) || !parsed.every(isRunRecord)) throw new Error('Expected an array of delivery run records')
+      return parsed
+    } catch (error) {
+      throw new Error(`[Cronus History] Invalid history in ${historyFile}: ${String(error)}`, { cause: error })
     }
   }
 

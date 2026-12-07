@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
+import { execFileSync } from 'node:child_process'
 import {
   createCronusKernel,
   DeliveryHistoryTracker,
@@ -13,10 +13,12 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
   let tempDir: string
 
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-ci-watch-test-'))
+    tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-ci-watch-test-'))
+    execFileSync('git', ['init', '-q'], { cwd: tempDir })
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     try {
       fs.rmSync(tempDir, { recursive: true, force: true })
     } catch {
@@ -25,6 +27,49 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
   })
 
   describe('DeliveryHistoryTracker', () => {
+    it.each(['{broken', 'null', '{}', '[null]', '[{"id":"incomplete"}]'])(
+      'rejects malformed history without replacing bytes: %s', content => {
+        const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+        fs.mkdirSync(path.dirname(filename), { recursive: true })
+        fs.writeFileSync(filename, content)
+        expect(() => DeliveryHistoryTracker.getRecords(tempDir)).toThrow('[Cronus History]')
+        expect(() => DeliveryHistoryTracker.recordRun(tempDir, {
+          goal: 'Do not overwrite', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0
+        })).toThrow('[Cronus History]')
+        expect(fs.readFileSync(filename, 'utf8')).toBe(content)
+      }
+    )
+
+    it('does not treat unreadable history as missing', () => {
+      const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+      fs.mkdirSync(filename, { recursive: true })
+      expect(() => DeliveryHistoryTracker.getRecords(tempDir)).toThrow('[Cronus History]')
+      expect(() => DeliveryHistoryTracker.recordRun(tempDir, {
+        goal: 'Unreadable', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0
+      })).toThrow('[Cronus History]')
+      expect(fs.statSync(filename).isDirectory()).toBe(true)
+    })
+
+    it('keeps diagnostic history bytes when atomic persistence fails', () => {
+      const record = { goal: 'Recorded', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0 }
+      DeliveryHistoryTracker.recordRun(tempDir, record)
+      const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+      const before = fs.readFileSync(filename)
+      vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('Write denied') })
+      expect(() => DeliveryHistoryTracker.recordRun(tempDir, record)).toThrow('Cannot save history')
+      expect(fs.readFileSync(filename)).toEqual(before)
+    })
+
+    it('supports legacy absolute evidenceDir without native path policy constraints', () => {
+      const evidenceDir = path.join(tempDir, 'custom-evidence')
+      fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({ evidenceDir }))
+      const record = DeliveryHistoryTracker.recordRun(tempDir, {
+        goal: 'Custom evidence', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0
+      })
+      expect(DeliveryHistoryTracker.getRecords(tempDir)).toEqual([record])
+      expect(fs.existsSync(path.join(evidenceDir, 'history.json'))).toBe(true)
+    })
+
     it('records runs and calculates performance metrics', () => {
       expect(DeliveryHistoryTracker.getRecords(tempDir)).toHaveLength(0)
 

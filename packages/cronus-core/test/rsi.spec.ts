@@ -10,6 +10,7 @@ import {
   RsiEvolutionEngine
 } from '../src/rsi/index.js'
 import { DeliveryRunRecord } from '../src/history.js'
+import type { RsiMutation } from '../src/rsi/types.js'
 
 function createTempWorkspace(label: string): string {
   const dir = fs.mkdtempSync(path.join(process.cwd(), `.cronus-rsi-${label}-`))
@@ -25,6 +26,16 @@ function createTempWorkspace(label: string): string {
   }))
   fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Project Instructions\nBase instructions.\n')
   return dir
+}
+
+function stageProposal(rsi: RsiEvolutionEngine, dir: string, id: string, mutation: RsiMutation): void {
+  const state = rsi.loadState(dir)
+  state.proposals.push({
+    id, version: state.currentVersion + 1, title: 'Rule', rationale: 'Defect',
+    target: 'prompt_spec', mutation, evidenceRunIds: [],
+    status: 'replay_passed', createdAt: new Date().toISOString()
+  })
+  rsi.saveState(dir, state)
 }
 
 describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
@@ -167,6 +178,276 @@ describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
   })
 
   describe('RsiReplayEngine & RsiEvolutionEngine End-to-End Lifecycle', () => {
+    it('restores every revision from v2 to v0 and retains rollback material', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('multi-rollback')
+      const configPath = path.join(dir, 'cronus.config.json')
+      const agentsPath = path.join(dir, 'AGENTS.md')
+      const originalConfig = fs.readFileSync(configPath, 'utf8')
+      const originalAgents = fs.readFileSync(agentsPath, 'utf8')
+      try {
+        const mutations: RsiMutation[] = [
+          { guardRules: { protectedPaths: ['private/**'] }, promptGuidance: 'First rule' },
+          { additionalStages: ['lint'], promptGuidance: 'Second rule' }
+        ]
+        for (const [index, mutation] of mutations.entries()) {
+          stageProposal(rsi, dir, `multi-${index}`, mutation)
+          rsi.applyProposal(dir, `multi-${index}`)
+        }
+        expect(rsi.rollback(dir, 0).version).toBe(0)
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(originalConfig)
+        expect(fs.readFileSync(agentsPath, 'utf8')).toBe(originalAgents)
+        expect(rsi.loadState(dir).revisions).toHaveLength(2)
+        expect(rsi.loadState(dir).proposals.map(p => p.status)).toEqual(['rolled_back', 'rolled_back'])
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['{broken', 'null', '{}', '{"currentVersion":1,"revisions":[],"proposals":[]}'])(
+      'rejects malformed authoritative state without triage overwriting it: %s', async content => {
+        const rsi = new RsiEvolutionEngine(await createCronusKernel())
+        const dir = createTempWorkspace('invalid-state')
+        const filename = RsiEvolutionEngine.getStateFilePath(dir)
+        try {
+          fs.mkdirSync(path.dirname(filename), { recursive: true })
+          fs.writeFileSync(filename, content)
+          expect(() => rsi.loadState(dir)).toThrow('[Cronus RSI]')
+          expect(() => rsi.triage(dir)).toThrow('[Cronus RSI]')
+          expect(fs.readFileSync(filename, 'utf8')).toBe(content)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    )
+
+    it('removes only RSI-created files and defaults to one rollback step', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('created-files')
+      const configPath = path.join(dir, 'cronus.config.json')
+      const agentsPath = path.join(dir, 'AGENTS.md')
+      try {
+        fs.unlinkSync(configPath)
+        fs.unlinkSync(agentsPath)
+        stageProposal(rsi, dir, 'created', { additionalStages: ['lint'], promptGuidance: 'First' })
+        rsi.applyProposal(dir, 'created')
+        const firstAgents = fs.readFileSync(agentsPath, 'utf8')
+        stageProposal(rsi, dir, 'second', { promptGuidance: 'Second' })
+        rsi.applyProposal(dir, 'second')
+        expect(rsi.rollback(dir).version).toBe(1)
+        expect(fs.readFileSync(agentsPath, 'utf8')).toBe(firstAgents)
+        expect(fs.existsSync(configPath)).toBe(true)
+        expect(rsi.rollback(dir).version).toBe(0)
+        expect(fs.existsSync(configPath)).toBe(false)
+        expect(fs.existsSync(agentsPath)).toBe(false)
+        stageProposal(rsi, dir, 'reapply', { promptGuidance: 'New branch' })
+        expect(rsi.applyProposal(dir, 'reapply').version).toBe(1)
+        expect(rsi.rollback(dir).version).toBe(0)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['cronus.config.json', 'AGENTS.md'])('preserves later edits to %s and all other files/state on conflict', async filename => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('rollback-conflict')
+      try {
+        stageProposal(rsi, dir, 'first', { additionalStages: ['lint'], promptGuidance: 'First' })
+        rsi.applyProposal(dir, 'first')
+        stageProposal(rsi, dir, 'second', { promptGuidance: 'Second' })
+        rsi.applyProposal(dir, 'second')
+        const changed = path.join(dir, filename)
+        fs.appendFileSync(changed, filename === 'AGENTS.md' ? '\nUser edit\n' : '\n ')
+        const files = ['cronus.config.json', 'AGENTS.md', path.relative(dir, RsiEvolutionEngine.getStateFilePath(dir))]
+        const before = files.map(file => fs.readFileSync(path.join(dir, file)))
+        expect(() => rsi.rollback(dir, 0)).toThrow('Rollback conflict')
+        expect(files.map(file => fs.readFileSync(path.join(dir, file)))).toEqual(before)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('preflights conflicts between revisions without undoing later revisions', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('between-revisions')
+      try {
+        stageProposal(rsi, dir, 'first', { promptGuidance: 'First' })
+        rsi.applyProposal(dir, 'first')
+        fs.appendFileSync(path.join(dir, 'AGENTS.md'), 'User edit between revisions\n')
+        stageProposal(rsi, dir, 'second', { promptGuidance: 'Second' })
+        rsi.applyProposal(dir, 'second')
+        const agents = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')
+        const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        const state = fs.readFileSync(stateFile, 'utf8')
+        expect(() => rsi.rollback(dir, 0)).toThrow('Rollback conflict')
+        expect(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')).toBe(agents)
+        expect(fs.readFileSync(stateFile, 'utf8')).toBe(state)
+        expect(rsi.rollback(dir).version).toBe(1)
+        expect(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')).toContain('User edit between revisions')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each([-1, 0.5, 1, 2, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid rollback target %s without writes', async target => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('rollback-target')
+      try {
+        stageProposal(rsi, dir, 'first', { promptGuidance: 'First' })
+        rsi.applyProposal(dir, 'first')
+        const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        const before = fs.readFileSync(stateFile, 'utf8')
+        const agents = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')
+        expect(() => rsi.rollback(dir, target)).toThrow('Invalid rollback target')
+        expect(fs.readFileSync(stateFile, 'utf8')).toBe(before)
+        expect(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8')).toBe(agents)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('derives historical post-apply bytes from reliable snapshots and mutations', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('historical-revision')
+      const configPath = path.join(dir, 'cronus.config.json')
+      const agentsPath = path.join(dir, 'AGENTS.md')
+      const originalConfig = fs.readFileSync(configPath, 'utf8')
+      try {
+        fs.unlinkSync(agentsPath)
+        stageProposal(rsi, dir, 'historical', { additionalStages: ['lint'], promptGuidance: 'Historical' })
+        rsi.applyProposal(dir, 'historical')
+        const state = rsi.loadState(dir)
+        delete state.revisions[0]!.appliedConfigSnapshot
+        delete state.revisions[0]!.appliedAgentsMdSnapshot
+        rsi.saveState(dir, state)
+        expect(rsi.rollback(dir).version).toBe(0)
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(originalConfig)
+        expect(fs.existsSync(agentsPath)).toBe(false)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('rejects symlink replacement even when target bytes match RSI output', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('symlink-conflict')
+      const agentsPath = path.join(dir, 'AGENTS.md')
+      const userPath = path.join(dir, 'user-instructions.md')
+      try {
+        stageProposal(rsi, dir, 'first', { promptGuidance: 'First' })
+        rsi.applyProposal(dir, 'first')
+        fs.renameSync(agentsPath, userPath)
+        fs.symlinkSync('user-instructions.md', agentsPath)
+        const before = fs.readFileSync(userPath)
+        const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        const state = fs.readFileSync(stateFile)
+        expect(() => rsi.rollback(dir)).toThrow('[Cronus RSI]')
+        expect(fs.readFileSync(userPath)).toEqual(before)
+        expect(fs.lstatSync(agentsPath).isSymbolicLink()).toBe(true)
+        expect(fs.readFileSync(stateFile)).toEqual(state)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('fails explicitly for ambiguous historical config creation and keeps files/state', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('historical-ambiguous')
+      const configPath = path.join(dir, 'cronus.config.json')
+      try {
+        fs.unlinkSync(configPath)
+        stageProposal(rsi, dir, 'historical', { additionalStages: ['lint'], promptGuidance: 'Historical' })
+        rsi.applyProposal(dir, 'historical')
+        const state = rsi.loadState(dir)
+        delete state.revisions[0]!.appliedConfigSnapshot
+        rsi.saveState(dir, state)
+        const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        const before = [configPath, path.join(dir, 'AGENTS.md'), stateFile].map(file => fs.readFileSync(file))
+        expect(() => rsi.rollback(dir)).toThrow('Cannot safely roll back')
+        expect([configPath, path.join(dir, 'AGENTS.md'), stateFile].map(file => fs.readFileSync(file))).toEqual(before)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('does not treat an unreadable state store as missing', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('unreadable-state')
+      const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+      try {
+        fs.mkdirSync(stateFile, { recursive: true })
+        expect(() => rsi.loadState(dir)).toThrow('Cannot read state')
+        expect(() => rsi.triage(dir)).toThrow('Cannot read state')
+        expect(() => rsi.saveState(dir, { currentVersion: 0, revisions: [], proposals: [] })).toThrow('Cannot read state')
+        expect(fs.statSync(stateFile).isDirectory()).toBe(true)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('keeps authoritative state bytes when atomic persistence fails', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('atomic-state')
+      try {
+        rsi.triage(dir)
+        const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        const before = fs.readFileSync(stateFile)
+        const state = rsi.loadState(dir)
+        state.lastTriageAt = 'new-triage'
+        vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('Write denied') })
+        expect(() => rsi.saveState(dir, state)).toThrow('Cannot save state')
+        expect(fs.readFileSync(stateFile)).toEqual(before)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['previousConfigSnapshot', 'previousAgentsMdSnapshot'] as const)(
+      'rejects missing restoration material in snapshot-backed revisions: %s', async key => {
+        const rsi = new RsiEvolutionEngine(await createCronusKernel())
+        const dir = createTempWorkspace('missing-snapshot')
+        try {
+          stageProposal(rsi, dir, 'first', { additionalStages: ['lint'], promptGuidance: 'First' })
+          rsi.applyProposal(dir, 'first')
+          const state = rsi.loadState(dir)
+          delete state.revisions[0]![key]
+          const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+          fs.writeFileSync(stateFile, JSON.stringify(state))
+          const files = [path.join(dir, 'cronus.config.json'), path.join(dir, 'AGENTS.md'), stateFile]
+          const before = files.map(file => fs.readFileSync(file))
+          expect(() => rsi.rollback(dir)).toThrow('Invalid state')
+          expect(files.map(file => fs.readFileSync(file))).toEqual(before)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    )
+
+    it('archives rollback in the original store when removing config exposes a user-edited fallback', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('fallback-store')
+      const configPath = path.join(dir, 'cronus.config.json')
+      const fallbackPath = path.join(dir, '.cronusrc.json')
+      try {
+        fs.unlinkSync(configPath)
+        fs.writeFileSync(fallbackPath, JSON.stringify({ evidenceDir: 'original-store' }))
+        stageProposal(rsi, dir, 'first', { additionalStages: ['lint'] })
+        rsi.applyProposal(dir, 'first')
+        const originalStateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        fs.writeFileSync(fallbackPath, JSON.stringify({ evidenceDir: 'user-store' }))
+        const userStateFile = path.join(dir, 'user-store', 'rsi', 'state.json')
+        const userState = '{"currentVersion":0,"revisions":[],"proposals":[],"lastTriageAt":"User history"}'
+        fs.mkdirSync(path.dirname(userStateFile), { recursive: true })
+        fs.writeFileSync(userStateFile, userState)
+        expect(rsi.rollback(dir).version).toBe(0)
+        expect(fs.existsSync(configPath)).toBe(false)
+        expect(JSON.parse(fs.readFileSync(originalStateFile, 'utf8')).currentVersion).toBe(0)
+        expect(fs.readFileSync(userStateFile, 'utf8')).toBe(userState)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
     it('executes full cycle: triage -> improver -> holdout replay -> decision card -> apply -> rollback', async () => {
       const kernel = await createCronusKernel()
       const tempDir = createTempWorkspace('full-lifecycle')

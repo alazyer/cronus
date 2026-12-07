@@ -1,17 +1,125 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from '../kernel.js'
-import { loadCronusConfig, saveCronusConfig } from '../config.js'
+import { DEFAULT_CRONUS_CONFIG, loadCronusConfig, saveCronusConfig } from '../config.js'
+import type { CronusProjectConfig } from '../config.js'
 import { DecisionCardGenerator, DecisionCard } from '../decision-cards.js'
 import { RsiTriageEngine } from './triage.js'
 import { RsiImproverEngine } from './improver.js'
 import { RsiReplayEngine } from './replay.js'
+import { atomicJSON } from '../native/storage.js'
 import {
   RsiState,
   RsiTriageReport,
   RsiProposal,
-  RsiRevision
+  RsiRevision,
+  RsiMutation
 } from './types.js'
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string')
+}
+
+function isStages(value: unknown): value is NonNullable<CronusProjectConfig['stages']> {
+  return isStrings(value) && value.every(stage => ['typecheck', 'lint', 'test'].includes(stage))
+}
+
+function readSnapshot(filename: string): string | undefined {
+  try {
+    if (!fs.lstatSync(filename).isFile()) throw new Error('Expected a regular, non-symlink file')
+    const bytes = fs.readFileSync(filename)
+    const text = bytes.toString('utf8')
+    if (!bytes.equals(Buffer.from(text, 'utf8'))) throw new Error('Cannot snapshot non-UTF-8 bytes exactly')
+    return text
+  } catch (error) {
+    if (isObject(error) && error.code === 'ENOENT') return undefined
+    throw new Error(`[Cronus RSI] Cannot snapshot ${filename}: ${String(error)}`, { cause: error })
+  }
+}
+
+function validMutation(value: unknown): boolean {
+  if (!isObject(value)) return false
+  if (value.promptGuidance !== undefined && typeof value.promptGuidance !== 'string') return false
+  if (value.additionalStages !== undefined && !isStages(value.additionalStages)) return false
+  if (value.guardRules !== undefined && (!isObject(value.guardRules) ||
+    (value.guardRules.protectedPaths !== undefined && !isStrings(value.guardRules.protectedPaths)) ||
+    (value.guardRules.blockedPatterns !== undefined && !isStrings(value.guardRules.blockedPatterns)))) return false
+  return true
+}
+
+function configMutation(config: Pick<CronusProjectConfig, 'protectedPaths' | 'stages'>, mutation: RsiMutation): Partial<CronusProjectConfig> {
+  const updates: Partial<CronusProjectConfig> = {}
+  if (mutation.guardRules?.protectedPaths) {
+    updates.protectedPaths = [...new Set([...(config.protectedPaths || []), ...mutation.guardRules.protectedPaths])]
+  }
+  if (mutation.additionalStages) {
+    updates.stages = [...new Set([...(config.stages || ['typecheck', 'test']), ...mutation.additionalStages])]
+  }
+  return updates
+}
+
+function historicalConfigSnapshot(revision: RsiRevision, targetDir: string): string | undefined {
+  // Without the original primary config, an alternate .cronusrc may have supplied defaults.
+  if (revision.previousConfigSnapshot == null) return undefined
+  try {
+    const previous: unknown = JSON.parse(revision.previousConfigSnapshot)
+    if (!isObject(previous) ||
+      (previous.protectedPaths !== undefined && !isStrings(previous.protectedPaths)) ||
+      (previous.stages !== undefined && !isStages(previous.stages))) return undefined
+    const updates = configMutation({
+      protectedPaths: isStrings(previous.protectedPaths) ? previous.protectedPaths : DEFAULT_CRONUS_CONFIG.protectedPaths,
+      stages: isStages(previous.stages) ? previous.stages : DEFAULT_CRONUS_CONFIG.stages
+    }, revision.mutation)
+    return JSON.stringify({
+      ...DEFAULT_CRONUS_CONFIG, ...previous,
+      name: previous.name || path.basename(path.resolve(targetDir)), ...updates
+    }, null, 2) + '\n'
+  } catch (error) {
+    throw new Error(`[Cronus RSI] Cannot derive historical config for v${revision.version}: ${String(error)}`, { cause: error })
+  }
+}
+
+function assertState(value: unknown): asserts value is RsiState {
+  function invalid(): never { throw new Error('Invalid RSI state or revision history') }
+  if (!isObject(value) || !Number.isSafeInteger(value.currentVersion) || typeof value.currentVersion !== 'number' ||
+    value.currentVersion < 0 || !Array.isArray(value.revisions) || !Array.isArray(value.proposals)) invalid()
+  if (value.lastTriageAt !== undefined && typeof value.lastTriageAt !== 'string') invalid()
+  const ids = new Set<string>()
+  for (const proposal of value.proposals) {
+    if (!isObject(proposal) || typeof proposal.id !== 'string' || !proposal.id || ids.has(proposal.id) ||
+      !Number.isSafeInteger(proposal.version) || typeof proposal.version !== 'number' || proposal.version < 1 ||
+      !validMutation(proposal.mutation) ||
+      !['draft', 'replay_passed', 'replay_failed', 'applied', 'rejected', 'rolled_back'].includes(String(proposal.status))) invalid()
+    ids.add(proposal.id)
+  }
+  let activeVersion = 0
+  for (const revision of value.revisions) {
+    if (!isObject(revision) || !Number.isSafeInteger(revision.version) || typeof revision.version !== 'number' || revision.version < 1 ||
+      typeof revision.proposalId !== 'string' || typeof revision.appliedAt !== 'string' || !validMutation(revision.mutation)) invalid()
+    for (const key of ['previousConfigSnapshot', 'previousAgentsMdSnapshot']) {
+      if (revision[key] != null && typeof revision[key] !== 'string') invalid()
+    }
+    for (const [after, before] of [
+      ['appliedConfigSnapshot', 'previousConfigSnapshot'],
+      ['appliedAgentsMdSnapshot', 'previousAgentsMdSnapshot']
+    ] as const) {
+      if (revision[after] !== undefined && revision[before] === undefined) invalid()
+    }
+    for (const key of ['appliedConfigSnapshot', 'appliedAgentsMdSnapshot', 'rolledBackAt']) {
+      if (revision[key] !== undefined && typeof revision[key] !== 'string') invalid()
+    }
+    if (revision.rolledBackAt === '') invalid()
+    if (revision.rolledBackAt === undefined) {
+      if (revision.version !== ++activeVersion ||
+        !value.proposals.some(p => p.id === revision.proposalId && p.status === 'applied')) invalid()
+    }
+  }
+  if (activeVersion !== value.currentVersion) invalid()
+}
 
 export interface EvolutionCycleResult {
   report: RsiTriageReport
@@ -38,36 +146,43 @@ export class RsiEvolutionEngine {
     return path.join(evidenceDir, 'rsi', 'state.json')
   }
 
+  /** Only a missing store represents an empty history; unreadable or invalid state is fatal. */
   loadState(targetDir: string = process.cwd()): RsiState {
-    const stateFile = RsiEvolutionEngine.getStateFilePath(targetDir)
-    if (!fs.existsSync(stateFile)) {
-      return {
-        currentVersion: 0,
-        revisions: [],
-        proposals: []
-      }
+    return this.readStateFile(RsiEvolutionEngine.getStateFilePath(targetDir))
+  }
+
+  private readStateFile(stateFile: string): RsiState {
+    let content: string
+    try {
+      if (!fs.lstatSync(stateFile).isFile()) throw new Error('Expected a regular, non-symlink state file')
+      const bytes = fs.readFileSync(stateFile)
+      content = bytes.toString('utf8')
+      if (!bytes.equals(Buffer.from(content, 'utf8'))) throw new Error('Invalid UTF-8 state')
+    } catch (error) {
+      if (isObject(error) && error.code === 'ENOENT') return { currentVersion: 0, revisions: [], proposals: [] }
+      throw new Error(`[Cronus RSI] Cannot read state ${stateFile}: ${String(error)}`, { cause: error })
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf-8'))
-      return {
-        currentVersion: parsed.currentVersion ?? 0,
-        revisions: Array.isArray(parsed.revisions) ? parsed.revisions : [],
-        proposals: Array.isArray(parsed.proposals) ? parsed.proposals : [],
-        lastTriageAt: parsed.lastTriageAt
-      }
-    } catch {
-      return {
-        currentVersion: 0,
-        revisions: [],
-        proposals: []
-      }
+      const parsed: unknown = JSON.parse(content)
+      assertState(parsed)
+      return parsed
+    } catch (error) {
+      throw new Error(`[Cronus RSI] Invalid state in ${stateFile}: ${String(error)}`, { cause: error })
     }
   }
 
   saveState(targetDir: string = process.cwd(), state: RsiState): void {
-    const stateFile = RsiEvolutionEngine.getStateFilePath(targetDir)
-    fs.mkdirSync(path.dirname(stateFile), { recursive: true })
-    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2) + '\n', 'utf-8')
+    this.writeStateFile(RsiEvolutionEngine.getStateFilePath(targetDir), state)
+  }
+
+  private writeStateFile(stateFile: string, state: RsiState): void {
+    this.readStateFile(stateFile)
+    try {
+      assertState(state)
+      atomicJSON(stateFile, state)
+    } catch (error) {
+      throw new Error(`[Cronus RSI] Cannot save state ${stateFile}: ${String(error)}`, { cause: error })
+    }
   }
 
   /**
@@ -155,24 +270,14 @@ export class RsiEvolutionEngine {
     const configPath = path.resolve(targetDir, 'cronus.config.json')
     const agentsMdPath = path.resolve(targetDir, 'AGENTS.md')
 
-    const previousConfigSnapshot = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf-8') : undefined
-    const previousAgentsMdSnapshot = fs.existsSync(agentsMdPath) ? fs.readFileSync(agentsMdPath, 'utf-8') : undefined
+    const previousConfigSnapshot = readSnapshot(configPath)
+    const previousAgentsMdSnapshot = readSnapshot(agentsMdPath)
 
     // Apply mutations
     const { config } = loadCronusConfig(targetDir)
-    let configModified = false
-
-    if (proposal.mutation.guardRules?.protectedPaths) {
-      const merged = Array.from(new Set([...(config.protectedPaths || []), ...proposal.mutation.guardRules.protectedPaths]))
-      config.protectedPaths = merged
-      configModified = true
-    }
-
-    if (proposal.mutation.additionalStages) {
-      const mergedStages = Array.from(new Set([...(config.stages || ['typecheck', 'test']), ...proposal.mutation.additionalStages])) as ('typecheck' | 'lint' | 'test')[]
-      config.stages = mergedStages
-      configModified = true
-    }
+    const updates = configMutation(config, proposal.mutation)
+    const configModified = Object.keys(updates).length > 0
+    Object.assign(config, updates)
 
     if (configModified) {
       saveCronusConfig(targetDir, config)
@@ -189,8 +294,10 @@ export class RsiEvolutionEngine {
       version: nextVersion,
       proposalId: proposal.id,
       appliedAt: new Date().toISOString(),
-      previousConfigSnapshot,
-      previousAgentsMdSnapshot,
+      previousConfigSnapshot: previousConfigSnapshot ?? null,
+      previousAgentsMdSnapshot: previousAgentsMdSnapshot ?? null,
+      appliedConfigSnapshot: configModified ? readSnapshot(configPath) : undefined,
+      appliedAgentsMdSnapshot: proposal.mutation.promptGuidance ? readSnapshot(agentsMdPath) : undefined,
       mutation: proposal.mutation
     }
 
@@ -207,40 +314,65 @@ export class RsiEvolutionEngine {
   }
 
   /**
-   * Rolls back to previous RSI state.
+   * Restores all active revisions above the target, retaining their snapshots.
    */
   rollback(targetDir: string = process.cwd(), toVersion?: number): { success: boolean; version: number; message: string } {
-    const state = this.loadState(targetDir)
-    if (state.revisions.length === 0 || state.currentVersion === 0) {
+    const stateFile = RsiEvolutionEngine.getStateFilePath(targetDir)
+    const state = this.readStateFile(stateFile)
+    const targetVer = toVersion ?? (state.currentVersion - 1)
+    if (toVersion !== undefined && (!Number.isInteger(toVersion) || toVersion < 0 || toVersion >= state.currentVersion)) {
+      throw new Error(`[Cronus RSI] Invalid rollback target: ${toVersion}`)
+    }
+    if (state.currentVersion === 0) {
       return { success: false, version: 0, message: 'No active RSI revisions to roll back.' }
     }
-
-    const targetVer = toVersion ?? (state.currentVersion - 1)
-    const latestRevision = state.revisions.pop()!
-
+    const revisions = state.revisions.filter(r => !r.rolledBackAt && r.version > targetVer).reverse()
     const configPath = path.resolve(targetDir, 'cronus.config.json')
     const agentsMdPath = path.resolve(targetDir, 'AGENTS.md')
-
-    // Restore snapshots
-    if (latestRevision.previousConfigSnapshot !== undefined) {
-      fs.writeFileSync(configPath, latestRevision.previousConfigSnapshot, 'utf-8')
+    const restorations = new Map<string, string | undefined>()
+    // Preflight the whole chain before touching any file or state.
+    for (const revision of revisions) {
+      const configChanged = Boolean(revision.mutation.guardRules?.protectedPaths || revision.mutation.additionalStages)
+      const files = [
+        { filename: configPath, changed: configChanged,
+          before: revision.previousConfigSnapshot,
+          after: revision.appliedConfigSnapshot ?? (configChanged ? historicalConfigSnapshot(revision, targetDir) : undefined) },
+        { filename: agentsMdPath, changed: Boolean(revision.mutation.promptGuidance),
+          before: revision.previousAgentsMdSnapshot,
+          after: revision.appliedAgentsMdSnapshot ??
+            ((revision.previousAgentsMdSnapshot || '# Agent Guidelines\n') + '\n' + revision.mutation.promptGuidance + '\n') }
+      ]
+      for (const file of files) {
+        if (!file.changed) continue
+        if (file.after === undefined) {
+          throw new Error(`[Cronus RSI] Cannot safely roll back v${revision.version}: missing post-apply snapshot for ${file.filename}`)
+        }
+        const current = restorations.has(file.filename)
+          ? restorations.get(file.filename)
+          : readSnapshot(file.filename)
+        if (current !== file.after) {
+          throw new Error(`[Cronus RSI] Rollback conflict: ${file.filename} differs from RSI v${revision.version}`)
+        }
+        restorations.set(file.filename, file.before ?? undefined)
+      }
     }
-    if (latestRevision.previousAgentsMdSnapshot !== undefined) {
-      fs.writeFileSync(agentsMdPath, latestRevision.previousAgentsMdSnapshot, 'utf-8')
+    for (const [filename, content] of restorations) {
+      if (content === undefined) fs.unlinkSync(filename)
+      else fs.writeFileSync(filename, content, 'utf-8')
     }
-
-    const proposal = state.proposals.find(p => p.id === latestRevision.proposalId)
-    if (proposal) {
-      proposal.status = 'rolled_back'
+    for (const revision of revisions) {
+      revision.rolledBackAt = new Date().toISOString()
+      const proposal = state.proposals.find(p => p.id === revision.proposalId)
+      if (proposal) proposal.status = 'rolled_back'
     }
-
+    const previousVersion = state.currentVersion
     state.currentVersion = targetVer
-    this.saveState(targetDir, state)
+    this.writeStateFile(stateFile, state)
 
     return {
       success: true,
       version: targetVer,
-      message: `Successfully rolled back RSI from v${latestRevision.version} to v${targetVer}.`
+      message: `Successfully rolled back RSI from v${previousVersion} to v${targetVer}.`
     }
   }
 
@@ -256,7 +388,7 @@ export class RsiEvolutionEngine {
     lines.push(`🧬 [Cronus RSI Evolution Engine] Status Overview`)
     lines.push(`=============================================================`)
     lines.push(`Current Version: v${state.currentVersion}`)
-    lines.push(`Active Revisions: ${state.revisions.length}`)
+    lines.push(`Active Revisions: ${state.revisions.filter(r => !r.rolledBackAt).length}`)
     lines.push(`Total Proposals: ${state.proposals.length}`)
     lines.push(`Triage Health: ${report.recommendation.toUpperCase()}`)
     lines.push(`Problem Runs Rate: ${report.problemRatePercent}% (${report.problemRunsCount}/${report.totalRunsAnalyzed} runs)`)
