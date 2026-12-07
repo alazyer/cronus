@@ -94,6 +94,9 @@ importers:
 
   packages/cronus-evidence:
     dependencies:
+      '@cronus/guard':
+        specifier: workspace:*
+        version: link:../cronus-guard
       cordis:
         specifier: ^4.0.0-rc.12
         version: 4.0.0-rc.12

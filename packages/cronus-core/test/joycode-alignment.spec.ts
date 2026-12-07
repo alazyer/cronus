@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { createCronusKernel } from '../src/kernel.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
 
 function createWorkspace(label: string): string {
   const dir = fs.mkdtempSync(path.join(process.cwd(), `.cronus-${label}-`))
+  execFileSync('git', ['init', '-q'], { cwd: dir })
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
     name: `${label}-app`,
     scripts: { typecheck: 'node --check app.cjs', test: 'node --test app.test.cjs' }

@@ -1,5 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { Context } from 'cordis'
+import { execFileSync } from 'node:child_process'
+import { SecretRedactor } from '@cronus/guard'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -9,11 +11,33 @@ import {
   SignoffOptions
 } from '../src/index.js'
 
+const gitFixtures: string[] = []
+function gitFixture(): string {
+  const cwd = fs.mkdtempSync(path.join(process.cwd(), '.test-git-snapshot-'))
+  gitFixtures.push(cwd)
+  execFileSync('git', ['init', '--quiet', '--initial-branch=fixture'], { cwd })
+  return cwd
+}
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' })
+}
+function commit(cwd: string): void {
+  git(cwd, 'add', '.')
+  git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
+}
+afterEach(() => {
+  vi.unstubAllEnvs()
+  for (const cwd of gitFixtures.splice(0)) fs.rmSync(cwd, { recursive: true, force: true })
+})
+
 describe('GitDiffCollector', () => {
   const collector = new GitDiffCollector()
 
   it('captures git snapshot from local repository', async () => {
-    const snapshot = await collector.captureSnapshot(process.cwd())
+    const cwd = gitFixture()
+    fs.writeFileSync(path.join(cwd, 'initial.txt'), 'initial\n')
+    commit(cwd)
+    const snapshot = await collector.captureSnapshot(cwd)
 
     expect(snapshot).toBeDefined()
     expect(snapshot.branch).toBeTruthy()
@@ -21,6 +45,144 @@ describe('GitDiffCollector', () => {
     expect(Array.isArray(snapshot.files)).toBe(true)
     expect(typeof snapshot.totalInsertions).toBe('number')
     expect(typeof snapshot.totalDeletions).toBe('number')
+    expect(snapshot.files).toEqual([])
+    expect(snapshot.rawDiff).toBe('')
+  })
+
+  it('captures staged, unstaged and individually listed untracked files on unborn HEAD', async () => {
+    const cwd = gitFixture()
+    fs.writeFileSync(path.join(cwd, 'staged.txt'), 'staged\n')
+    git(cwd, 'add', 'staged.txt')
+    fs.appendFileSync(path.join(cwd, 'staged.txt'), 'unstaged\n')
+    fs.mkdirSync(path.join(cwd, 'nested folder'))
+    const names = ['nested folder/space name.txt', 'nested folder/new\nline\tname.txt']
+    for (const name of names) fs.writeFileSync(path.join(cwd, name), 'untracked\n')
+    const snapshot = await collector.captureSnapshot(cwd)
+    expect(snapshot.branch).toBe('fixture')
+    expect(snapshot.commitSha).toBe('unknown')
+    expect(snapshot.files.map(file => file.path)).toEqual(expect.arrayContaining(['staged.txt', ...names]))
+    expect(snapshot.files.filter(file => file.status === 'untracked')).toHaveLength(2)
+    expect(snapshot.files.find(file => file.path === 'staged.txt')?.status).toBe('added')
+    expect(snapshot.rawDiff).toContain('+staged')
+    expect(snapshot.rawDiff).toContain('+unstaged')
+    expect(snapshot.rawDiff).toContain('+untracked')
+  })
+
+  it('captures normal staged/unstaged changes and supplied base refs with exact numstat paths', async () => {
+    const cwd = gitFixture()
+    const name = 'space\nand\ttab.txt'
+    fs.writeFileSync(path.join(cwd, name), 'initial\n')
+    fs.writeFileSync(path.join(cwd, 'deleted.txt'), 'delete\n')
+    commit(cwd)
+    const base = git(cwd, 'rev-parse', 'HEAD').trim()
+    fs.appendFileSync(path.join(cwd, name), 'committed\n')
+    commit(cwd)
+    fs.appendFileSync(path.join(cwd, name), 'staged\n')
+    git(cwd, 'add', '--', name)
+    fs.appendFileSync(path.join(cwd, name), 'unstaged\n')
+    fs.unlinkSync(path.join(cwd, 'deleted.txt'))
+    const current = await collector.captureSnapshot(cwd)
+    expect(current.files).toContainEqual({ path: name, status: 'modified', insertions: 2, deletions: 0 })
+    expect(current.files).toContainEqual({ path: 'deleted.txt', status: 'deleted', insertions: 0, deletions: 1 })
+    const compared = await collector.captureSnapshot(cwd, base)
+    expect(compared.files.find(file => file.path === name)?.insertions).toBe(3)
+    expect(compared.rawDiff).toContain('+committed')
+  })
+
+  it('includes recognized synthetic untracked tokens for downstream guard', async () => {
+    const cwd = gitFixture()
+    const marker = 'ghp_' + 'A'.repeat(36)
+    fs.writeFileSync(path.join(cwd, 'source.txt'), `token=${marker}\n`)
+    const snapshot = await collector.captureSnapshot(cwd)
+    expect(snapshot.rawDiff).toContain(marker)
+    expect(new SecretRedactor().containsSecrets(snapshot.rawDiff)).toBe(true)
+  })
+
+  it('scopes tracked and untracked paths to supplied cwd', async () => {
+    const cwd = gitFixture()
+    fs.mkdirSync(path.join(cwd, 'inside'))
+    fs.writeFileSync(path.join(cwd, 'outside.txt'), 'before\n')
+    fs.writeFileSync(path.join(cwd, 'inside', 'tracked.txt'), 'before\n')
+    commit(cwd)
+    fs.appendFileSync(path.join(cwd, 'outside.txt'), 'outside\n')
+    fs.appendFileSync(path.join(cwd, 'inside', 'tracked.txt'), 'inside\n')
+    fs.writeFileSync(path.join(cwd, 'untracked-outside.txt'), 'outside\n')
+    fs.writeFileSync(path.join(cwd, 'inside', 'new.txt'), 'new\n')
+    const snapshot = await collector.captureSnapshot(path.join(cwd, 'inside'))
+    expect(snapshot.files.map(file => file.path).sort()).toEqual(['new.txt', 'tracked.txt'])
+    expect(snapshot.rawDiff).not.toContain('outside')
+  })
+
+  it('surfaces missing Git, non-repository and invalid base errors without shell interpolation', async () => {
+    const cwd = gitFixture()
+    await expect(collector.captureSnapshot(cwd, 'absent')).rejects.toThrow('Git snapshot command failed')
+    await expect(collector.captureSnapshot(cwd, 'HEAD; touch injected')).rejects.toThrow('Git snapshot command failed')
+    expect(fs.existsSync(path.join(cwd, 'injected'))).toBe(false)
+    const nonRepo = path.join(cwd, 'non-repo')
+    fs.mkdirSync(nonRepo)
+    fs.writeFileSync(path.join(nonRepo, '.git'), 'gitdir: missing\n')
+    await expect(collector.captureSnapshot(nonRepo)).rejects.toThrow('Git snapshot command failed')
+    vi.stubEnv('PATH', cwd)
+    await expect(collector.captureSnapshot(cwd)).rejects.toThrow('Git snapshot command failed')
+    fs.writeFileSync(path.join(cwd, 'git'), '#!/bin/sh\nexit 2\n', { mode: 0o755 })
+    await expect(collector.captureSnapshot(cwd)).rejects.toThrow('Git snapshot command failed')
+  })
+
+  it('lists protected paths without reading content and snapshots symlink text, not its target', async () => {
+    const cwd = gitFixture()
+    const outside = gitFixture()
+    const marker = 'ghp_' + 'B'.repeat(36)
+    fs.writeFileSync(path.join(outside, 'target.txt'), marker)
+    fs.writeFileSync(path.join(cwd, '.env'), marker, { mode: 0 })
+    fs.symlinkSync(path.join(outside, 'target.txt'), path.join(cwd, 'link.txt'))
+    fs.symlinkSync(outside, path.join(cwd, 'directory-link'))
+    const snapshot = await collector.captureSnapshot(cwd)
+    expect(snapshot.files.map(file => file.path)).toEqual(expect.arrayContaining(['.env', 'link.txt', 'directory-link']))
+    expect(snapshot.rawDiff).not.toContain(marker)
+    expect(snapshot.rawDiff).toContain(path.join(outside, 'target.txt'))
+    expect(snapshot.files.some(file => file.path.startsWith('directory-link/'))).toBe(false)
+    fs.chmodSync(path.join(cwd, '.env'), 0o600)
+  })
+
+  it('excludes tracked protected content and disables repository diff drivers', async () => {
+    const cwd = gitFixture()
+    fs.writeFileSync(path.join(cwd, '.env'), 'before\n')
+    fs.writeFileSync(path.join(cwd, 'source.txt'), 'before\n')
+    fs.writeFileSync(path.join(cwd, '.gitattributes'), '*.txt diff=fixture\n')
+    commit(cwd)
+    const marker = 'ghp_' + 'C'.repeat(36)
+    fs.writeFileSync(path.join(cwd, '.env'), marker)
+    fs.writeFileSync(path.join(cwd, 'source.txt'), 'after\n')
+    const driver = path.join(cwd, 'driver')
+    fs.writeFileSync(driver, '#!/bin/sh\ntouch driver-ran\nexit 99\n', { mode: 0o755 })
+    git(cwd, 'config', 'diff.external', driver)
+    git(cwd, 'config', 'diff.fixture.textconv', driver)
+    const snapshot = await collector.captureSnapshot(cwd)
+    expect(snapshot.files.map(file => file.path)).toContain('.env')
+    expect(snapshot.rawDiff).not.toContain(marker)
+    expect(snapshot.rawDiff).toContain('+after')
+    expect(fs.existsSync(path.join(cwd, 'driver-ran'))).toBe(false)
+  })
+
+  it('fails explicitly for unreadable required sources and source/output limits', async () => {
+    const cwd = gitFixture()
+    const source = path.join(cwd, 'source.txt')
+    fs.writeFileSync(source, 'required\n', { mode: 0 })
+    await expect(collector.captureSnapshot(cwd)).rejects.toThrow()
+    fs.chmodSync(source, 0o600)
+    fs.writeFileSync(source, 'x'.repeat(10 * 1024 * 1024 + 1))
+    await expect(collector.captureSnapshot(cwd)).rejects.toThrow('10 MiB limit')
+    fs.writeFileSync(source, 'x'.repeat(6 * 1024 * 1024))
+    fs.writeFileSync(path.join(cwd, 'second.txt'), 'x'.repeat(6 * 1024 * 1024))
+    await expect(collector.captureSnapshot(cwd)).rejects.toThrow('10 MiB limit')
+  })
+
+  it('surfaces tracked diff command output limits instead of returning an empty snapshot', async () => {
+    const cwd = gitFixture()
+    fs.writeFileSync(path.join(cwd, 'large.txt'), 'initial\n')
+    commit(cwd)
+    fs.writeFileSync(path.join(cwd, 'large.txt'), 'x'.repeat(10 * 1024 * 1024 + 1))
+    await expect(collector.captureSnapshot(cwd)).rejects.toThrow('10 MiB limit')
   })
 })
 
@@ -142,7 +304,7 @@ describe('CronusEvidenceService in Cordis Context', () => {
     })
 
     expect(ctx.evidence).toBeDefined()
-    const snapshot = await ctx.evidence.captureSnapshot()
+    const snapshot = await ctx.evidence.captureSnapshot(gitFixture())
     expect(snapshot.branch).toBeTruthy()
   })
 })

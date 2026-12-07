@@ -166,6 +166,7 @@ describe('PrdDecomposer (Specification Decomposition Engine)', () => {
 
   it('integrates seamlessly with DeliveryPipeline Gate 2 and PRD evidence', async () => {
     const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-prd-pipeline-test-'))
+    execFileSync('git', ['init', '-q'], { cwd: testDir })
     fs.mkdirSync(path.join(testDir, 'src'), { recursive: true })
     fs.writeFileSync(path.join(testDir, 'src/index.ts'), 'export const active = true\n')
     fs.writeFileSync(path.join(testDir, 'package.json'), JSON.stringify({ name: 'test-app' }))
@@ -196,6 +197,7 @@ describe('PrdDecomposer (Specification Decomposition Engine)', () => {
   it('uses a supplied PRD path as a strict, source-backed delivery input', async () => {
     const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-prd-path-test-'))
     try {
+      execFileSync('git', ['init', '-q'], { cwd: testDir })
       fs.writeFileSync(path.join(testDir, 'package.json'), '{"name":"prd-path-test"}')
       const kernel = await createCronusKernel()
       const chat = vi.spyOn(kernel.llm, 'chat').mockRejectedValue(new Error('No external model expected'))
@@ -219,3 +221,4 @@ describe('PrdDecomposer (Specification Decomposition Engine)', () => {
     }
   })
 })
+import { execFileSync } from 'node:child_process'

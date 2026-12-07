@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect } from 'vitest'
 import { createCronusKernel, DeliveryPipeline } from '../src/index.js'
 import path from 'node:path'
 import fs from 'node:fs'
+import os from 'node:os'
+import { execFileSync } from 'node:child_process'
 
 describe('createCronusKernel', () => {
   it('wires all Cronus plugins into Cordis Context including multi-provider LLM', async () => {
@@ -17,11 +19,19 @@ describe('createCronusKernel', () => {
 })
 
 describe('DeliveryPipeline - 4 SDLC Gates', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-harness-'))
+    execFileSync('git', ['init', '-q'], { cwd: dir })
+    fs.writeFileSync(path.join(dir, 'domain.ts'), 'export interface SecretPattern { name: string }')
+  })
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
   it('executes Gate 1 (Ingest & Ground) and outputs topology', async () => {
     const kernel = await createCronusKernel()
     const pipeline = new DeliveryPipeline(kernel)
 
-    const res = await pipeline.executeGate1(path.resolve(process.cwd(), 'packages/cronus-guard'))
+    const res = await pipeline.executeGate1(dir)
 
     expect(res.report.scannedFilesCount).toBeGreaterThan(0)
     expect(res.report.types.length).toBeGreaterThan(0)
@@ -68,7 +78,7 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     const kernel = await createCronusKernel()
     const pipeline = new DeliveryPipeline(kernel)
 
-    const auditRes = await pipeline.executeAudit(process.cwd())
+    const auditRes = await pipeline.executeAudit(dir)
     expect(auditRes).toBeDefined()
     expect(typeof auditRes.safe).toBe('boolean')
     expect(Array.isArray(auditRes.issues)).toBe(true)
@@ -79,7 +89,7 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     const kernel = await createCronusKernel()
     const pipeline = new DeliveryPipeline(kernel)
 
-    const diffRes = await pipeline.executeDiff(process.cwd())
+    const diffRes = await pipeline.executeDiff(dir)
     expect(diffRes).toBeDefined()
     expect(diffRes.snapshot).toBeDefined()
     expect(diffRes.summaryMarkdown).toContain('# Semantic AST Diff Analysis')
@@ -107,10 +117,11 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
       }
     })
     const pipeline = new DeliveryPipeline(kernel)
-    const outDir = path.resolve(process.cwd(), '.test-harness-out')
+    const outDir = path.join(dir, '.test-harness-out')
 
     const res = await pipeline.executeGate4({
       goal: 'Validate Core SDLC Gate 4',
+      targetDir: dir,
       clientName: 'Test Client',
       outputDir: outDir,
       acceptanceCriteria: ['Verification passes', 'Signoff saved']
@@ -134,7 +145,7 @@ describe('DeliveryPipeline - 4 SDLC Gates', () => {
     })
     const pipeline = new DeliveryPipeline(kernel)
 
-    const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-full-loop-'))
+    const tempDir = dir
     let stepRun = false
     try {
       fs.writeFileSync(path.join(tempDir, 'domain.ts'), 'export interface Domain { id: string }')

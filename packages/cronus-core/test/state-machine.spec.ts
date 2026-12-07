@@ -144,6 +144,7 @@ describe('Cronus State Machines (FSM Engine)', () => {
 
     beforeEach(() => {
       tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-fsm-pipeline-test-'))
+      execFileSync('git', ['init', '-q'], { cwd: tempDir })
       fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'fsm-test-pkg' }))
     })
 
@@ -185,3 +186,4 @@ describe('Cronus State Machines (FSM Engine)', () => {
     })
   })
 })
+import { execFileSync } from 'node:child_process'

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { createCronusKernel } from '../src/kernel.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
 import { AdversarialReviewEngine } from '../src/adversarial-review.js'
@@ -10,6 +11,7 @@ describe('Delivery prerequisite reconciliation', () => {
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-gates-'))
+    execFileSync('git', ['init', '-q'], { cwd: dir })
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'gate-fixture' }))
     fs.writeFileSync(path.join(dir, 'AGENTS.md'), 'Requirement: addition returns the sum')
     fs.writeFileSync(path.join(dir, 'add.cjs'), 'module.exports = (a, b) => a + b')

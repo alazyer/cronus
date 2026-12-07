@@ -17,6 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@cronus/guard": "workspace:*",
     "cordis": "^4.0.0-rc.12"
   },
   "devDependencies": {

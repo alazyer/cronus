@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
+import { execFileSync } from 'node:child_process'
 import {
   createCronusKernel,
   DeliveryPipeline,
@@ -103,18 +105,22 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
     it('inspects workspace topology, VCS, and signoff status', async () => {
       const kernel = await createCronusKernel()
       const inspector = new WorkspaceStatusInspector(kernel)
-
-      const status = await inspector.inspect(process.cwd())
-
-      expect(status.targetDir).toBe(process.cwd())
-      expect(status.scannedFilesCount).toBeGreaterThan(0)
-      expect(typeof status.auditSafe).toBe('boolean')
-      expect(typeof status.uncommittedFilesCount).toBe('number')
-
-      const formatted = inspector.formatStatus(status)
-      expect(formatted).toContain('📊 Cronus Workspace Status')
-      expect(formatted).toContain('Analyzed Files')
-      expect(formatted).toContain('Pre-flight Audit')
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-'))
+      try {
+        execFileSync('git', ['init', '-q'], { cwd: dir })
+        fs.writeFileSync(path.join(dir, 'domain.ts'), 'export interface Domain { id: string }')
+        const status = await inspector.inspect(dir)
+        expect(status.targetDir).toBe(dir)
+        expect(status.scannedFilesCount).toBeGreaterThan(0)
+        expect(typeof status.auditSafe).toBe('boolean')
+        expect(typeof status.uncommittedFilesCount).toBe('number')
+        const formatted = inspector.formatStatus(status)
+        expect(formatted).toContain('📊 Cronus Workspace Status')
+        expect(formatted).toContain('Analyzed Files')
+        expect(formatted).toContain('Pre-flight Audit')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
     })
   })
 
@@ -181,6 +187,7 @@ export const fixed = true;
 
       const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-loop-repair-'))
       try {
+        execFileSync('git', ['init', '-q'], { cwd: tempDir })
         const loopRes = await pipeline.runFullDeliveryLoop({
           goal: 'Test Auto-Repair Feature',
           targetDir: tempDir,
