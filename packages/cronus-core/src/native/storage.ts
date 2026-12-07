@@ -127,8 +127,8 @@ export function atomicJSON(filename: string, data: unknown, published?: () => vo
 export function readJSON(filename: string): unknown {
   try {
     return JSON.parse(fs.readFileSync(filename, 'utf8')) as unknown
-  } catch (error) {
-    throw new NativeDeliveryError('INVALID_RECORD', `Cannot read ${filename}: ${String(error)}`)
+  } catch {
+    throw new NativeDeliveryError('INVALID_RECORD', `Cannot read ${filename}: invalid or unreadable JSON record`)
   }
 }
 

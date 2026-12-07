@@ -6,7 +6,7 @@ import { apply } from '../src/index.js'
 import type { DshHost } from '../src/index.js'
 import type { NativeStatus } from '@cronus/core/native'
 import { KnowledgeStore, isRecord } from '@cronus/core/native'
-import { inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 type Tool = Parameters<DshHost['tools']['register']>[0]
 type Guard = Parameters<DshHost['tools']['guard']>[0]
@@ -84,7 +84,13 @@ function fixture(knowledge = false) {
         : { isError: false, value: { kind: 'foreground', exitCode: 0, stdout: { text: inventoryOutput(activation.nonce, root) } } })
     }
     status = await tool('cronus_status')
-    status = await tool('cronus_plan', { expectedRevision: status.revision, content: 'Implement and check AC1' })
+    status = await tool('cronus_plan', {
+      expectedRevision: status.revision, content: 'Implement and check AC1',
+      ...(status.taste ? { advisoryNotes: 'Prefer a localized diff; mandatory AC1 remains unchanged.' } : {})
+    })
+    if (status.taste) {
+      expect(JSON.parse(fs.readFileSync(path.join(root, status.plan!.artifact), 'utf8'))).toHaveProperty('advisoryNotes')
+    }
     status = human(`approve ${status.revision}`)
     status = await tool('cronus_implemented', { expectedRevision: status.revision })
     return tool('cronus_verify', { expectedRevision: status.revision })
@@ -93,9 +99,12 @@ function fixture(knowledge = false) {
     result: (e: Execution, result: unknown) => listener(e, result), dispose: () => dispose() }
 }
 
-it('registers canonical tools and monotonic guard without mixing Cordis runtimes', async () => {
+it.each([false, true])('registers canonical tools and monotonic guard (taste: %s)', async taste => {
   const f = fixture()
-  await f.ready()
+  if (taste) enableTaste(f.root)
+  const before = await f.ready()
+  if (taste) expect(before).toMatchObject({ taste: { profileId: 'minimal-change' } })
+  else expect(before).not.toHaveProperty('taste')
   const exec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root, run_in_background: false })
   expect(f.guard(exec)).toBeUndefined()
   f.result(exec, {
@@ -103,7 +112,9 @@ it('registers canonical tools and monotonic guard without mixing Cordis runtimes
       stdout: { text: 'Native test output' }, stderr: { text: '' } }
   })
   const status = await f.tool('cronus_status')
-  expect((await f.tool('cronus_finalize', { expectedRevision: status.revision })).success).toBe(true)
+  const final = await f.tool('cronus_finalize', { expectedRevision: status.revision })
+  expect(final.success).toBe(true)
+  expect(final.taste).toEqual(before.taste)
   f.dispose()
 })
 

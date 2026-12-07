@@ -6,7 +6,7 @@ import type { ToolContext } from '@opencode-ai/plugin'
 import cronus from '../src/index.js'
 import { isRecord, KnowledgeStore } from '@cronus/core/native'
 import type { NativeStatus } from '@cronus/core/native'
-import { inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 const disposers: (() => Promise<void>)[] = []
@@ -105,7 +105,13 @@ async function fixture(knowledge = false) {
       }
     }
     status = await run('cronus_status', {})
-    status = await run('cronus_plan', { expectedRevision: status.revision, content: 'Keep value 2 and verify AC1' })
+    status = await run('cronus_plan', {
+      expectedRevision: status.revision, content: 'Keep value 2 and verify AC1',
+      ...(status.taste ? { advisoryNotes: 'Prefer a localized diff; mandatory AC1 remains unchanged.' } : {})
+    })
+    if (status.taste) {
+      expect(JSON.parse(fs.readFileSync(path.join(root, status.plan!.artifact), 'utf8'))).toHaveProperty('advisoryNotes')
+    }
     status = await control(`approve ${status.revision}`)
     status = await run('cronus_implemented', { expectedRevision: status.revision })
     return run('cronus_verify', { expectedRevision: status.revision })
@@ -119,15 +125,19 @@ async function fixture(knowledge = false) {
   return { root, hooks, event, run, control, permission, ready, beforeBash, cwd, afterBash, command, dispose }
 }
 
-it('allows controls only after a matching native manual-once receipt and binds current revision', async () => {
+it.each([false, true])('allows controls only after a matching native manual-once receipt (taste: %s)', async taste => {
   const f = await fixture()
-  await f.ready()
+  if (taste) enableTaste(f.root)
+  const before = await f.ready()
+  if (taste) expect(before).toMatchObject({ taste: { profileId: 'minimal-change' } })
+  else expect(before).not.toHaveProperty('taste')
   await f.beforeBash()
   await f.cwd()
   await f.afterBash(0)
   const status = await f.run('cronus_status', {})
   const result = await f.run('cronus_finalize', { expectedRevision: status.revision })
   expect(result).toMatchObject({ success: true, achieved: 'local_verified' })
+  expect(result.taste).toEqual(before.taste)
 })
 
 async function knowledgeFixture() {
@@ -214,6 +224,16 @@ it.each(['SPEC.md', 'test/value.test.mjs'])('rejects approval if %s changes duri
   const f = await fixture()
   await expect(f.control('start L1', async (request, callID, ctx) => {
     fs.appendFileSync(path.join(f.root, filename), '\nDifferent approved input')
+    await f.permission(request, callID, ctx.messageID)
+  })).rejects.toThrow('scope/revision changed')
+  expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
+})
+
+it('rejects changed taste context while a native start permission is pending', async () => {
+  const f = await fixture()
+  enableTaste(f.root)
+  await expect(f.control('start L1', async (request, callID, ctx) => {
+    fs.appendFileSync(path.join(f.root, 'cronus.taste.json'), '\n')
     await f.permission(request, callID, ctx.messageID)
   })).rejects.toThrow('scope/revision changed')
   expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)

@@ -18,10 +18,15 @@ export default function cronus(pi: ExtensionAPI): void {
     }
     return value
   }
-  const parameters = Type.Object({
+  const properties = {
     expectedRevision: Type.Optional(Type.Integer({ minimum: 0 })),
     content: Type.Optional(Type.String()),
     operationId: Type.Optional(Type.String())
+  }
+  const parameters = Type.Object(properties, { additionalProperties: false })
+  const planParameters = Type.Object({
+    ...properties,
+    advisoryNotes: Type.Optional(Type.String({ minLength: 1, maxLength: 200_000 }))
   }, { additionalProperties: false })
 
   pi.registerCommand('cronus', {
@@ -37,7 +42,7 @@ export default function cronus(pi: ExtensionAPI): void {
       name: definition.name,
       label: definition.name,
       description: definition.description,
-      parameters,
+      parameters: definition.name === 'cronus_plan' ? planParameters : parameters,
       execute: async (_callId, args, _signal, _update, ctx) => {
         const status = session(ctx.cwd, ctx.sessionManager.getSessionId()).tool(definition.name, args)
         return { content: [{ type: 'text', text: JSON.stringify(status) }], details: status }

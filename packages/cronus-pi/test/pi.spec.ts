@@ -7,6 +7,7 @@ import {
   createAgentSession, discoverAndLoadExtensions, SessionManager, SettingsManager
 } from '@earendil-works/pi-coding-agent'
 import { isRecord, nativeText, KnowledgeStore } from '@cronus/core/native'
+import { enableTaste } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -32,7 +33,10 @@ it('loads the emitted self-contained extension through pinned Pi autodiscovery i
   expect(extension.commands.has('cronus')).toBe(true)
 })
 
-it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools in a whitespace-suffixed worktree without a model call', async level => {
+it.each([
+  { level: 'L1', taste: false }, { level: 'L2', taste: false },
+  { level: 'L1', taste: true }, { level: 'L2', taste: true }
+] as const)('runs $level through actual Pi tools without a model call (taste: $taste)', async ({ level, taste }) => {
   const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-flow-')))
   roots.push(temporary)
   const root = path.join(temporary, ' project ')
@@ -59,6 +63,7 @@ it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools in a whitespace-
     criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }],
     knowledge: { mode: 'suggest' }
   }))
+  if (taste) enableTaste(root)
   const extensions = await discoverAndLoadExtensions([], root, agentDir)
   const resourceLoader = {
     getExtensions: () => extensions,
@@ -108,6 +113,9 @@ it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools in a whitespace-
       return parsed
     }
     let status = await call('cronus_status')
+    const tasteContext = status.taste
+    if (taste) expect(tasteContext).toMatchObject({ profileId: 'minimal-change' })
+    else expect(tasteContext).toBeUndefined()
     if (!isRecord(status.activation) || !Array.isArray(status.activation.probes)) throw new Error('Native activation work missing')
     for (const probe of status.activation.probes) {
       if (!isRecord(probe) || typeof probe.command !== 'string') throw new Error('Invalid native activation command')
@@ -119,7 +127,15 @@ it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools in a whitespace-
     expect(status.activation.initialInventory.entries).toContainEqual({ status: 'A ', path: 'src/value.ts' })
     expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: 'user-notes.txt' })
     expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: ' ' })
-    status = await call('cronus_plan', { expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with native node test' })
+    const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
+    status = await call('cronus_plan', {
+      expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with native node test',
+      ...(taste ? { advisoryNotes } : {})
+    })
+    if (taste) {
+      if (!isRecord(status.plan) || typeof status.plan.artifact !== 'string') throw new Error('Missing plan')
+      expect(JSON.parse(fs.readFileSync(path.join(root, status.plan.artifact), 'utf8'))).toMatchObject({ advisoryNotes })
+    }
     await control.handler(`approve ${status.revision}`, runner.createCommandContext())
     const written = await execute('write', { path: 'src/value.ts', content: 'export const value: number = 2;' })
     expect(written.isError, nativeText(written.result)).toBe(false)
@@ -164,6 +180,7 @@ it.each(['L1', 'L2'] as const)('runs %s through actual Pi tools in a whitespace-
     status = await call('cronus_finalize', { expectedRevision: status.revision })
     expect(status.success).toBe(true)
     expect(status.achieved).toBe(level === 'L1' ? 'local_verified' : 'review_completed')
+    expect(status.taste).toEqual(tasteContext)
     const late = await execute('cronus_knowledge', { action: 'propose', content: JSON.stringify(candidate) })
     expect(late.isError).toBe(true)
     const preview = store.preview(recordId)

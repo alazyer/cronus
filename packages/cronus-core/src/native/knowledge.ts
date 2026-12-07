@@ -6,6 +6,9 @@ import { isRecord, NativeDeliveryError, parseNativePolicy, requireString } from 
 import type { NativeCheckRecord, NativePolicy, NativeReview, NativeRunState } from './contracts.js'
 import { activationReady, GUARD_BLOCK_PREFIX, parseActivation, readInventoryOutput } from './activation.js'
 import { canonicalWorktree, digest, inputDigest, redact, scopedPath, validatePaths, within } from './storage.js'
+import { TasteError, validateTasteSnapshot } from '../taste.js'
+import type { TasteSnapshot } from '../taste.js'
+import { parseTasteProof, planDigest, rejectOldTaste, tasteSubject } from './taste-proof.js'
 
 export interface KnowledgeSource {
   runId: string
@@ -36,6 +39,7 @@ export interface KnowledgeRecord extends KnowledgeCandidate {
   updatedAt: string
   sourceInputDigest: string
   sourcePolicyDigest: string
+  sourceTaste?: TasteSnapshot
   sourceSignoff?: KnowledgeBinding
   evidenceBindings: KnowledgeBinding[]
   applicabilityDigests: KnowledgeBinding[]
@@ -57,6 +61,7 @@ export type KnowledgeResult =
 export interface KnowledgeSourcePreview {
   source: KnowledgeSource
   policy: NativePolicy
+  taste?: TasteSnapshot
   outcome: string
   digest: string
   verifiedInputDigest?: string
@@ -229,7 +234,7 @@ function valueGate(candidate: KnowledgeCandidate): string | undefined {
 
 function parseState(value: unknown): NativeRunState {
   const v = object(value, 'native source state')
-  if (v.schemaVersion !== 2) fail('INVALID_RECORD', 'Knowledge requires schemaVersion 2 source state')
+  if (v.schemaVersion !== 2 && v.schemaVersion !== 3) fail('INVALID_RECORD', 'Knowledge requires schemaVersion 2 or 3 source state')
   const checks = array(v.checks, 'source checks').map((item): NativeCheckRecord => {
     const check = object(item, 'source check')
     const result: NativeCheckRecord = {
@@ -256,7 +261,7 @@ function parseState(value: unknown): NativeRunState {
     }
   })
   const state: NativeRunState = {
-    schemaVersion: 2, id: identifier(v.id, 'source id'), root: requireString(v.root, 'source root'),
+    schemaVersion: v.schemaVersion, id: identifier(v.id, 'source id'), root: requireString(v.root, 'source root'),
     evidenceRoot: requireString(v.evidenceRoot, 'source evidenceRoot'), host: text(v.host, 'source host'),
     sessionId: text(v.sessionId, 'source session'), level: enumeration(v.level, ['L1', 'L2'], 'source level'),
     stage: enumeration(v.stage, ['understand', 'plan', 'implement', 'verify', 'review', 'finalize'], 'source stage'),
@@ -298,6 +303,7 @@ function parseState(value: unknown): NativeRunState {
     || new Set(reviews.map(review => review.dimension)).size !== reviews.length) {
     fail('INVALID_RECORD', 'Duplicate or unknown source checks/reviews')
   }
+  parseTasteProof(v, state)
   return state
 }
 
@@ -338,7 +344,7 @@ export class KnowledgeStore {
     const protectedPaths = ['.git', '.cronus-evidence', '.env', ...(policy?.protectedPaths ?? []), ...(policy?.evidenceDir ? [policy.evidenceDir] : [])]
     if (relative.split('/').some(segment => segment === '.git' || segment === '.env' || segment.startsWith('.env.'))
       || protectedPaths.some(p => {
-        const protectedFilename = this.safePath(p)
+        const protectedFilename = this.safePath(path.relative(this.root, scopedPath(this.root, p)))
         return within(protectedFilename, filename) || within(filename, protectedFilename)
       })) fail('PROTECTED_INPUT', 'Knowledge applicability cannot include protected paths')
     return filename
@@ -380,7 +386,9 @@ export class KnowledgeStore {
     }
     const runDir = `${source.evidenceDir}/runs/${source.runId}`
     const saved = this.readJSON(`${runDir}/state.json`)
-    const state = parseState(saved.data)
+    const rawState = object(saved.data, 'native source state')
+    const state = parseState(rawState)
+    const rawChecks = array(rawState.checks, 'source checks')
     if (state.root !== this.root || state.id !== source.runId || state.evidenceRoot !== evidenceRoot
       || validatePaths(this.root, state.policy) !== evidenceRoot) fail('INVALID_RECORD', 'Source identity/policy does not match this project/run')
     const inspectionPath = (relative: string): string => path.relative(this.root, scopedPath(this.root, relative))
@@ -400,12 +408,15 @@ export class KnowledgeStore {
         || !registered.has(relative)) fail('INVALID_EVIDENCE', 'Evidence is not a registered artifact of the source run')
       const savedArtifact = this.readJSON(relative)
       bindings.push({ path: relative, digest: savedArtifact.digest })
-      return object(savedArtifact.data, 'source artifact')
+      const data = object(savedArtifact.data, 'source artifact')
+      if (state.schemaVersion === 2 || !['plan', 'review', 'signoff'].includes(kind)) rejectOldTaste(data)
+      return data
     }
     const activation = state.activation!
     const previous = activation.previousArtifact
       ? parseActivation(artifact(activation.previousArtifact, 'activation-resume')) : undefined
-    if (previous && stable(previous.initialInventory) !== stable(activation.initialInventory)) {
+    if (previous && (state.schemaVersion === 2 || previous.initialInventory)
+      && stable(previous.initialInventory) !== stable(activation.initialInventory)) {
       fail('INVALID_EVIDENCE', 'Resumed source changed its original inventory')
     }
     for (const probe of activation.probes) {
@@ -435,7 +446,7 @@ export class KnowledgeStore {
       if (!inventory) continue
       const data = artifact(inventory.artifact, 'git-inventory')
       const { artifact: _artifact, ...expected } = inventory
-      const current = !previous || inventory === activation.currentInventory
+      const current = !previous || state.schemaVersion === 3 && !previous.initialInventory || inventory === activation.currentInventory
       if (data.root !== this.root || data.host !== inventory.host || data.sessionId !== inventory.sessionId
         || typeof data.command !== 'string'
         || current && (inventory.host !== state.host || inventory.sessionId !== state.sessionId
@@ -446,18 +457,31 @@ export class KnowledgeStore {
     }
     if (state.plan) {
       const plan = artifact(state.plan.artifact, 'plan')
-      if (typeof plan.content !== 'string' || digest(plan.content) !== state.plan.digest) fail('INVALID_EVIDENCE', 'Source plan digest does not match')
+      if (state.taste) {
+        exactKeys(plan, ['content', 'advisoryNotes', 'tasteDigest'], 'source plan')
+        if (plan.tasteDigest !== state.taste.digest || plan.advisoryNotes !== undefined && typeof plan.advisoryNotes !== 'string') {
+          fail('INVALID_EVIDENCE', 'Source plan developer-taste linkage differs')
+        }
+      }
+      if (typeof plan.content !== 'string'
+        || planDigest(plan.content, typeof plan.advisoryNotes === 'string' ? plan.advisoryNotes : undefined, state.taste?.digest) !== state.plan.digest) {
+        fail('INVALID_EVIDENCE', 'Source plan digest does not match')
+      }
       if (state.plan.approved) {
-        if (!state.decisions.some(d => d.kind === 'approve-plan' && d.subjectDigest === state.plan!.digest)) fail('INVALID_EVIDENCE', 'Source plan lacks recorded human approval')
+        if (!state.decisions.some(d => d.kind === 'approve-plan' && d.subjectDigest === tasteSubject(state, 'approve-plan'))) fail('INVALID_EVIDENCE', 'Source plan lacks recorded human approval')
         eligible.add(state.plan.artifact)
       }
     }
-    for (const check of state.checks) {
+    for (const [index, check] of state.checks.entries()) {
       if (!check.artifact) {
         if (check.status === 'passed') fail('INVALID_EVIDENCE', 'Passed check lacks an observed artifact')
         continue
       }
       const data = artifact(check.artifact, 'check')
+      if (state.taste && check.status === 'passed'
+        && object(rawChecks[index], 'source check').artifactDigest !== bindings.at(-1)?.digest) {
+        fail('INVALID_EVIDENCE', 'Observed check artifact digest differs from saved native proof')
+      }
       const definition = state.policy.checks.find(c => c.id === check.id)!
       if (!check.invocationId || !check.inputDigest || data.runId !== state.id || data.checkId !== check.id
         || data.invocationId !== check.invocationId || data.command !== definition.command || data.cwd !== this.root
@@ -470,6 +494,8 @@ export class KnowledgeStore {
     }
     for (const review of state.reviews) {
       const data = artifact(review.artifact, 'review')
+      if (state.taste) exactKeys(data, ['dimension', 'passed', 'notes', 'reviewer', 'provenance',
+        'inputDigest', 'runId', 'tasteDigest', 'revision'], 'source review')
       const { artifact: _artifact, ...expected } = review
       if (data.runId !== state.id || Object.entries(expected).some(([key, value]) => data[key] !== value)) {
         fail('INVALID_EVIDENCE', 'Review artifact does not match the recorded review')
@@ -479,6 +505,11 @@ export class KnowledgeStore {
     let signoff: KnowledgeBinding | undefined
     if (state.finalArtifact) {
       const data = artifact(state.finalArtifact, 'signoff')
+      if (state.taste) {
+        exactKeys(data, ['schemaVersion', 'runId', 'root', 'level', 'tasteDigest', 'requirementDigest',
+          'inputDigest', 'achieved', 'criteria', 'checks', 'reviews', 'activation', 'assurance'], 'source signoff')
+        if (data.tasteDigest !== state.taste.digest) fail('INVALID_EVIDENCE', 'Signoff developer-taste linkage differs')
+      }
       const criteria = state.policy.criteria.map(criterion => ({
         id: criterion.id, description: criterion.description, outcome: 'passed',
         evidence: criterion.checkIds.map(id => state.checks.find(c => c.id === id)?.artifact)
@@ -498,6 +529,7 @@ export class KnowledgeStore {
     const evidenceBindings = [...new Map(bindings.map(binding => [binding.path, binding])).values()].sort((a, b) => a.path.localeCompare(b.path))
     const preview: KnowledgeSourcePreview = {
       source, policy: state.policy, outcome: state.outcome,
+      ...(state.taste ? { taste: state.taste } : {}),
       digest: digest(stable({ state: saved.digest, evidenceBindings })),
       ...(state.verifiedInputDigest ? { verifiedInputDigest: state.verifiedInputDigest } : {}),
       evidenceBindings, ...(signoff ? { signoff } : {})
@@ -515,9 +547,9 @@ export class KnowledgeStore {
     }
     if (state.outcome === 'active') {
       if (storage(() => inputDigest(this.root, state.policy)) !== state.verifiedInputDigest
-        || digest(this.readFile(state.policy.requirements)) !== state.requirementDigest
+        || digest(this.readFile(path.relative(this.root, scopedPath(this.root, state.policy.requirements)))) !== state.requirementDigest
         || storage(() => inputDigest(this.root, { ...state.policy, scope: state.policy.checkInputs })) !== state.approvedCheckDigest
-        || state.policyPath && digest(this.readFile(state.policyPath)) !== state.policyFileDigest) {
+        || state.policyPath && digest(this.readFile(path.relative(this.root, scopedPath(this.root, state.policyPath)))) !== state.policyFileDigest) {
         fail('STALE_EVIDENCE', 'Active source inputs changed after verification')
       }
     }
@@ -536,7 +568,7 @@ export class KnowledgeStore {
 
   private applicability(relative: string, policy: NativePolicy): KnowledgeBinding {
     const filename = this.protectedPath(relative, policy)
-    if (![...policy.scope, ...policy.checkInputs].some(p => within(this.safePath(p), filename))) {
+    if (![...policy.scope, ...policy.checkInputs].some(p => within(scopedPath(this.root, p), filename))) {
       fail('INVALID_SCOPE', 'Knowledge applicability must be within source policy scope/checkInputs')
     }
     // Reuse native scoped hashing, including absence, directories, and protected descendants.
@@ -576,7 +608,7 @@ export class KnowledgeStore {
     const record = object(value, 'knowledge record')
     exactKeys(record, [...candidateKeys, 'id', 'status', 'revision', 'source', 'createdAt', 'updatedAt',
       'sourceInputDigest', 'sourcePolicyDigest', 'sourceSignoff', 'evidenceBindings', 'applicabilityDigests',
-      'applicabilityVerified', 'decisions'], 'knowledge record')
+      'applicabilityVerified', 'decisions', 'sourceTaste'], 'knowledge record')
     const candidate = parseCandidate(Object.fromEntries(candidateKeys.map(key => [key, record[key]])))
     const bindings = (value: unknown, name: string): KnowledgeBinding[] =>
       array(value, name, Infinity).map(value => {
@@ -607,6 +639,14 @@ export class KnowledgeStore {
       const binding = object(record.sourceSignoff, 'source signoff binding')
       exactKeys(binding, ['path', 'digest'], 'source signoff binding')
       parsed.sourceSignoff = { path: canonicalPath(binding.path, 'source signoff path'), digest: hash(binding.digest, 'source signoff') }
+    }
+    if (record.sourceTaste !== undefined) {
+      try {
+        parsed.sourceTaste = validateTasteSnapshot(record.sourceTaste)
+      } catch (error) {
+        if (!(error instanceof TasteError)) throw error
+        fail('INVALID_RECORD', 'Invalid historical source developer taste')
+      }
     }
     if (typeof record.applicabilityVerified !== 'boolean' || !parsed.evidenceBindings.length || parsed.evidenceRefs.some(p => !parsed.evidenceBindings.some(b => b.path === p))
       || stable(parsed.applicabilityDigests.map(b => b.path).sort()) !== stable(parsed.appliesTo)
@@ -751,6 +791,7 @@ export class KnowledgeStore {
         ...candidate, id: `knowledge-${randomUUID()}`, status: 'proposed', revision: 1, source,
         createdAt: now, updatedAt: now, sourceInputDigest: fresh.state.verifiedInputDigest!,
         sourcePolicyDigest: digest(stable({ policy: fresh.state.policy, requirementDigest: fresh.state.requirementDigest })),
+        ...(fresh.state.taste ? { sourceTaste: fresh.state.taste } : {}),
         ...(fresh.preview.signoff ? { sourceSignoff: fresh.preview.signoff } : {}),
         evidenceBindings: fresh.preview.evidenceBindings.filter(binding => binding.path !== fresh.state.finalArtifact),
         applicabilityDigests, applicabilityVerified: storage(() => inputDigest(this.root, fresh.state.policy)) === fresh.state.verifiedInputDigest, decisions: []
@@ -778,6 +819,9 @@ export class KnowledgeStore {
   }
 
   private bound(record: KnowledgeRecord, snapshot: SourceSnapshot): void {
+    if (record.sourceTaste?.digest !== snapshot.state.taste?.digest) {
+      fail('STALE_EVIDENCE', 'Historical developer-taste context differs from originating source')
+    }
     if (digest(stable({ policy: snapshot.state.policy, requirementDigest: snapshot.state.requirementDigest })) !== record.sourcePolicyDigest
       || ['accepted', 'deprecated'].includes(record.status) && snapshot.state.verifiedInputDigest !== record.sourceInputDigest) {
       fail('STALE_EVIDENCE', 'Immutable originating policy/verified input binding changed')

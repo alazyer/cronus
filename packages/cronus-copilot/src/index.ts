@@ -54,7 +54,13 @@ export default function createCronusExtension(directory: string): CronusExtensio
         : definition.name === 'cronus_verify'
           ? '\nNote: Run each pending check command using the native shell tool at the worktree root.'
           : ''),
-    parameters: TOOL_PARAMETERS,
+    parameters: definition.name === 'cronus_plan' ? {
+      ...TOOL_PARAMETERS,
+      properties: {
+        ...TOOL_PARAMETERS.properties,
+        advisoryNotes: { type: 'string', minLength: 1, maxLength: 200_000 }
+      }
+    } : TOOL_PARAMETERS,
     skipPermission: true,
     handler: (args: unknown, invocation) => session(invocation.sessionId).tool(definition.name, args as never)
   }))

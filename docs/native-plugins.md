@@ -129,6 +129,99 @@ this declaration is a trust boundary, not a sandbox or proof of complete
 dependency discovery. A configured command is only as meaningful as the checks
 the project owner selected.
 
+## Optional developer taste
+
+Taste chooses among valid solutions. Requirements, project rules, scope,
+permissions, mandatory checks and required reviews still win. No selector means
+no catalog read and no change to the existing workflow. Cronus does not infer a
+developer identity, learn a personality, or write global preferences.
+
+Create a project-root `cronus.taste.json`:
+
+```json
+{
+  "schemaVersion": 1,
+  "defaults": {
+    "design": ["Reuse existing module boundaries."],
+    "testing": ["Prefer focused behavioral tests."]
+  },
+  "profiles": {
+    "minimal-change": {
+      "implementation": ["Prefer small localized diffs."]
+    },
+    "readability-first": {
+      "implementation": ["Prefer named helpers when they clarify branching."]
+    }
+  }
+}
+```
+
+Select taste by wrapping the existing policy in `cronus.native.json`. Do not add
+an optional `taste` field to a flat policy: new starters reject that shape, and
+old starters reject this envelope rather than silently starting without taste.
+
+```json
+{
+  "schemaVersion": 1,
+  "policy": {
+    "requirements": "SPEC.md",
+    "scope": ["src", "test", "package.json"],
+    "checkInputs": ["package.json", "pnpm-lock.yaml", "vitest.config.ts", "test"],
+    "checks": [
+      {
+        "id": "test-ac1",
+        "description": "AC1: reject duplicate requests without repeating the side effect",
+        "command": "pnpm exec vitest run test/idempotency.spec.ts"
+      }
+    ],
+    "criteria": [
+      {
+        "id": "AC1",
+        "description": "Duplicate requests do not repeat the side effect",
+        "checkIds": ["test-ac1"]
+      }
+    ],
+    "protectedPaths": ["secrets"]
+  },
+  "taste": {
+    "profile": "minimal-change",
+    "overrides": {
+      "delivery": ["Explain material tradeoffs before implementation details."]
+    }
+  }
+}
+```
+
+For each of `design`, `implementation`, `testing` and `delivery`, precedence is
+project defaults, selected profile, then task overrides. A present array
+replaces that stage; an omitted stage inherits; `[]` clears its soft preferences.
+Status exposes effective rules, provenance and `taste.digest`. Arbitrary prose
+conflicts require explained tradeoffs, not automatic scoring.
+
+Start and approve through the same human controls as an untasted run. The saved
+context is resolved before planning and bound to the plan, approval, review and
+signoff. Taste-enabled run state uses schema 3; ordinary starts retain schema 2.
+Independent review results additionally require matching run and taste identity;
+existing mandatory review dimensions do not change.
+
+Resume uses the saved snapshot, even if the catalog changed or disappeared, or
+another developer resumes. Settle/cancel/start to change taste. Catalog changes
+do not retaste active work; existing declared product-input freshness checks
+still apply. The catalog is not automatically added to check inputs.
+
+Catalog reads require a no-follow regular file and nonblocking file support.
+Limits are 64 KiB per catalog, 4 KiB per resolved snapshot, 8 rules per stage and
+240 UTF-8 bytes per rule. Invalid profiles, schemas, UTF-8, secret-like strings
+or oversized input fail explicitly before startup mutation; nothing is
+truncated. Secret recognition is best effort, not permission to store credentials.
+
+The host consumes taste through existing status/workflow instructions: design
+guidance for planning, implementation/test-design guidance for edits, and
+delivery guidance for presentation. Preferences cannot change mandatory check
+commands or downgrade required negative reviews. A digest certifies supplied
+context identity, not subjective adherence. Taste is not new functional evidence
+or automatically reusable knowledge; historical source taste is advisory only.
+
 ## Managed workflow
 
 Launch at the Git worktree root. Pi's native bash has no per-call cwd option;
@@ -145,8 +238,9 @@ The slash commands below apply to **Pi, DSH and Copilot CLI**.
    at the worktree root. Native permissions still apply. A denied command,
    mutated input, incomplete output or missing terminal proof blocks activation;
    no hidden subprocess fallback exists. Refresh status after activation.
-3. Agent uses `cronus_plan`, providing the current `expectedRevision` and a scoped
-   plan. Human reviews its artifact, then runs `/cronus approve <revision>`.
+3. Agent uses `cronus_plan`, providing the current `expectedRevision` and factual
+   scoped plan in `content`; optional `advisoryNotes` keeps preference discussion
+   separate. Human reviews its artifact, then runs `/cronus approve <revision>`.
 4. Agent edits through scoped native tools and calls `cronus_implemented`.
 5. Agent calls `cronus_verify`, then executes each exact requested command through
    the host's normal shell tool at the worktree root. Host permissions still

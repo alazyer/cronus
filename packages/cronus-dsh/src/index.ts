@@ -90,12 +90,16 @@ export function apply(ctx: DshHost): void {
   })
 
   for (const definition of NATIVE_TOOLS) {
+    const properties: DshTool['parameters']['properties'] = {
+      expectedRevision: { type: 'integer' }, content: { type: 'string' }, operationId: { type: 'string' }
+    }
+    if (definition.name === 'cronus_plan') properties.advisoryNotes = { type: 'string' }
     ctx.tools.register({
       name: definition.name,
       description: definition.description + (definition.name === 'cronus_status' ? '\n' + NATIVE_WORKFLOW : ''),
       parameters: {
         type: 'object',
-        properties: { expectedRevision: { type: 'integer' }, content: { type: 'string' }, operationId: { type: 'string' } },
+        properties,
         additionalProperties: false
       },
       output: {
@@ -106,10 +110,15 @@ export function apply(ctx: DshHost): void {
         const session = bound(execution.agent, true)
         if (!session) throw new Error('DSH native agent context is required')
         if (!isRecord(value)) throw new Error('Expected tool arguments')
+        if (value.advisoryNotes !== undefined
+          && (definition.name !== 'cronus_plan' || typeof value.advisoryNotes !== 'string')) {
+          throw new NativeDeliveryError('INVALID_INPUT', 'advisoryNotes requires plan text')
+        }
         const args = {
           ...(typeof value.expectedRevision === 'number' ? { expectedRevision: value.expectedRevision } : {}),
           ...(typeof value.content === 'string' ? { content: value.content } : {}),
-          ...(typeof value.operationId === 'string' ? { operationId: value.operationId } : {})
+          ...(typeof value.operationId === 'string' ? { operationId: value.operationId } : {}),
+          ...(typeof value.advisoryNotes === 'string' ? { advisoryNotes: value.advisoryNotes } : {})
         }
         return JSON.stringify(session.tool(definition.name, args))
       }

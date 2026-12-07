@@ -71,7 +71,9 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
     tools[definition.name] = tool({
       description: definition.description + (definition.name === 'cronus_status'
         ? '\nOpenCode: /cronus instructions below mean request cronus_control({command: "..."}), then obtain a native manual allow-once permission. Slash commands are not an authorization channel.\n' + NATIVE_WORKFLOW : ''),
-      args,
+      args: definition.name === 'cronus_plan'
+        ? { ...args, advisoryNotes: tool.schema.string().min(1).max(200_000).optional() }
+        : args,
       execute: async (input, ctx) => JSON.stringify(session(ctx.sessionID).tool(definition.name, input))
     })
   }

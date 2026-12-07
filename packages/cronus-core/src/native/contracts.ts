@@ -1,3 +1,6 @@
+import { parseTasteSelection } from '../taste.js'
+import type { TasteSelection, TasteSnapshot } from '../taste.js'
+
 export type NativeLevel = 'L1' | 'L2'
 export type NativeStage = 'understand' | 'plan' | 'implement' | 'verify' | 'review' | 'finalize'
 export type NativeOutcome = 'active' | 'blocked' | 'failed' | 'completed' | 'cancelling' | 'cancelled'
@@ -28,10 +31,16 @@ export interface NativePolicy {
 
 export interface NativeStart {
   level: NativeLevel
-  policy: NativePolicy
+  policy: NativeStartPolicy
   policyPath?: string
   host: string
   sessionId: string
+}
+
+export type NativeStartPolicy = NativePolicy | {
+  schemaVersion: 1
+  policy: NativePolicy
+  taste: TasteSelection
 }
 
 export interface NativeCheckRecord {
@@ -52,6 +61,9 @@ export interface NativeReview {
   provenance: 'human' | 'independent-context'
   inputDigest: string
   artifact: string
+  runId?: string
+  tasteDigest?: string
+  revision?: number
 }
 
 export interface NativeGitEntry {
@@ -90,7 +102,8 @@ export interface NativeActivation {
 }
 
 export interface NativeRunState {
-  schemaVersion: 1 | 2
+  schemaVersion: 1 | 2 | 3
+  taste?: TasteSnapshot
   id: string
   root: string
   evidenceRoot: string
@@ -110,12 +123,12 @@ export interface NativeRunState {
   approvedCheckDigest: string
   activation?: NativeActivation
   verifiedInputDigest?: string
-  plan?: { artifact: string; digest: string; approved: boolean }
+  plan?: { artifact: string; digest: string; approved: boolean; tasteDigest?: string }
   checks: NativeCheckRecord[]
   reviews: NativeReview[]
   blocker?: string
   operations: { id: string; kind: string; revision: number; requestDigest: string }[]
-  decisions: { kind: string; revision: number; subjectDigest: string; actor: string; at: string }[]
+  decisions: { kind: string; revision: number; subjectDigest: string; actor: string; at: string; tasteDigest?: string }[]
   recoveryPending?: boolean
   finalArtifact?: string
 }
@@ -127,12 +140,19 @@ export interface NativeStatus {
   outcome: NativeOutcome
   success: boolean
   level: NativeLevel
+  taste?: TasteSnapshot
+  reviewRequest?: {
+    runId: string
+    revision: number
+    inputDigest: string
+    tasteDigest?: string
+  }
   summary?: string
   totalDurationMs?: number
   achieved?: 'local_verified' | 'review_completed'
   inputDigest?: string
   finalArtifact?: string
-  plan?: { artifact: string; digest: string; approved: boolean }
+  plan?: { artifact: string; digest: string; approved: boolean; tasteDigest?: string }
   blocker?: string
   checks: NativeCheckRecord[]
   criteria: { id: string; description: string; outcome: 'passed' | 'failed' | 'unverified'; evidence: string[] }[]
@@ -142,7 +162,7 @@ export interface NativeStatus {
 }
 
 export type NativeAction =
-  | { kind: 'plan'; content: string; operationId: string; expectedRevision: number }
+  | { kind: 'plan'; content: string; advisoryNotes?: string; operationId: string; expectedRevision: number }
   | { kind: 'implementation-complete'; operationId: string; expectedRevision: number }
   | { kind: 'finalize'; operationId: string; expectedRevision: number }
 
@@ -180,6 +200,9 @@ function identifier(value: unknown, name: string): string {
 }
 
 export function parseNativePolicy(value: unknown): NativePolicy {
+  if (isRecord(value) && ('taste' in value || 'tasteDigest' in value)) {
+    throw new NativeDeliveryError('INVALID_INPUT', 'Taste requires the schemaVersion 1 policy/taste envelope')
+  }
   if (!isRecord(value) || !Array.isArray(value.checks) || !Array.isArray(value.criteria)) {
     throw new NativeDeliveryError('INVALID_INPUT', 'Native policy requires checks and criteria arrays')
   }
@@ -229,6 +252,17 @@ export function parseNativePolicy(value: unknown): NativePolicy {
     result.knowledge = { mode: value.knowledge.mode }
   }
   return result
+}
+
+export function parseNativeStartPolicy(value: unknown): NativeStartPolicy {
+  if (isRecord(value) && 'policy' in value) {
+    if (value.schemaVersion !== 1 || !Object.hasOwn(value, 'taste')
+      || Object.keys(value).some(key => !['schemaVersion', 'policy', 'taste'].includes(key))) {
+      throw new NativeDeliveryError('INVALID_INPUT', 'Invalid native policy/taste envelope')
+    }
+    return { schemaVersion: 1, policy: parseNativePolicy(value.policy), taste: parseTasteSelection(value.taste) }
+  }
+  return parseNativePolicy(value)
 }
 
 export function isTerminalOutcome(outcome: NativeOutcome): boolean {

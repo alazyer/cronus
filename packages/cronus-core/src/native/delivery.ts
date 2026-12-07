@@ -2,11 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  NativeDeliveryError, isRecord, parseNativePolicy, requireString
+  NativeDeliveryError, isRecord, parseNativePolicy, parseNativeStartPolicy, requireString
 } from './contracts.js'
 import type {
   NativeAction, NativeCheckRecord, NativeOutcome, NativePolicy, NativeReview,
-  NativeRunState, NativeStage, NativeStart, NativeStatus, ReviewDimension
+  NativeRunState, NativeStage, NativeStart, NativeStartPolicy, NativeStatus, ReviewDimension
 } from './contracts.js'
 import {
   atomicJSON, canonicalWorktree, digest, fileDigest, inputDigest,
@@ -16,6 +16,8 @@ import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation,
 import type { NATIVE_TOOLS } from './session.js'
 import { KnowledgeStore } from './knowledge.js'
 import type { KnowledgeSource } from './knowledge.js'
+import { resolveTaste } from '../taste.js'
+import { parseTasteProof, planDigest, tasteSubject } from './taste-proof.js'
 
 type BoundCheckRecord = NativeCheckRecord & { artifactDigest?: string }
 
@@ -59,7 +61,7 @@ function integer(value: unknown): number {
 }
 
 function parseState(value: unknown): NativeRunState {
-  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || !Array.isArray(value.checks)
+  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3) || !Array.isArray(value.checks)
     || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
     throw new NativeDeliveryError('INVALID_RECORD', 'Unsupported or malformed run state')
   }
@@ -130,7 +132,7 @@ function parseState(value: unknown): NativeRunState {
     if (value[key] !== undefined) state[key] = requireString(value[key], key)
   }
   if (value.activation !== undefined) state.activation = parseActivation(value.activation)
-  else if (state.schemaVersion === 2) throw new NativeDeliveryError('INVALID_RECORD', 'Activation evidence is required')
+  else if (state.schemaVersion !== 1) throw new NativeDeliveryError('INVALID_RECORD', 'Activation evidence is required')
   if (value.recoveryPending !== undefined) {
     if (typeof value.recoveryPending !== 'boolean') throw new NativeDeliveryError('INVALID_RECORD', 'Invalid recovery flag')
     state.recoveryPending = value.recoveryPending
@@ -145,6 +147,7 @@ function parseState(value: unknown): NativeRunState {
       approved: value.plan.approved
     }
   }
+  parseTasteProof(value, state)
   return state
 }
 
@@ -162,16 +165,19 @@ function parseOwner(value: unknown): Owner {
   }
 }
 
-export function readNativePolicy(root: string, filename = 'cronus.native.json'): NativePolicy {
-  return parseNativePolicy(readJSON(scopedPath(canonicalWorktree(root), filename)))
+export function readNativePolicy(root: string, filename = 'cronus.native.json'): NativeStartPolicy {
+  return parseNativeStartPolicy(readJSON(scopedPath(canonicalWorktree(root), filename)))
 }
 
 export function previewNativeStart(directory: string, filename = 'cronus.native.json') {
   const root = canonicalWorktree(directory)
-  const policy = readNativePolicy(root, filename)
+  const startPolicy = readNativePolicy(root, filename)
+  const policy = 'policy' in startPolicy ? startPolicy.policy : startPolicy
+  const taste = resolveTaste(root, 'policy' in startPolicy ? startPolicy.taste : undefined)
   validatePaths(root, policy)
   return {
     policy,
+    ...(taste ? { taste } : {}),
     policyDigest: fileDigest(scopedPath(root, filename)),
     requirementDigest: fileDigest(scopedPath(root, policy.requirements)),
     inputDigest: inputDigest(root, policy),
@@ -215,6 +221,9 @@ export class NativeDelivery {
     if (validatePaths(this.root, state.policy) !== owner.evidenceRoot) {
       throw new NativeDeliveryError('INVALID_RECORD', 'Run output location changed')
     }
+    if (state.taste) new KnowledgeStore(this.root).source({
+      runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot)
+    })
     return state
   }
 
@@ -253,7 +262,8 @@ export class NativeDelivery {
   private decision(state: NativeRunState, kind: string, subjectDigest: string): void {
     state.decisions.push({
       kind, revision: state.revision, subjectDigest,
-      actor: `human:${state.host}:${state.sessionId}`, at: new Date().toISOString()
+      actor: `human:${state.host}:${state.sessionId}`, at: new Date().toISOString(),
+      ...(state.taste ? { tasteDigest: state.taste.digest } : {})
     })
   }
 
@@ -302,11 +312,14 @@ export class NativeDelivery {
 
   start(input: NativeStart): NativeStatus {
     const level = enumeration(input.level, ['L1', 'L2'], 'native level')
-    const policy = parseNativePolicy(input.policy)
+    const startPolicy = parseNativeStartPolicy(input.policy)
+    const policy = 'policy' in startPolicy ? startPolicy.policy : startPolicy
+    const taste = resolveTaste(this.root, 'policy' in startPolicy ? startPolicy.taste : undefined)
     const evidenceRoot = validatePaths(this.root, policy)
     const now = new Date().toISOString()
     const state: NativeRunState = {
-      schemaVersion: 2, id: `run-${randomUUID()}`, root: this.root, evidenceRoot,
+      schemaVersion: taste ? 3 : 2, ...(taste ? { taste } : {}),
+      id: `run-${randomUUID()}`, root: this.root, evidenceRoot,
       host: requireString(input.host, 'host'), sessionId: requireString(input.sessionId, 'sessionId'),
       level, stage: 'understand', outcome: 'active', revision: 0,
       createdAt: now, updatedAt: now, policy,
@@ -324,7 +337,7 @@ export class NativeDelivery {
       state.policyPath = input.policyPath
       state.policyFileDigest = fileDigest(scopedPath(this.root, input.policyPath))
     }
-    this.decision(state, 'start', digest(JSON.stringify(policy)))
+    this.decision(state, 'start', tasteSubject(state, 'start'))
     fs.mkdirSync(path.dirname(this.lock), { recursive: true, mode: 0o700 })
     let replacing = false
     try {
@@ -442,9 +455,16 @@ export class NativeDelivery {
     switch (action.kind) {
       case 'plan': {
         requireString(action.content, 'plan')
+        if (action.advisoryNotes !== undefined) requireString(action.advisoryNotes, 'plan advisoryNotes')
+        const context = state.taste ? { tasteDigest: state.taste.digest } : {}
         state.plan = {
-          artifact: this.artifact(state, 'plan', { content: action.content }),
-          digest: digest(action.content), approved: false
+          artifact: this.artifact(state, 'plan', {
+            content: action.content,
+            ...(action.advisoryNotes !== undefined ? { advisoryNotes: action.advisoryNotes } : {}),
+            ...context
+          }),
+          digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest), approved: false,
+          ...context
         }
         state.stage = 'plan'
         state.outcome = 'blocked'
@@ -479,6 +499,7 @@ export class NativeDelivery {
         delete state.blocker
         state.finalArtifact = this.artifact(state, 'signoff', {
           schemaVersion: 1, runId: state.id, root: state.root, level: state.level,
+          ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
           requirementDigest: state.requirementDigest, inputDigest: currentDigest,
           achieved: state.level === 'L1' ? 'local_verified' : 'review_completed',
           criteria: status.criteria,
@@ -506,7 +527,7 @@ export class NativeDelivery {
     this.activated(state)
     if (!state.plan || state.stage !== 'plan') throw new NativeDeliveryError('NO_PLAN', 'Submit a plan before approving it')
     state.plan.approved = true
-    this.decision(state, 'approve-plan', state.plan.digest)
+    this.decision(state, 'approve-plan', tasteSubject(state, 'approve-plan'))
     state.stage = 'implement'
     state.outcome = 'active'
     delete state.blocker
@@ -765,24 +786,51 @@ export class NativeDelivery {
 
   /** Only a human command or a separately constrained reviewer bridge may call this. */
   recordReview(review: Omit<NativeReview, 'artifact'>, expectedRevision: number): NativeStatus {
+    return this.recordReviews([review], expectedRevision)
+  }
+
+  recordReviews(reviews: Omit<NativeReview, 'artifact'>[], expectedRevision: number): NativeStatus {
     const state = this.load(true)
     this.revision(state, expectedRevision)
     this.fresh(state)
     this.activated(state)
     const currentDigest = inputDigest(this.root, state.policy)
-    if (state.level !== 'L2' || state.stage !== 'review' || state.verifiedInputDigest !== currentDigest
-      || review.inputDigest !== currentDigest) throw new NativeDeliveryError('STALE_REVIEW', 'Review requires current completed verification')
-    enumeration(review.dimension, ['requirement', 'correctness', 'security'], 'dimension')
-    enumeration(review.provenance, ['human', 'independent-context'], 'provenance')
-    if (typeof review.passed !== 'boolean') throw new NativeDeliveryError('INVALID_INPUT', 'Review outcome must be explicit')
-    requireString(review.notes, 'review notes')
-    requireString(review.reviewer, 'reviewer')
-    const artifact = this.artifact(state, 'review', { ...review, runId: state.id })
-    state.reviews = state.reviews.filter(r => r.dimension !== review.dimension)
-    state.reviews.push({ ...review, artifact })
-    state.outcome = review.passed ? 'active' : 'blocked'
-    if (!review.passed) state.blocker = `Unresolved ${review.dimension} review blocker`
-    else if (state.reviews.every(r => r.passed)) delete state.blocker
+    if (!Array.isArray(reviews) || !reviews.length || reviews.length > 3
+      || reviews.some(review => !isRecord(review))
+      || new Set(reviews.map(review => review.dimension)).size !== reviews.length) {
+      throw new NativeDeliveryError('INVALID_REVIEW', 'Submit one result per required review dimension')
+    }
+    for (const review of reviews) {
+      if (Object.keys(review).some(key => ![
+        'dimension', 'passed', 'notes', 'reviewer', 'provenance', 'inputDigest', 'runId', 'tasteDigest', 'revision'
+      ].includes(key))) {
+        throw new NativeDeliveryError('INVALID_REVIEW', 'Unsupported review result fields')
+      }
+      if (state.level !== 'L2' || state.stage !== 'review' || state.verifiedInputDigest !== currentDigest
+        || review.inputDigest !== currentDigest) throw new NativeDeliveryError('STALE_REVIEW', 'Review requires current completed verification')
+      if (state.taste && (review.runId !== state.id || review.tasteDigest !== state.taste.digest
+        || review.revision !== expectedRevision)) {
+        throw new NativeDeliveryError('STALE_REVIEW', 'Review requires submitted current runId, tasteDigest and revision')
+      }
+      if (!state.taste && (review.tasteDigest !== undefined
+        || review.runId !== undefined && review.runId !== state.id
+        || review.revision !== undefined && review.revision !== expectedRevision)) {
+        throw new NativeDeliveryError('STALE_REVIEW', 'Review run/context/revision does not match')
+      }
+      enumeration(review.dimension, ['requirement', 'correctness', 'security'], 'dimension')
+      enumeration(review.provenance, ['human', 'independent-context'], 'provenance')
+      if (typeof review.passed !== 'boolean') throw new NativeDeliveryError('INVALID_INPUT', 'Review outcome must be explicit')
+      requireString(review.notes, 'review notes')
+      requireString(review.reviewer, 'reviewer')
+    }
+    for (const review of reviews) {
+      const artifact = this.artifact(state, 'review', { ...review, runId: state.id })
+      state.reviews = state.reviews.filter(r => r.dimension !== review.dimension)
+      state.reviews.push({ ...review, artifact })
+      if (!review.passed) state.blocker = `Unresolved ${review.dimension} review blocker`
+    }
+    state.outcome = state.reviews.every(review => review.passed) ? 'active' : 'blocked'
+    if (state.outcome === 'active') delete state.blocker
     this.save(state)
     return this.view(state)
   }
@@ -870,6 +918,7 @@ export class NativeDelivery {
       }
       delete state.verifiedInputDigest
       state.reviews = []
+      if (state.taste) state.checks = []
       this.save(state)
       return this.view(state)
     } finally {
@@ -985,6 +1034,13 @@ export class NativeDelivery {
       runId: state.id, revision: state.revision, stage: state.stage, summary,
       outcome: state.outcome === 'completed' && !success ? 'blocked' : state.outcome,
       success, level: state.level, inputDigest: currentDigest, checks, criteria, next,
+      ...(state.taste ? { taste: state.taste } : {}),
+      ...(state.stage === 'review' ? {
+        reviewRequest: {
+          runId: state.id, revision: state.revision, inputDigest: currentDigest,
+          ...(state.taste ? { tasteDigest: state.taste.digest } : {})
+        }
+      } : {}),
       ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
       ...(state.activation ? { activation: state.activation } : {}),
       ...(blocker ? { blocker } : {}),

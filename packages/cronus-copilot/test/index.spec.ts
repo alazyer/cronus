@@ -5,6 +5,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import createCronusExtension from '../src/index.js'
 import { isRecord } from '@cronus/core/native'
+import { enableTaste } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -142,8 +143,9 @@ it('releases ownership and forgets pending shell correlations on onSessionEnd', 
   expect(isRecord(status) && status.stage).toBe('understand')
 })
 
-it('runs a full L1 delivery through actual shell execution, correlated via a fake tool.execution_complete event', () => {
+it.each([false, true])('runs a full L1 delivery through actual shell execution (taste: %s)', taste => {
   const { root, command } = fixture()
+  if (taste) enableTaste(root)
   const extension = createCronusExtension(root)
   const sessionId = 'l1-session'
   let completeHandler: ((event: { data: unknown }) => void) | undefined
@@ -178,13 +180,24 @@ it('runs a full L1 delivery through actual shell execution, correlated via a fak
 
   extension.hooks.onUserPromptSubmitted({ sessionId, timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1' })
   let status = call('cronus_status') as Record<string, unknown>
+  const tasteContext = status.taste
+  if (taste) expect(tasteContext).toMatchObject({ profileId: 'minimal-change' })
+  else expect(tasteContext).toBeUndefined()
   const activation = status.activation as { probes: { id: string; command: string }[] }
   for (const probe of activation.probes) {
     const { denied } = runBash(`probe-${probe.id}`, probe.command)
     expect(denied, probe.id).toBe(probe.id === 'activation-guard')
   }
   status = call('cronus_status') as Record<string, unknown>
-  status = call('cronus_plan', { expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with node test' }) as Record<string, unknown>
+  const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
+  status = call('cronus_plan', {
+    expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with node test',
+    ...(taste ? { advisoryNotes } : {})
+  }) as Record<string, unknown>
+  if (taste) {
+    if (!isRecord(status.plan) || typeof status.plan.artifact !== 'string') throw new Error('Missing plan')
+    expect(JSON.parse(fs.readFileSync(path.join(root, status.plan.artifact), 'utf8'))).toMatchObject({ advisoryNotes })
+  }
   const planned = parseBlockReason(extension.hooks.onUserPromptSubmitted({
     sessionId, timestamp: new Date(), workingDirectory: root, prompt: `/cronus approve ${status.revision}`
   }))
@@ -210,4 +223,5 @@ it('runs a full L1 delivery through actual shell execution, correlated via a fak
   status = call('cronus_finalize', { expectedRevision: status.revision }) as Record<string, unknown>
   expect(status.success).toBe(true)
   expect(status.achieved).toBe('local_verified')
+  expect(status.taste).toEqual(tasteContext)
 })

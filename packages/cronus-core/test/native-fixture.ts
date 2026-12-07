@@ -1,4 +1,25 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import type { NativeDelivery, NativeSession } from '../src/native.js'
+
+export function enableTaste(root: string, policyFilename = 'cronus.native.json') {
+  const filename = path.join(root, policyFilename)
+  const policy: unknown = JSON.parse(fs.readFileSync(filename, 'utf8'))
+  const taste = { profile: 'minimal-change' }
+  fs.writeFileSync(path.join(root, 'cronus.taste.json'), JSON.stringify({
+    schemaVersion: 1,
+    profiles: {
+      'minimal-change': {
+        design: ['Prefer existing seams.'],
+        implementation: ['Smallest complete change.'],
+        testing: ['Focused boundary tests.'],
+        delivery: ['Concise evidence summary.']
+      }
+    }
+  }))
+  fs.writeFileSync(filename, JSON.stringify({ schemaVersion: 1, policy, taste }))
+  return taste
+}
 
 export function inventoryOutput(nonce: string, root: string, status = ''): string {
   return `CRONUS_ACTIVATION_V1:${nonce} ` + JSON.stringify({ root, capturedAt: new Date().toISOString(), status })
