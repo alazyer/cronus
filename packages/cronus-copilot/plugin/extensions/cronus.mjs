@@ -1,11 +1,9 @@
 // packages/cronus-copilot/src/index.ts
 import { fileURLToPath } from "node:url";
-import path7 from "node:path";
+import path8 from "node:path";
 
 // packages/cronus-core/dist/taste.js
-import fs from "node:fs";
-import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 
 // packages/cronus-guard/dist/secret-redactor.js
 var DEFAULT_SECRET_PATTERNS = [
@@ -77,6 +75,53 @@ var SecretRedactor = class {
   }
 };
 
+// packages/cronus-core/dist/safe-catalog.js
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+function readSafeCatalog(root, filename, limit, fail2) {
+  if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
+    fail2("No-follow nonblocking catalog reads are unsupported on this platform");
+  }
+  let fd;
+  try {
+    fd = fs.openSync(path.join(fs.realpathSync(root), filename), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch {
+    fail2(`Cannot open ${filename} as a no-follow regular file`);
+  }
+  let bytes;
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > limit)
+      fail2(`Catalog must be a regular file of at most ${Math.floor(limit / 1024)} KiB`);
+    const buffer = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (count === 0)
+        break;
+      length += count;
+    }
+    if (length > limit)
+      fail2(`Catalog exceeds ${Math.floor(limit / 1024)} KiB`);
+    bytes = buffer.subarray(0, length);
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TasteError" || error.name === "PlaybookError"))
+      throw error;
+    fail2(`Cannot read ${filename}`);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const text2 = bytes.toString("utf8");
+  if (!Buffer.from(text2, "utf8").equals(bytes))
+    fail2("Catalog must contain valid UTF-8");
+  return {
+    bytes,
+    text: text2,
+    sha256: createHash("sha256").update(bytes).digest("hex")
+  };
+}
+
 // packages/cronus-core/dist/taste.js
 var TasteError = class extends Error {
   code = "INVALID_TASTE";
@@ -91,7 +136,7 @@ var catalogLimit = 64 * 1024;
 var snapshotLimit = 4 * 1024;
 var emptyRules = Object.freeze([]);
 var redactor = new SecretRedactor();
-var hash = (value) => createHash("sha256").update(value).digest("hex");
+var hash = (value) => createHash2("sha256").update(value).digest("hex");
 function invalid(message) {
   throw new TasteError(message);
 }
@@ -148,50 +193,14 @@ function snapshot(profile, preferences, provenance, catalogSha256) {
     invalid("Resolved context exceeds 4 KiB");
   return result;
 }
-function readCatalog(root) {
-  if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
-    invalid("No-follow nonblocking catalog reads are unsupported on this platform");
-  }
-  let fd;
-  try {
-    fd = fs.openSync(path.join(fs.realpathSync(root), catalogPath), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  } catch {
-    invalid("Cannot open project catalog as a no-follow regular file");
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > catalogLimit)
-      invalid("Catalog must be a regular file of at most 64 KiB");
-    const buffer = Buffer.alloc(catalogLimit + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
-      if (count === 0)
-        break;
-      length += count;
-    }
-    if (length > catalogLimit)
-      invalid("Catalog exceeds 64 KiB");
-    return buffer.subarray(0, length);
-  } catch (error) {
-    if (error instanceof TasteError)
-      throw error;
-    invalid("Cannot read project catalog");
-  } finally {
-    fs.closeSync(fd);
-  }
-}
 function resolveTaste(root, value) {
   if (value === void 0)
     return void 0;
   const selection = parseTasteSelection(value);
-  const bytes = readCatalog(root);
-  const text2 = bytes.toString("utf8");
-  if (!Buffer.from(text2, "utf8").equals(bytes))
-    invalid("Catalog must contain valid UTF-8");
+  const raw = readSafeCatalog(root, catalogPath, catalogLimit, invalid);
   let parsed;
   try {
-    parsed = JSON.parse(text2);
+    parsed = JSON.parse(raw.text);
   } catch {
     invalid("Catalog must contain valid JSON");
   }
@@ -237,7 +246,7 @@ function resolveTaste(root, value) {
       }
     }
   }
-  return snapshot(selection.profile, preferences, provenance, hash(bytes));
+  return snapshot(selection.profile, preferences, provenance, raw.sha256);
 }
 function validateTasteSnapshot(value) {
   const source = record(value, [
@@ -278,6 +287,476 @@ function validateTasteSnapshot(value) {
   return result;
 }
 
+// packages/cronus-core/dist/playbook.js
+import fs2 from "node:fs";
+import path2 from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+var PlaybookError = class extends Error {
+  code = "INVALID_PLAYBOOK";
+  constructor(message) {
+    super(`[Cronus Playbook] ${message}`);
+    this.name = "PlaybookError";
+  }
+};
+var PLAYBOOK_STAGES = Object.freeze([
+  "understand",
+  "plan",
+  "implement",
+  "verify",
+  "review",
+  "finalize"
+]);
+var BUILTIN_PLAYBOOK_IDS = Object.freeze([
+  "bug-fix",
+  "feature",
+  "refactor",
+  "risky-change"
+]);
+var catalogPath2 = "cronus.playbooks.json";
+var catalogLimit2 = 64 * 1024;
+var snapshotLimit2 = 6 * 1024;
+var redactor2 = new SecretRedactor();
+var hash2 = (value) => createHash3("sha256").update(value).digest("hex");
+function invalid2(message) {
+  throw new PlaybookError(message);
+}
+function record2(value, allowed, location) {
+  if (typeof value !== "object" || value === null || Array.isArray(value) || Object.keys(value).some((key) => !allowed.includes(key))) {
+    invalid2(`${location} has an invalid structure`);
+  }
+  return value;
+}
+function safeString2(value, location, limit = 240) {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value, "utf8") > limit || Buffer.from(value, "utf8").toString("utf8") !== value) {
+    invalid2(`${location} must be non-empty UTF-8 text within its size limit`);
+  }
+  if (redactor2.containsSecrets(value))
+    invalid2(`${location} contains secret-like text`);
+  return value.trim();
+}
+function identifier(value, location = "playbook identifier") {
+  const id = safeString2(value, location, 80);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id))
+    invalid2(`Invalid ${location}`);
+  return id;
+}
+function boundedList(value, location, min, max, itemLimit = 240) {
+  if (!Array.isArray(value) || value.length < min || value.length > max) {
+    invalid2(`${location} requires between ${min} and ${max} entries`);
+  }
+  return Object.freeze(Array.from(value, (item) => safeString2(item, location, itemLimit)));
+}
+function parseStages(value, location) {
+  const source = record2(value, PLAYBOOK_STAGES, location);
+  const result = {};
+  for (const stage of PLAYBOOK_STAGES) {
+    result[stage] = Object.hasOwn(source, stage) ? boundedList(source[stage], `${location}.${stage}`, 0, 8) : Object.freeze([]);
+  }
+  return Object.freeze(result);
+}
+function parseDefinition(value, location) {
+  const source = record2(value, [
+    "title",
+    "summary",
+    "minLevel",
+    "requiredPlanSections",
+    "maxConsecutiveVerifyFailures",
+    "stages",
+    "stopRules",
+    "reviewFocus"
+  ], location);
+  const minLevel = source.minLevel;
+  if (minLevel !== "L1" && minLevel !== "L2")
+    invalid2(`${location}.minLevel must be L1 or L2`);
+  const requiredPlanSections = boundedList(source.requiredPlanSections, `${location}.requiredPlanSections`, 1, 6, 80);
+  const normalizedSections = requiredPlanSections.map(normalizeHeading);
+  if (new Set(normalizedSections).size !== normalizedSections.length) {
+    invalid2(`${location}.requiredPlanSections must contain unique headings`);
+  }
+  let maxConsecutiveVerifyFailures;
+  if (source.maxConsecutiveVerifyFailures !== void 0) {
+    if (typeof source.maxConsecutiveVerifyFailures !== "number" || !Number.isSafeInteger(source.maxConsecutiveVerifyFailures) || source.maxConsecutiveVerifyFailures < 1 || source.maxConsecutiveVerifyFailures > 10) {
+      invalid2(`${location}.maxConsecutiveVerifyFailures must be an integer between 1 and 10`);
+    }
+    maxConsecutiveVerifyFailures = source.maxConsecutiveVerifyFailures;
+  }
+  const definition = {
+    title: safeString2(source.title, `${location}.title`, 120),
+    summary: safeString2(source.summary, `${location}.summary`, 240),
+    minLevel,
+    requiredPlanSections,
+    ...maxConsecutiveVerifyFailures !== void 0 ? { maxConsecutiveVerifyFailures } : {},
+    stages: parseStages(source.stages, `${location}.stages`),
+    stopRules: boundedList(source.stopRules, `${location}.stopRules`, 0, 6),
+    reviewFocus: boundedList(source.reviewFocus, `${location}.reviewFocus`, 0, 6)
+  };
+  return Object.freeze(definition);
+}
+function buildSnapshot(id, source, definition, catalogSha256) {
+  const payload = {
+    schemaVersion: 1,
+    id,
+    source,
+    title: definition.title,
+    summary: definition.summary,
+    minLevel: definition.minLevel,
+    requiredPlanSections: definition.requiredPlanSections,
+    ...definition.maxConsecutiveVerifyFailures !== void 0 ? { maxConsecutiveVerifyFailures: definition.maxConsecutiveVerifyFailures } : {},
+    stages: definition.stages,
+    stopRules: definition.stopRules,
+    reviewFocus: definition.reviewFocus,
+    ...source === "project" ? { catalogPath: catalogPath2, catalogSha256 } : {}
+  };
+  const result = Object.freeze({ ...payload, digest: hash2(JSON.stringify(payload)) });
+  if (Buffer.byteLength(JSON.stringify(result), "utf8") > snapshotLimit2) {
+    invalid2("Resolved playbook snapshot exceeds 6 KiB");
+  }
+  return result;
+}
+var RAW_BUILTINS = {
+  "bug-fix": parseDefinition({
+    title: "Bug Fix",
+    summary: "Trace root cause from evidence, plan minimal fix with regression test, verify via approved checks.",
+    minLevel: "L1",
+    requiredPlanSections: ["Reproduction", "Root Cause", "Fix Plan", "Verification Plan"],
+    maxConsecutiveVerifyFailures: 3,
+    stages: {
+      understand: [
+        "Inspect requirements and any human-supplied reproduction evidence before proposing edits.",
+        "Trace the failing code path and rule out candidate hypotheses from source evidence.",
+        "Do not run unapproved shell commands during understand; keep shell execution for verify."
+      ],
+      plan: [
+        "Document reproduction steps or observed failure, verified root cause, smallest fix, and regression test plan.",
+        "Map every planned change strictly within approved policy scope."
+      ],
+      implement: [
+        "Add or update a failing regression test for the defect alongside the minimal root-cause fix.",
+        "Avoid speculative guards that mask symptoms without fixing the underlying cause."
+      ],
+      verify: [
+        "Run every approved check command at the canonical worktree root via the native shell.",
+        "If checks fail, diagnose the real failure before retrying instead of patching blindly."
+      ],
+      review: [
+        "Verify the diff addresses the documented root cause with minimal blast radius.",
+        "Confirm regression tests fail without the fix and assert observable behavior."
+      ],
+      finalize: [
+        "Summarize root cause, minimal fix, and observed check evidence.",
+        "If a non-obvious reusable lesson emerged and knowledge is enabled, propose it via cronus_knowledge."
+      ]
+    },
+    stopRules: [
+      "After 3 consecutive failed verification waves, halt and re-plan root cause for human approval.",
+      "Escalate to human if requirements lack enough reproduction context to isolate the defect."
+    ],
+    reviewFocus: [
+      "Root cause fixed rather than symptom masked.",
+      "Regression test covers the failing boundary without weakening existing assertions."
+    ]
+  }, "builtin.bug-fix"),
+  feature: parseDefinition({
+    title: "Feature Delivery",
+    summary: "Ground requirements and data shapes first, deliver scoped vertical slices, verify every acceptance criterion.",
+    minLevel: "L1",
+    requiredPlanSections: ["Requirements & ACs", "Data Shapes & Seams", "Verification Plan"],
+    stages: {
+      understand: [
+        "Read frozen requirements and map each acceptance criterion to existing modules and seams.",
+        "Query accepted project knowledge via cronus_knowledge lookup when knowledge mode is enabled."
+      ],
+      plan: [
+        "Name core types, interfaces, and module seams before detailing implementation steps.",
+        "Map every acceptance criterion to scoped files and behavioral verification checks."
+      ],
+      implement: [
+        "Implement scoped vertical slices keeping changes localized and readable.",
+        "Add focused behavioral tests for new edge cases without modifying protected paths."
+      ],
+      verify: [
+        "Execute every approved verification check at the canonical worktree root.",
+        "Ensure every declared acceptance criterion has current passing check evidence."
+      ],
+      review: [
+        "Check requirement fidelity against every acceptance criterion and edge case.",
+        "Verify boundary validation, error handling, and clean module seams."
+      ],
+      finalize: [
+        "Report delivered behavior, AC evidence references, and any material tradeoffs.",
+        "Propose non-obvious reusable project insights only when knowledge mode is enabled."
+      ]
+    },
+    stopRules: [
+      "Do not invent unapproved requirements or expand product scope silently.",
+      "Stop and report ambiguity to the human if frozen requirements conflict."
+    ],
+    reviewFocus: [
+      "Every acceptance criterion is satisfied and backed by behavioral checks.",
+      "Interfaces remain minimal with no speculative abstractions."
+    ]
+  }, "builtin.feature"),
+  refactor: parseDefinition({
+    title: "Behavior-Preserving Refactor",
+    summary: "Preserve observable behavior while simplifying structure; verify invariants without weakening tests.",
+    minLevel: "L1",
+    requiredPlanSections: ["Behavior Invariant", "Scope & Callers", "Verification Plan"],
+    stages: {
+      understand: [
+        "Inventory all callers, exports, and module seams touched by the planned restructure.",
+        "Check existing test coverage and note any baseline verification expectations in requirements."
+      ],
+      plan: [
+        "State the exact observable behavior invariant that must remain unchanged.",
+        "Sequence dead-code removal and characterization tests before structural moves."
+      ],
+      implement: [
+        "Apply small behavior-preserving edits and update every caller in one coherent wave.",
+        "Never weaken or delete existing behavioral assertions to make refactored code pass."
+      ],
+      verify: [
+        "Run all approved checks at the worktree root and confirm zero behavioral regressions."
+      ],
+      review: [
+        "Verify no unintended behavior change, API drift, or orphaned callers remain.",
+        "Confirm the resulting structure reduces reader load and duplication."
+      ],
+      finalize: [
+        "Summarize structural simplification, invariant checks, and updated callers."
+      ]
+    },
+    stopRules: [
+      "Stop and ask the human before changing observable behavior or public contracts.",
+      "Do not bundle unrelated feature work into a refactor run."
+    ],
+    reviewFocus: [
+      "Observable behavior and public contracts are strictly preserved.",
+      "No assertions were weakened or skipped to satisfy checks."
+    ]
+  }, "builtin.refactor"),
+  "risky-change": parseDefinition({
+    title: "High-Risk / Security / Migration Change",
+    summary: "L2-required governance for auth, permissions, data migrations, or high-blast-radius changes.",
+    minLevel: "L2",
+    requiredPlanSections: ["Blast Radius", "Rollback Plan", "Security & Data Impact", "Verification Plan"],
+    maxConsecutiveVerifyFailures: 3,
+    stages: {
+      understand: [
+        "Trace trust boundaries, protected paths, persisted schemas, and failure modes.",
+        "Identify all downstream callers and compatibility constraints before planning."
+      ],
+      plan: [
+        "Document blast radius, explicit rollback or recovery path, and security/data invariants.",
+        "Include negative security and boundary-failure cases in the verification plan."
+      ],
+      implement: [
+        "Enforce fail-closed validation at trust boundaries and keep state mutations atomic.",
+        "Never relax existing guards, auth checks, or schema compatibility invariants."
+      ],
+      verify: [
+        "Execute all approved checks covering both happy paths and negative security/migration cases.",
+        "Re-verify completely after any review-driven fix."
+      ],
+      review: [
+        "Supply full runId, revision, inputDigest, playbookDigest, and tasteDigest to L2 reviewers.",
+        "Resolve every requirement, correctness, and security finding with fresh evidence."
+      ],
+      finalize: [
+        "Confirm L2 requirement, correctness, and security reviews are current before finalizing."
+      ]
+    },
+    stopRules: [
+      "Requires L2 delivery level; refuse L1 execution.",
+      "After 3 consecutive failed verification waves, halt and re-plan for human approval.",
+      "Never waive a security or rollback concern without explicit human policy update."
+    ],
+    reviewFocus: [
+      "Fail-closed trust boundaries, privilege separation, and input validation.",
+      "Safe rollback/recovery path and backward-compatible state handling."
+    ]
+  }, "builtin.risky-change")
+};
+var BUILTIN_SNAPSHOTS = Object.freeze({
+  "bug-fix": buildSnapshot("bug-fix", "builtin", RAW_BUILTINS["bug-fix"]),
+  feature: buildSnapshot("feature", "builtin", RAW_BUILTINS.feature),
+  refactor: buildSnapshot("refactor", "builtin", RAW_BUILTINS.refactor),
+  "risky-change": buildSnapshot("risky-change", "builtin", RAW_BUILTINS["risky-change"])
+});
+function isBuiltinPlaybookId(id) {
+  return BUILTIN_PLAYBOOK_IDS.includes(id);
+}
+function parsePlaybookSelection(value) {
+  const source = record2(value, ["id"], "playbook selection");
+  return Object.freeze({ id: identifier(source.id, "playbook identifier") });
+}
+function readProjectCatalog(root) {
+  const raw = readSafeCatalog(root, catalogPath2, catalogLimit2, invalid2);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.text);
+  } catch {
+    invalid2("Playbook catalog must contain valid JSON");
+  }
+  const catalog = record2(parsed, ["schemaVersion", "playbooks"], "playbook catalog");
+  if (catalog.schemaVersion !== 1)
+    invalid2("Unsupported playbook catalog schema");
+  if (typeof catalog.playbooks !== "object" || catalog.playbooks === null || Array.isArray(catalog.playbooks)) {
+    invalid2("Playbook catalog requires a playbooks map");
+  }
+  const entries2 = Object.entries(catalog.playbooks);
+  if (entries2.length === 0 || entries2.length > 32) {
+    invalid2("Playbook catalog must define between 1 and 32 playbooks");
+  }
+  const playbooks = /* @__PURE__ */ new Map();
+  for (const [id, definition] of entries2) {
+    identifier(id, "catalog playbook identifier");
+    if (isBuiltinPlaybookId(id)) {
+      invalid2(`Project playbook catalog cannot redefine built-in playbook "${id}"`);
+    }
+    playbooks.set(id, parseDefinition(definition, `playbooks.${id}`));
+  }
+  return { playbooks, sha256: raw.sha256 };
+}
+function projectCatalogExists(root) {
+  try {
+    fs2.lstatSync(path2.join(fs2.realpathSync(root), catalogPath2));
+    return true;
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+      return false;
+    }
+    invalid2("Cannot inspect project playbook catalog");
+  }
+}
+function resolvePlaybook(root, value) {
+  if (value === void 0)
+    return void 0;
+  const selection = parsePlaybookSelection(value);
+  if (isBuiltinPlaybookId(selection.id)) {
+    if (projectCatalogExists(root)) {
+      readProjectCatalog(root);
+    }
+    return BUILTIN_SNAPSHOTS[selection.id];
+  }
+  const catalog = readProjectCatalog(root);
+  const definition = catalog.playbooks.get(selection.id);
+  if (!definition)
+    invalid2(`Selected playbook "${selection.id}" is not built-in or present in ${catalogPath2}`);
+  return buildSnapshot(selection.id, "project", definition, catalog.sha256);
+}
+function validatePlaybookSnapshot(value) {
+  const source = record2(value, [
+    "schemaVersion",
+    "id",
+    "source",
+    "title",
+    "summary",
+    "minLevel",
+    "requiredPlanSections",
+    "maxConsecutiveVerifyFailures",
+    "stages",
+    "stopRules",
+    "reviewFocus",
+    "catalogPath",
+    "catalogSha256",
+    "digest"
+  ], "saved playbook");
+  if (source.schemaVersion !== 1 || typeof source.digest !== "string" || !/^[a-f0-9]{64}$/.test(source.digest)) {
+    invalid2("Saved playbook has invalid identity fields");
+  }
+  const id = identifier(source.id, "saved playbook identifier");
+  const kind = source.source;
+  if (kind !== "builtin" && kind !== "project")
+    invalid2("Saved playbook has invalid source");
+  let catalogSha256;
+  if (kind === "builtin") {
+    if (source.catalogPath !== void 0 || source.catalogSha256 !== void 0) {
+      invalid2("Built-in playbook snapshot cannot carry project catalog fields");
+    }
+    if (!isBuiltinPlaybookId(id))
+      invalid2("Built-in playbook snapshot has unknown built-in identifier");
+  } else {
+    if (isBuiltinPlaybookId(id))
+      invalid2("Project playbook snapshot cannot use a reserved built-in identifier");
+    if (source.catalogPath !== catalogPath2 || typeof source.catalogSha256 !== "string" || !/^[a-f0-9]{64}$/.test(source.catalogSha256)) {
+      invalid2("Project playbook snapshot has invalid catalog identity");
+    }
+    catalogSha256 = source.catalogSha256;
+  }
+  const definition = parseDefinition({
+    title: source.title,
+    summary: source.summary,
+    minLevel: source.minLevel,
+    requiredPlanSections: source.requiredPlanSections,
+    ...source.maxConsecutiveVerifyFailures !== void 0 ? { maxConsecutiveVerifyFailures: source.maxConsecutiveVerifyFailures } : {},
+    stages: source.stages,
+    stopRules: source.stopRules,
+    reviewFocus: source.reviewFocus
+  }, "saved playbook");
+  const rebuilt = buildSnapshot(id, kind, definition, catalogSha256);
+  if (rebuilt.digest !== source.digest)
+    invalid2("Saved playbook digest does not match its contents");
+  return rebuilt;
+}
+function normalizeHeading(heading) {
+  return heading.trim().replace(/\s+/g, " ").toLowerCase();
+}
+function checkPlanSections(content, requiredSections) {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const populated = /* @__PURE__ */ new Set();
+  let inFence = false;
+  let fenceMarker = "";
+  let currentHeading;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = marker;
+      } else if (marker === fenceMarker && trimmed.replace(new RegExp(`^${marker}+`), "").trim() === "") {
+        inFence = false;
+        fenceMarker = "";
+      }
+      if (currentHeading)
+        populated.add(currentHeading);
+      continue;
+    }
+    if (inFence) {
+      if (currentHeading && trimmed.length > 0)
+        populated.add(currentHeading);
+      continue;
+    }
+    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      currentHeading = level === 2 || level === 3 ? normalizeHeading(headingMatch[2]) : void 0;
+      continue;
+    }
+    if (currentHeading && trimmed.length > 0) {
+      populated.add(currentHeading);
+    }
+  }
+  return requiredSections.filter((section) => !populated.has(normalizeHeading(section)));
+}
+function projectPlaybookView(snapshot2, activeStage, consecutiveVerifyFailures) {
+  return Object.freeze({
+    id: snapshot2.id,
+    source: snapshot2.source,
+    title: snapshot2.title,
+    digest: snapshot2.digest,
+    minLevel: snapshot2.minLevel,
+    requiredPlanSections: snapshot2.requiredPlanSections,
+    ...snapshot2.maxConsecutiveVerifyFailures !== void 0 ? { maxConsecutiveVerifyFailures: snapshot2.maxConsecutiveVerifyFailures } : {},
+    consecutiveVerifyFailures,
+    activeStage,
+    activeStageSteps: snapshot2.stages[activeStage],
+    stopRules: snapshot2.stopRules,
+    ...activeStage === "review" ? { reviewFocus: snapshot2.reviewFocus } : {}
+  });
+}
+
 // packages/cronus-core/dist/native/contracts.js
 var NativeDeliveryError = class extends Error {
   code;
@@ -304,7 +783,7 @@ function strings(value, name) {
   }
   return value.map((item) => requireString(item, name));
 }
-function identifier(value, name) {
+function identifier2(value, name) {
   const result = requireString(value, name);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(result)) {
     throw new NativeDeliveryError("INVALID_INPUT", `${name} must be an identifier`);
@@ -312,8 +791,8 @@ function identifier(value, name) {
   return result;
 }
 function parseNativePolicy(value) {
-  if (isRecord(value) && ("taste" in value || "tasteDigest" in value)) {
-    throw new NativeDeliveryError("INVALID_INPUT", "Taste requires the schemaVersion 1 policy/taste envelope");
+  if (isRecord(value) && ("taste" in value || "tasteDigest" in value || "playbook" in value || "playbookDigest" in value)) {
+    throw new NativeDeliveryError("INVALID_INPUT", "Taste and playbook require a versioned policy envelope");
   }
   if (!isRecord(value) || !Array.isArray(value.checks) || !Array.isArray(value.criteria)) {
     throw new NativeDeliveryError("INVALID_INPUT", "Native policy requires checks and criteria arrays");
@@ -322,7 +801,7 @@ function parseNativePolicy(value) {
     if (!isRecord(check))
       throw new NativeDeliveryError("INVALID_INPUT", "Invalid check");
     return {
-      id: identifier(check.id, "check.id"),
+      id: identifier2(check.id, "check.id"),
       description: requireString(check.description, "check.description"),
       command: requireString(check.command, "check.command")
     };
@@ -338,7 +817,7 @@ function parseNativePolicy(value) {
       throw new NativeDeliveryError("INVALID_INPUT", "Criterion references an unknown check");
     }
     return {
-      id: identifier(criterion.id, "criterion.id"),
+      id: identifier2(criterion.id, "criterion.id"),
       description: requireString(criterion.description, "criterion.description"),
       checkIds
     };
@@ -370,27 +849,41 @@ function parseNativePolicy(value) {
 }
 function parseNativeStartPolicy(value) {
   if (isRecord(value) && "policy" in value) {
-    if (value.schemaVersion !== 1 || !Object.hasOwn(value, "taste") || Object.keys(value).some((key) => !["schemaVersion", "policy", "taste"].includes(key))) {
-      throw new NativeDeliveryError("INVALID_INPUT", "Invalid native policy/taste envelope");
+    if (value.schemaVersion === 1) {
+      if (!Object.hasOwn(value, "taste") || Object.keys(value).some((key) => !["schemaVersion", "policy", "taste"].includes(key))) {
+        throw new NativeDeliveryError("INVALID_INPUT", "Invalid native policy/taste envelope");
+      }
+      return { schemaVersion: 1, policy: parseNativePolicy(value.policy), taste: parseTasteSelection(value.taste) };
     }
-    return { schemaVersion: 1, policy: parseNativePolicy(value.policy), taste: parseTasteSelection(value.taste) };
+    if (value.schemaVersion === 2) {
+      if (Object.keys(value).some((key) => !["schemaVersion", "policy", "playbook", "taste"].includes(key)) || value.playbook === void 0 && value.taste === void 0) {
+        throw new NativeDeliveryError("INVALID_INPUT", "Invalid schemaVersion 2 native policy envelope");
+      }
+      return {
+        schemaVersion: 2,
+        policy: parseNativePolicy(value.policy),
+        ...value.playbook !== void 0 ? { playbook: parsePlaybookSelection(value.playbook) } : {},
+        ...value.taste !== void 0 ? { taste: parseTasteSelection(value.taste) } : {}
+      };
+    }
+    throw new NativeDeliveryError("INVALID_INPUT", "Invalid native policy envelope");
   }
   return parseNativePolicy(value);
 }
 
 // packages/cronus-core/dist/native/delivery.js
-import fs4 from "node:fs";
-import path5 from "node:path";
+import fs5 from "node:fs";
+import path6 from "node:path";
 import { randomUUID as randomUUID4 } from "node:crypto";
 
 // packages/cronus-core/dist/native/storage.js
-import fs2 from "node:fs";
-import path2 from "node:path";
-import { createHash as createHash2, randomUUID } from "node:crypto";
+import fs3 from "node:fs";
+import path3 from "node:path";
+import { createHash as createHash4, randomUUID } from "node:crypto";
 function canonicalWorktree(directory) {
-  let current = fs2.realpathSync(directory);
-  while (!fs2.existsSync(path2.join(current, ".git"))) {
-    const parent = path2.dirname(current);
+  let current = fs3.realpathSync(directory);
+  while (!fs3.existsSync(path3.join(current, ".git"))) {
+    const parent = path3.dirname(current);
     if (parent === current)
       throw new NativeDeliveryError("INVALID_ROOT", "Native delivery requires a Git worktree");
     current = parent;
@@ -398,30 +891,30 @@ function canonicalWorktree(directory) {
   return current;
 }
 function within(root, target) {
-  return target === root || target.startsWith(root + path2.sep);
+  return target === root || target.startsWith(root + path3.sep);
 }
 function scopedPath(root, relative) {
-  if (path2.isAbsolute(relative) || relative.includes("\0")) {
+  if (path3.isAbsolute(relative) || relative.includes("\0")) {
     throw new NativeDeliveryError("INVALID_PATH", `Expected a worktree-relative path: ${relative}`);
   }
-  const resolved = path2.resolve(root, relative);
+  const resolved = path3.resolve(root, relative);
   if (!within(root, resolved) || resolved === root) {
     throw new NativeDeliveryError("INVALID_PATH", `Path escapes or covers the entire worktree: ${relative}`);
   }
   let current = root;
-  for (const segment of path2.relative(root, resolved).split(path2.sep)) {
-    current = path2.join(current, segment);
-    if (fs2.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  for (const segment of path3.relative(root, resolved).split(path3.sep)) {
+    current = path3.join(current, segment);
+    if (fs3.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new NativeDeliveryError("INVALID_PATH", `Symlinked native-delivery paths are unsupported: ${relative}`);
     }
   }
   return resolved;
 }
 function digest(data) {
-  return createHash2("sha256").update(data).digest("hex");
+  return createHash4("sha256").update(data).digest("hex");
 }
 function fileDigest(filename) {
-  return digest(fs2.readFileSync(filename));
+  return digest(fs3.readFileSync(filename));
 }
 function validatePaths(root, policy) {
   const output = scopedPath(root, policy.evidenceDir ?? ".cronus-evidence");
@@ -431,7 +924,7 @@ function validatePaths(root, policy) {
     if (within(input, output) || within(output, input) || within(input, control) || within(control, input)) {
       throw new NativeDeliveryError("INVALID_PATH", "Evidence/control paths must not overlap product inputs");
     }
-    if (within(path2.join(root, ".git"), input))
+    if (within(path3.join(root, ".git"), input))
       throw new NativeDeliveryError("INVALID_PATH", "Git metadata is not a product input");
   }
   for (const protectedPath of policy.protectedPaths ?? [])
@@ -439,7 +932,7 @@ function validatePaths(root, policy) {
   return output;
 }
 function inputDigest(root, policy) {
-  const hash3 = createHash2("sha256");
+  const hash4 = createHash4("sha256");
   const visited = /* @__PURE__ */ new Set();
   const executableInputs = policy.checkInputs.map((p) => scopedPath(root, p));
   const protectedPaths = [".git", ".cronus-evidence", ".env", ...policy.protectedPaths ?? []].map((p) => scopedPath(root, p));
@@ -451,22 +944,22 @@ function inputDigest(root, policy) {
     if (protectedPaths.some((p) => within(p, filename))) {
       throw new NativeDeliveryError("PROTECTED_INPUT", `Input scope contains a protected path: ${relative}`);
     }
-    hash3.update(JSON.stringify(relative.replaceAll(path2.sep, "/")));
-    if (!fs2.existsSync(filename)) {
-      hash3.update("absent");
+    hash4.update(JSON.stringify(relative.replaceAll(path3.sep, "/")));
+    if (!fs3.existsSync(filename)) {
+      hash4.update("absent");
       return;
     }
-    const stat = fs2.lstatSync(filename);
+    const stat = fs3.lstatSync(filename);
     if (stat.isDirectory()) {
-      hash3.update("directory");
-      for (const name of fs2.readdirSync(filename).sort())
-        visit(path2.join(relative, name));
+      hash4.update("directory");
+      for (const name of fs3.readdirSync(filename).sort())
+        visit(path3.join(relative, name));
     } else if (stat.isFile()) {
       if (stat.size > 10 * 1024 * 1024)
         throw new NativeDeliveryError("INPUT_TOO_LARGE", `Input exceeds 10 MiB: ${relative}`);
-      hash3.update("file").update(fileDigest(filename));
+      hash4.update("file").update(fileDigest(filename));
       if (executableInputs.some((p) => within(p, filename)) && stat.mode & 73) {
-        hash3.update(`executable:${stat.mode & 73}`);
+        hash4.update(`executable:${stat.mode & 73}`);
       }
     } else {
       throw new NativeDeliveryError("INVALID_INPUT", `Unsupported input: ${relative}`);
@@ -474,30 +967,30 @@ function inputDigest(root, policy) {
   };
   for (const relative of [.../* @__PURE__ */ new Set([...policy.scope, ...policy.checkInputs])].sort())
     visit(relative);
-  return hash3.digest("hex");
+  return hash4.digest("hex");
 }
 function atomicJSON(filename, data, published) {
-  fs2.mkdirSync(path2.dirname(filename), { recursive: true, mode: 448 });
+  fs3.mkdirSync(path3.dirname(filename), { recursive: true, mode: 448 });
   const temp = `${filename}.${randomUUID()}.tmp`;
-  const fd = fs2.openSync(temp, "wx", 384);
+  const fd = fs3.openSync(temp, "wx", 384);
   try {
-    fs2.writeFileSync(fd, JSON.stringify(data, null, 2) + "\n");
-    fs2.fsyncSync(fd);
+    fs3.writeFileSync(fd, JSON.stringify(data, null, 2) + "\n");
+    fs3.fsyncSync(fd);
   } finally {
-    fs2.closeSync(fd);
+    fs3.closeSync(fd);
   }
-  fs2.renameSync(temp, filename);
+  fs3.renameSync(temp, filename);
   published?.();
-  const directory = fs2.openSync(path2.dirname(filename), "r");
+  const directory = fs3.openSync(path3.dirname(filename), "r");
   try {
-    fs2.fsyncSync(directory);
+    fs3.fsyncSync(directory);
   } finally {
-    fs2.closeSync(directory);
+    fs3.closeSync(directory);
   }
 }
 function readJSON(filename) {
   try {
-    return JSON.parse(fs2.readFileSync(filename, "utf8"));
+    return JSON.parse(fs3.readFileSync(filename, "utf8"));
   } catch {
     throw new NativeDeliveryError("INVALID_RECORD", `Cannot read ${filename}: invalid or unreadable JSON record`);
   }
@@ -508,7 +1001,7 @@ function redact(output) {
 
 // packages/cronus-core/dist/native/activation.js
 import { randomUUID as randomUUID2 } from "node:crypto";
-import path3 from "node:path";
+import path4 from "node:path";
 var capabilities = ["human-control", "workflow-tools", "blocking-guard", "native-shell"];
 var statuses = ["pending", "running", "passed", "failed", "unverified", "cancelled"];
 var GUARD_BLOCK_PREFIX = "CRONUS_GUARD_BLOCK:";
@@ -549,7 +1042,7 @@ function gitPath(value) {
     throw new NativeDeliveryError("INVALID_ACTIVATION_RESULT", "Git path must be a bounded non-empty string");
   }
   const filename = value;
-  if (path3.posix.isAbsolute(filename) || /^[A-Za-z]:[\\/]|^\\\\/.test(filename) || filename.includes("\0") || filename.split("/").some((part) => part === ".." || part === ".") || path3.posix.normalize(filename) !== filename) {
+  if (path4.posix.isAbsolute(filename) || /^[A-Za-z]:[\\/]|^\\\\/.test(filename) || filename.includes("\0") || filename.split("/").some((part) => part === ".." || part === ".") || path4.posix.normalize(filename) !== filename) {
     throw new NativeDeliveryError("INVALID_ACTIVATION_RESULT", "Git inventory contains a non-relative path");
   }
   return filename;
@@ -590,18 +1083,18 @@ function parseActivation(value) {
   if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.capabilities) || !Array.isArray(value.probes) || !Array.isArray(value.generatedPaths) || !Array.isArray(value.limitations)) {
     throw new NativeDeliveryError("INVALID_RECORD", "Invalid activation evidence");
   }
-  const records = value.capabilities.map((record2) => {
-    if (!isRecord(record2))
+  const records = value.capabilities.map((record3) => {
+    if (!isRecord(record3))
       throw new NativeDeliveryError("INVALID_RECORD", "Invalid native capability record");
-    const name = capabilities.find((name2) => name2 === record2.name);
-    const status = ["pending", "observed", "unsupported"].find((status2) => status2 === record2.status);
+    const name = capabilities.find((name2) => name2 === record3.name);
+    const status = ["pending", "observed", "unsupported"].find((status2) => status2 === record3.status);
     if (!name || !status)
       throw new NativeDeliveryError("INVALID_RECORD", "Unknown native capability or outcome");
     return {
       name,
       status,
-      detail: requireString(record2.detail, "capability.detail"),
-      ...record2.invocationId !== void 0 ? { invocationId: requireString(record2.invocationId, "capability.invocationId") } : {}
+      detail: requireString(record3.detail, "capability.detail"),
+      ...record3.invocationId !== void 0 ? { invocationId: requireString(record3.invocationId, "capability.invocationId") } : {}
     };
   });
   if (records.length !== capabilities.length || new Set(records.map((r) => r.name)).size !== capabilities.length) {
@@ -642,7 +1135,7 @@ function parseActivation(value) {
   };
 }
 function activationReady(activation) {
-  return activation !== void 0 && activation.initialInventory !== void 0 && activation.capabilities.every((record2) => record2.status === "observed") && activation.probes.every((probe) => probe.status === "passed" && probe.artifact && probe.invocationId);
+  return activation !== void 0 && activation.initialInventory !== void 0 && activation.capabilities.every((record3) => record3.status === "observed") && activation.probes.every((probe) => probe.status === "passed" && probe.artifact && probe.invocationId);
 }
 function readInventoryOutput(output, nonce, root) {
   const prefix = `CRONUS_ACTIVATION_V1:${nonce} `;
@@ -676,142 +1169,247 @@ function readInventoryOutput(output, nonce, root) {
 }
 
 // packages/cronus-core/dist/native/knowledge.js
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs4 from "node:fs";
+import path5 from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // packages/cronus-core/dist/native/taste-proof.js
-function invalid2(message) {
+function invalid3(message) {
   throw new NativeDeliveryError("INVALID_RECORD", message);
 }
+var TASTE_KEYS = ["taste", "tasteDigest", "sourceTaste"];
+var PLAYBOOK_KEYS = ["playbook", "playbookDigest", "sourcePlaybook", "consecutiveVerifyFailures", "verifyWaveFailed"];
 function rejectOldTaste(value) {
   if (Array.isArray(value))
     value.forEach(rejectOldTaste);
   else if (isRecord(value)) {
-    if (Object.keys(value).some((key) => ["taste", "tasteDigest", "sourceTaste"].includes(key))) {
-      invalid2("Taste-bearing records require native schemaVersion 3");
+    if (Object.keys(value).some((key) => TASTE_KEYS.includes(key) || PLAYBOOK_KEYS.includes(key))) {
+      invalid3("Taste- and playbook-bearing records require native schemaVersion 3 or 4");
     }
     Object.values(value).forEach(rejectOldTaste);
   }
 }
-function keys(value, allowed) {
+function rejectOldPlaybook(value) {
+  if (Array.isArray(value))
+    value.forEach(rejectOldPlaybook);
+  else if (isRecord(value)) {
+    if (Object.keys(value).some((key) => PLAYBOOK_KEYS.includes(key))) {
+      invalid3("Playbook-bearing records require native schemaVersion 4");
+    }
+    Object.values(value).forEach(rejectOldPlaybook);
+  }
+}
+function keys(value, allowed, schemaVersion) {
   if (!isRecord(value) || Object.keys(value).some((key) => !allowed.includes(key))) {
-    invalid2("Unsupported schemaVersion 3 proof fields");
+    invalid3(`Unsupported schemaVersion ${schemaVersion} proof fields`);
   }
 }
 function tasteSubject(state, kind) {
   const subject = kind === "start" ? { policy: state.policy } : { planDigest: state.plan?.digest };
-  return state.taste ? digest(JSON.stringify({ ...subject, tasteDigest: state.taste.digest })) : kind === "start" ? digest(JSON.stringify(state.policy)) : state.plan.digest;
+  if (!state.taste && !state.playbook) {
+    return kind === "start" ? digest(JSON.stringify(state.policy)) : state.plan.digest;
+  }
+  return digest(JSON.stringify({
+    ...subject,
+    ...state.taste ? { tasteDigest: state.taste.digest } : {},
+    ...state.playbook ? { playbookDigest: state.playbook.digest } : {}
+  }));
 }
-function planDigest(content, advisoryNotes, tasteDigest) {
-  return tasteDigest ? digest(JSON.stringify({
+function planDigest(content, advisoryNotes, tasteDigest, playbookDigest) {
+  if (!tasteDigest && !playbookDigest)
+    return digest(content);
+  return digest(JSON.stringify({
     content,
     ...advisoryNotes !== void 0 ? { advisoryNotes } : {},
-    tasteDigest
-  })) : digest(content);
+    ...tasteDigest ? { tasteDigest } : {},
+    ...playbookDigest ? { playbookDigest } : {}
+  }));
 }
 function parseTasteProof(value, state) {
-  if (state.schemaVersion !== 3) {
+  if (state.schemaVersion !== 3 && state.schemaVersion !== 4) {
     rejectOldTaste(value);
     return;
   }
-  keys(value, [
-    "schemaVersion",
-    "id",
-    "root",
-    "evidenceRoot",
-    "host",
-    "sessionId",
-    "level",
-    "stage",
-    "outcome",
-    "revision",
-    "createdAt",
-    "updatedAt",
-    "policy",
-    "policyPath",
-    "policyFileDigest",
-    "requirementDigest",
-    "baselineInputDigest",
-    "approvedCheckDigest",
-    "activation",
-    "verifiedInputDigest",
-    "plan",
-    "checks",
-    "reviews",
-    "blocker",
-    "operations",
-    "decisions",
-    "recoveryPending",
-    "finalArtifact",
-    "taste"
-  ]);
-  try {
-    state.taste = validateTasteSnapshot(value.taste);
-  } catch (error) {
-    if (!(error instanceof TasteError))
-      throw error;
-    invalid2("Invalid saved developer-taste snapshot");
+  const version = state.schemaVersion;
+  if (version === 3) {
+    rejectOldPlaybook(value);
+    keys(value, [
+      "schemaVersion",
+      "id",
+      "root",
+      "evidenceRoot",
+      "host",
+      "sessionId",
+      "level",
+      "stage",
+      "outcome",
+      "revision",
+      "createdAt",
+      "updatedAt",
+      "policy",
+      "policyPath",
+      "policyFileDigest",
+      "requirementDigest",
+      "baselineInputDigest",
+      "approvedCheckDigest",
+      "activation",
+      "verifiedInputDigest",
+      "plan",
+      "checks",
+      "reviews",
+      "blocker",
+      "operations",
+      "decisions",
+      "recoveryPending",
+      "finalArtifact",
+      "taste"
+    ], 3);
+    try {
+      state.taste = validateTasteSnapshot(value.taste);
+    } catch (error) {
+      if (!(error instanceof TasteError))
+        throw error;
+      invalid3("Invalid saved developer-taste snapshot");
+    }
+  } else {
+    keys(value, [
+      "schemaVersion",
+      "id",
+      "root",
+      "evidenceRoot",
+      "host",
+      "sessionId",
+      "level",
+      "stage",
+      "outcome",
+      "revision",
+      "createdAt",
+      "updatedAt",
+      "policy",
+      "policyPath",
+      "policyFileDigest",
+      "requirementDigest",
+      "baselineInputDigest",
+      "approvedCheckDigest",
+      "activation",
+      "verifiedInputDigest",
+      "plan",
+      "checks",
+      "reviews",
+      "blocker",
+      "operations",
+      "decisions",
+      "recoveryPending",
+      "finalArtifact",
+      "taste",
+      "playbook",
+      "consecutiveVerifyFailures",
+      "verifyWaveFailed"
+    ], 4);
+    try {
+      state.playbook = validatePlaybookSnapshot(value.playbook);
+    } catch (error) {
+      if (!(error instanceof PlaybookError))
+        throw error;
+      invalid3("Invalid saved playbook snapshot");
+    }
+    if (state.playbook.minLevel === "L2" && state.level !== "L2") {
+      invalid3("Saved state violates playbook minimum level requirement");
+    }
+    if (value.taste !== void 0) {
+      try {
+        state.taste = validateTasteSnapshot(value.taste);
+      } catch (error) {
+        if (!(error instanceof TasteError))
+          throw error;
+        invalid3("Invalid saved developer-taste snapshot");
+      }
+    }
+    if (value.consecutiveVerifyFailures !== void 0) {
+      if (typeof value.consecutiveVerifyFailures !== "number" || !Number.isSafeInteger(value.consecutiveVerifyFailures) || value.consecutiveVerifyFailures < 0 || value.consecutiveVerifyFailures > 1e3) {
+        invalid3("Invalid saved consecutiveVerifyFailures counter");
+      }
+      state.consecutiveVerifyFailures = value.consecutiveVerifyFailures;
+    }
+    if (value.verifyWaveFailed !== void 0) {
+      if (typeof value.verifyWaveFailed !== "boolean") {
+        invalid3("Invalid saved verifyWaveFailed marker");
+      }
+      state.verifyWaveFailed = value.verifyWaveFailed;
+    }
   }
-  const contextDigest = state.taste.digest;
-  const binding = (record2) => {
-    if (!isRecord(record2) || record2.tasteDigest !== contextDigest)
-      invalid2("Developer-taste proof linkage differs");
-    return record2;
+  const tasteContextDigest = state.taste?.digest;
+  const playbookContextDigest = state.playbook?.digest;
+  const binding = (record3) => {
+    if (!isRecord(record3))
+      invalid3("Context proof linkage differs");
+    if (tasteContextDigest !== void 0) {
+      if (record3.tasteDigest !== tasteContextDigest)
+        invalid3("Developer-taste proof linkage differs");
+    } else if (record3.tasteDigest !== void 0) {
+      invalid3("Unexpected developer-taste proof digest");
+    }
+    if (playbookContextDigest !== void 0) {
+      if (record3.playbookDigest !== playbookContextDigest)
+        invalid3("Playbook proof linkage differs");
+    } else if (record3.playbookDigest !== void 0) {
+      invalid3("Unexpected playbook proof digest");
+    }
+    return record3;
   };
   if (!state.activation)
-    invalid2("Activation evidence is required");
+    invalid3("Activation evidence is required");
   if (state.plan) {
-    keys(value.plan, ["artifact", "digest", "approved", "tasteDigest"]);
-    state.plan.tasteDigest = String(binding(value.plan).tasteDigest);
+    keys(value.plan, version === 3 ? ["artifact", "digest", "approved", "tasteDigest"] : ["artifact", "digest", "approved", "tasteDigest", "playbookDigest"], version);
+    binding(value.plan);
+    if (tasteContextDigest)
+      state.plan.tasteDigest = tasteContextDigest;
+    if (playbookContextDigest)
+      state.plan.playbookDigest = playbookContextDigest;
   }
-  if (!Array.isArray(value.reviews) || !Array.isArray(value.decisions) || !Array.isArray(value.checks) || !Array.isArray(value.operations))
-    invalid2("Malformed schemaVersion 3 proof arrays");
+  if (!Array.isArray(value.reviews) || !Array.isArray(value.decisions) || !Array.isArray(value.checks) || !Array.isArray(value.operations)) {
+    invalid3(`Malformed schemaVersion ${version} proof arrays`);
+  }
   const rawReviews = value.reviews;
   for (const [index, review] of state.reviews.entries()) {
     const raw = binding(rawReviews[index]);
-    keys(raw, [
-      "dimension",
-      "passed",
-      "notes",
-      "reviewer",
-      "provenance",
-      "inputDigest",
-      "artifact",
-      "runId",
-      "tasteDigest",
-      "revision"
-    ]);
+    keys(raw, version === 3 ? ["dimension", "passed", "notes", "reviewer", "provenance", "inputDigest", "artifact", "runId", "tasteDigest", "revision"] : ["dimension", "passed", "notes", "reviewer", "provenance", "inputDigest", "artifact", "runId", "tasteDigest", "playbookDigest", "revision"], version);
     if (raw.runId !== state.id || typeof raw.revision !== "number" || !Number.isSafeInteger(raw.revision) || raw.revision < 0 || raw.revision >= state.revision) {
-      invalid2("Review run/revision linkage differs");
+      invalid3("Review run/revision linkage differs");
     }
     review.runId = state.id;
-    review.tasteDigest = contextDigest;
+    if (tasteContextDigest)
+      review.tasteDigest = tasteContextDigest;
+    if (playbookContextDigest)
+      review.playbookDigest = playbookContextDigest;
     review.revision = raw.revision;
   }
   if (new Set(state.reviews.map((review) => review.dimension)).size !== state.reviews.length) {
-    invalid2("Duplicate schemaVersion 3 review dimensions");
+    invalid3(`Duplicate schemaVersion ${version} review dimensions`);
   }
   const rawDecisions = value.decisions;
   for (const [index, decision] of state.decisions.entries()) {
     const raw = binding(rawDecisions[index]);
-    keys(raw, ["kind", "revision", "subjectDigest", "actor", "at", "tasteDigest"]);
+    keys(raw, version === 3 ? ["kind", "revision", "subjectDigest", "actor", "at", "tasteDigest"] : ["kind", "revision", "subjectDigest", "actor", "at", "tasteDigest", "playbookDigest"], version);
     if (decision.kind !== "start" && decision.revision >= state.revision || !decision.actor.startsWith("human:"))
-      invalid2("Invalid human decision revision/actor");
-    decision.tasteDigest = contextDigest;
+      invalid3("Invalid human decision revision/actor");
+    if (tasteContextDigest)
+      decision.tasteDigest = tasteContextDigest;
+    if (playbookContextDigest)
+      decision.playbookDigest = playbookContextDigest;
   }
   const starts = state.decisions.filter((decision) => decision.kind === "start");
   if (starts.length !== 1 || starts[0].revision !== 0 || starts[0].subjectDigest !== tasteSubject(state, "start")) {
-    invalid2("Start receipt does not bind base policy and developer taste");
+    invalid3("Start receipt does not bind base policy and frozen context");
   }
   if (state.plan?.approved && !state.decisions.some((decision) => decision.kind === "approve-plan" && decision.subjectDigest === tasteSubject(state, "approve-plan"))) {
-    invalid2("Plan lacks developer-taste-bound human approval");
+    invalid3("Plan lacks context-bound human approval");
   }
   for (const check of value.checks) {
-    keys(check, ["id", "status", "invocationId", "inputDigest", "artifact", "artifactDigest", "reason", "durationMs"]);
+    keys(check, ["id", "status", "invocationId", "inputDigest", "artifact", "artifactDigest", "reason", "durationMs"], version);
   }
   for (const operation of value.operations) {
-    keys(operation, ["id", "kind", "revision", "requestDigest"]);
+    keys(operation, ["id", "kind", "revision", "requestDigest"], version);
   }
 }
 
@@ -853,13 +1451,13 @@ function safeText(value, name, maximum = 4e3) {
   }
   return result;
 }
-function identifier2(value, name) {
+function identifier3(value, name) {
   const result = safeText(value, name, 100);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(result))
     fail("INVALID_INPUT", `Invalid ${name}`);
   return result;
 }
-function hash2(value, name) {
+function hash3(value, name) {
   const result = text(value, name, 64);
   if (!/^[a-f0-9]{64}$/.test(result))
     fail("INVALID_RECORD", `Invalid ${name} digest`);
@@ -888,7 +1486,7 @@ function exactKeys(value, keys2, name) {
 }
 function canonicalPath(value, name) {
   const result = safeText(value, name, 500);
-  if (result !== value || result.includes("\\") || path4.posix.isAbsolute(result) || /^[A-Za-z]:/.test(result) || result.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+  if (result !== value || result.includes("\\") || path5.posix.isAbsolute(result) || /^[A-Za-z]:/.test(result) || result.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
     fail("INVALID_PATH", `${name} must be a canonical worktree-relative path`);
   }
   return result;
@@ -902,7 +1500,7 @@ function paths(value, name) {
 function parseSource(value) {
   const source = object(value, "knowledge source");
   exactKeys(source, ["runId", "evidenceDir"], "knowledge source");
-  const runId = identifier2(source.runId, "runId");
+  const runId = identifier3(source.runId, "runId");
   if (!/^run-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(runId))
     fail("INVALID_INPUT", "Invalid source runId");
   return { runId, evidenceDir: canonicalPath(source.evidenceDir, "evidenceDir") };
@@ -949,18 +1547,18 @@ function valueGate(candidate) {
 }
 function parseState(value) {
   const v = object(value, "native source state");
-  if (v.schemaVersion !== 2 && v.schemaVersion !== 3)
-    fail("INVALID_RECORD", "Knowledge requires schemaVersion 2 or 3 source state");
+  if (v.schemaVersion !== 2 && v.schemaVersion !== 3 && v.schemaVersion !== 4)
+    fail("INVALID_RECORD", "Knowledge requires schemaVersion 2, 3 or 4 source state");
   const checks = array(v.checks, "source checks").map((item) => {
     const check = object(item, "source check");
     const result = {
-      id: identifier2(check.id, "check id"),
+      id: identifier3(check.id, "check id"),
       status: enumeration(check.status, ["pending", "running", "passed", "failed", "unverified", "cancelled"], "check status")
     };
     if (check.invocationId !== void 0)
       result.invocationId = text(check.invocationId, "invocationId");
     if (check.inputDigest !== void 0)
-      result.inputDigest = hash2(check.inputDigest, "check input");
+      result.inputDigest = hash3(check.inputDigest, "check input");
     if (check.artifact !== void 0)
       result.artifact = canonicalPath(check.artifact, "check artifact");
     if (check.reason !== void 0)
@@ -979,13 +1577,13 @@ function parseState(value) {
       notes: text(review.notes, "review notes", 2e5),
       reviewer: text(review.reviewer, "reviewer"),
       provenance: enumeration(review.provenance, ["human", "independent-context"], "review provenance"),
-      inputDigest: hash2(review.inputDigest, "review input"),
+      inputDigest: hash3(review.inputDigest, "review input"),
       artifact: canonicalPath(review.artifact, "review artifact")
     };
   });
   const state = {
     schemaVersion: v.schemaVersion,
-    id: identifier2(v.id, "source id"),
+    id: identifier3(v.id, "source id"),
     root: requireString(v.root, "source root"),
     evidenceRoot: requireString(v.evidenceRoot, "source evidenceRoot"),
     host: text(v.host, "source host"),
@@ -997,35 +1595,35 @@ function parseState(value) {
     createdAt: timestamp(v.createdAt, "source createdAt"),
     updatedAt: timestamp(v.updatedAt, "source updatedAt"),
     policy: parseNativePolicy(v.policy),
-    requirementDigest: hash2(v.requirementDigest, "requirement"),
-    baselineInputDigest: hash2(v.baselineInputDigest, "baseline input"),
-    approvedCheckDigest: hash2(v.approvedCheckDigest, "approved check"),
+    requirementDigest: hash3(v.requirementDigest, "requirement"),
+    baselineInputDigest: hash3(v.baselineInputDigest, "baseline input"),
+    approvedCheckDigest: hash3(v.approvedCheckDigest, "approved check"),
     activation: parseActivation(v.activation),
     checks,
     reviews,
     operations: array(v.operations, "source operations").map((item) => {
       const op = object(item, "source operation");
-      return { id: text(op.id, "operation id"), kind: text(op.kind, "operation kind"), revision: integer(op.revision, "operation revision"), requestDigest: hash2(op.requestDigest, "operation request") };
+      return { id: text(op.id, "operation id"), kind: text(op.kind, "operation kind"), revision: integer(op.revision, "operation revision"), requestDigest: hash3(op.requestDigest, "operation request") };
     }),
     decisions: array(v.decisions, "source decisions").map((item) => {
       const decision = object(item, "source decision");
       return {
         kind: text(decision.kind, "decision kind"),
         revision: integer(decision.revision, "decision revision"),
-        subjectDigest: hash2(decision.subjectDigest, "decision subject"),
+        subjectDigest: hash3(decision.subjectDigest, "decision subject"),
         actor: text(decision.actor, "decision actor"),
         at: timestamp(decision.at, "decision at")
       };
     })
   };
   if (v.verifiedInputDigest !== void 0)
-    state.verifiedInputDigest = hash2(v.verifiedInputDigest, "verified input");
+    state.verifiedInputDigest = hash3(v.verifiedInputDigest, "verified input");
   if (v.finalArtifact !== void 0)
     state.finalArtifact = canonicalPath(v.finalArtifact, "signoff artifact");
   if (v.policyPath !== void 0)
     state.policyPath = requireString(v.policyPath, "policy path");
   if (v.policyFileDigest !== void 0)
-    state.policyFileDigest = hash2(v.policyFileDigest, "policy file");
+    state.policyFileDigest = hash3(v.policyFileDigest, "policy file");
   if (v.recoveryPending !== void 0) {
     if (typeof v.recoveryPending !== "boolean")
       fail("INVALID_RECORD", "Invalid source recovery flag");
@@ -1037,7 +1635,7 @@ function parseState(value) {
     const plan = object(v.plan, "source plan");
     if (typeof plan.approved !== "boolean")
       fail("INVALID_RECORD", "Invalid source plan approval");
-    state.plan = { artifact: canonicalPath(plan.artifact, "plan artifact"), digest: hash2(plan.digest, "plan"), approved: plan.approved };
+    state.plan = { artifact: canonicalPath(plan.artifact, "plan artifact"), digest: hash3(plan.digest, "plan"), approved: plan.approved };
   }
   if (new Set(checks.map((check) => check.id)).size !== checks.length || checks.some((check) => !state.policy.checks.some((definition) => definition.id === check.id)) || new Set(reviews.map((review) => review.dimension)).size !== reviews.length) {
     fail("INVALID_RECORD", "Duplicate or unknown source checks/reviews");
@@ -1064,9 +1662,9 @@ var KnowledgeStore = class {
     canonicalPath(relative, "path");
     let current = this.root;
     for (const segment of relative.split("/")) {
-      current = path4.join(current, segment);
+      current = path5.join(current, segment);
       try {
-        if (fs3.lstatSync(current).isSymbolicLink())
+        if (fs4.lstatSync(current).isSymbolicLink())
           fail("INVALID_PATH", "Symlinked knowledge or source paths are unsupported");
       } catch (error) {
         if (isRecord(error) && error.code === "ENOENT")
@@ -1082,7 +1680,7 @@ var KnowledgeStore = class {
     const filename = this.safePath(relative);
     const protectedPaths = [".git", ".cronus-evidence", ".env", ...policy?.protectedPaths ?? [], ...policy?.evidenceDir ? [policy.evidenceDir] : []];
     if (relative.split("/").some((segment) => segment === ".git" || segment === ".env" || segment.startsWith(".env.")) || protectedPaths.some((p) => {
-      const protectedFilename = this.safePath(path4.relative(this.root, scopedPath(this.root, p)));
+      const protectedFilename = this.safePath(path5.relative(this.root, scopedPath(this.root, p)));
       return within(protectedFilename, filename) || within(filename, protectedFilename);
     }))
       fail("PROTECTED_INPUT", "Knowledge applicability cannot include protected paths");
@@ -1092,18 +1690,18 @@ var KnowledgeStore = class {
     const filename = this.safePath(relative);
     let descriptor;
     try {
-      descriptor = fs3.openSync(filename, fs3.constants.O_RDONLY | fs3.constants.O_NOFOLLOW);
-      const stat = fs3.fstatSync(descriptor);
-      if (!stat.isFile() || stat.size > maximum || fs3.realpathSync(filename) !== filename)
+      descriptor = fs4.openSync(filename, fs4.constants.O_RDONLY | fs4.constants.O_NOFOLLOW);
+      const stat = fs4.fstatSync(descriptor);
+      if (!stat.isFile() || stat.size > maximum || fs4.realpathSync(filename) !== filename)
         fail("INVALID_RECORD", "Source/store artifact must be a safe regular file");
-      return fs3.readFileSync(descriptor);
+      return fs4.readFileSync(descriptor);
     } catch (error) {
       if (error instanceof NativeDeliveryError)
         throw error;
       return fail("INVALID_RECORD", "Cannot read source/store artifact");
     } finally {
       if (descriptor !== void 0)
-        storage(() => fs3.closeSync(descriptor));
+        storage(() => fs4.closeSync(descriptor));
     }
   }
   readJSON(relative, maximum) {
@@ -1119,7 +1717,7 @@ var KnowledgeStore = class {
   }
   sourceSnapshot(source) {
     const evidenceRoot = this.safePath(source.evidenceDir);
-    if (within(path4.join(this.root, ".git"), evidenceRoot) || source.evidenceDir.split("/").some((p) => p.startsWith(".env"))) {
+    if (within(path5.join(this.root, ".git"), evidenceRoot) || source.evidenceDir.split("/").some((p) => p.startsWith(".env"))) {
       fail("INVALID_PATH", "Protected source evidence location");
     }
     const runDir = `${source.evidenceDir}/runs/${source.runId}`;
@@ -1129,7 +1727,7 @@ var KnowledgeStore = class {
     const rawChecks = array(rawState.checks, "source checks");
     if (state.root !== this.root || state.id !== source.runId || state.evidenceRoot !== evidenceRoot || validatePaths(this.root, state.policy) !== evidenceRoot)
       fail("INVALID_RECORD", "Source identity/policy does not match this project/run");
-    const inspectionPath = (relative) => path4.relative(this.root, scopedPath(this.root, relative));
+    const inspectionPath = (relative) => path5.relative(this.root, scopedPath(this.root, relative));
     const inspectionPolicy = {
       ...state.policy,
       evidenceDir: source.evidenceDir,
@@ -1144,7 +1742,7 @@ var KnowledgeStore = class {
     const eligible = /* @__PURE__ */ new Set();
     const bindings = [];
     const artifact = (relative, kind) => {
-      if (path4.posix.dirname(relative) !== runDir || !new RegExp(`^${kind}-[0-9a-f-]{36}\\.json$`).test(path4.posix.basename(relative)) || !registered.has(relative))
+      if (path5.posix.dirname(relative) !== runDir || !new RegExp(`^${kind}-[0-9a-f-]{36}\\.json$`).test(path5.posix.basename(relative)) || !registered.has(relative))
         fail("INVALID_EVIDENCE", "Evidence is not a registered artifact of the source run");
       const savedArtifact = this.readJSON(relative);
       bindings.push({ path: relative, digest: savedArtifact.digest });
@@ -1185,20 +1783,20 @@ var KnowledgeStore = class {
         continue;
       const data = artifact(inventory.artifact, "git-inventory");
       const { artifact: _artifact, ...expected } = inventory;
-      const current = !previous || state.schemaVersion === 3 && !previous.initialInventory || inventory === activation.currentInventory;
+      const current = !previous || (state.schemaVersion === 3 || state.schemaVersion === 4) && !previous.initialInventory || inventory === activation.currentInventory;
       if (data.root !== this.root || data.host !== inventory.host || data.sessionId !== inventory.sessionId || typeof data.command !== "string" || current && (inventory.host !== state.host || inventory.sessionId !== state.sessionId || data.command !== activation.probes.find((probe) => probe.id === "activation-inventory").command) || Object.entries(expected).some(([key, value]) => stable(data[key]) !== stable(value))) {
         fail("INVALID_EVIDENCE", "Activation inventory differs from recorded source metadata");
       }
     }
     if (state.plan) {
       const plan = artifact(state.plan.artifact, "plan");
-      if (state.taste) {
-        exactKeys(plan, ["content", "advisoryNotes", "tasteDigest"], "source plan");
-        if (plan.tasteDigest !== state.taste.digest || plan.advisoryNotes !== void 0 && typeof plan.advisoryNotes !== "string") {
-          fail("INVALID_EVIDENCE", "Source plan developer-taste linkage differs");
+      if (state.taste || state.playbook) {
+        exactKeys(plan, state.schemaVersion === 4 ? ["content", "advisoryNotes", "tasteDigest", "playbookDigest"] : ["content", "advisoryNotes", "tasteDigest"], "source plan");
+        if (plan.tasteDigest !== state.taste?.digest || plan.playbookDigest !== state.playbook?.digest || plan.advisoryNotes !== void 0 && typeof plan.advisoryNotes !== "string") {
+          fail("INVALID_EVIDENCE", "Source plan frozen-context linkage differs");
         }
       }
-      if (typeof plan.content !== "string" || planDigest(plan.content, typeof plan.advisoryNotes === "string" ? plan.advisoryNotes : void 0, state.taste?.digest) !== state.plan.digest) {
+      if (typeof plan.content !== "string" || planDigest(plan.content, typeof plan.advisoryNotes === "string" ? plan.advisoryNotes : void 0, state.taste?.digest, state.playbook?.digest) !== state.plan.digest) {
         fail("INVALID_EVIDENCE", "Source plan digest does not match");
       }
       if (state.plan.approved) {
@@ -1214,7 +1812,7 @@ var KnowledgeStore = class {
         continue;
       }
       const data = artifact(check.artifact, "check");
-      if (state.taste && check.status === "passed" && object(rawChecks[index], "source check").artifactDigest !== bindings.at(-1)?.digest) {
+      if ((state.taste || state.playbook) && check.status === "passed" && object(rawChecks[index], "source check").artifactDigest !== bindings.at(-1)?.digest) {
         fail("INVALID_EVIDENCE", "Observed check artifact digest differs from saved native proof");
       }
       const definition = state.policy.checks.find((c) => c.id === check.id);
@@ -1226,18 +1824,9 @@ var KnowledgeStore = class {
     }
     for (const review of state.reviews) {
       const data = artifact(review.artifact, "review");
-      if (state.taste)
-        exactKeys(data, [
-          "dimension",
-          "passed",
-          "notes",
-          "reviewer",
-          "provenance",
-          "inputDigest",
-          "runId",
-          "tasteDigest",
-          "revision"
-        ], "source review");
+      if (state.taste || state.playbook) {
+        exactKeys(data, state.schemaVersion === 4 ? ["dimension", "passed", "notes", "reviewer", "provenance", "inputDigest", "runId", "tasteDigest", "playbookDigest", "revision"] : ["dimension", "passed", "notes", "reviewer", "provenance", "inputDigest", "runId", "tasteDigest", "revision"], "source review");
+      }
       const { artifact: _artifact, ...expected } = review;
       if (data.runId !== state.id || Object.entries(expected).some(([key, value]) => data[key] !== value)) {
         fail("INVALID_EVIDENCE", "Review artifact does not match the recorded review");
@@ -1248,8 +1837,23 @@ var KnowledgeStore = class {
     let signoff;
     if (state.finalArtifact) {
       const data = artifact(state.finalArtifact, "signoff");
-      if (state.taste) {
-        exactKeys(data, [
+      if (state.taste || state.playbook) {
+        exactKeys(data, state.schemaVersion === 4 ? [
+          "schemaVersion",
+          "runId",
+          "root",
+          "level",
+          "tasteDigest",
+          "playbookDigest",
+          "requirementDigest",
+          "inputDigest",
+          "achieved",
+          "criteria",
+          "checks",
+          "reviews",
+          "activation",
+          "assurance"
+        ] : [
           "schemaVersion",
           "runId",
           "root",
@@ -1264,8 +1868,9 @@ var KnowledgeStore = class {
           "activation",
           "assurance"
         ], "source signoff");
-        if (data.tasteDigest !== state.taste.digest)
-          fail("INVALID_EVIDENCE", "Signoff developer-taste linkage differs");
+        if (data.tasteDigest !== state.taste?.digest || data.playbookDigest !== state.playbook?.digest) {
+          fail("INVALID_EVIDENCE", "Signoff frozen-context linkage differs");
+        }
       }
       const criteria = state.policy.criteria.map((criterion) => ({
         id: criterion.id,
@@ -1285,6 +1890,7 @@ var KnowledgeStore = class {
       policy: state.policy,
       outcome: state.outcome,
       ...state.taste ? { taste: state.taste } : {},
+      ...state.playbook ? { playbook: state.playbook } : {},
       digest: digest(stable({ state: saved.digest, evidenceBindings })),
       ...state.verifiedInputDigest ? { verifiedInputDigest: state.verifiedInputDigest } : {},
       evidenceBindings,
@@ -1298,7 +1904,7 @@ var KnowledgeStore = class {
       fail("UNVERIFIED_SOURCE", completed ? "Acceptance requires completed successful local signoff" : "Proposal requires observed passed current verification");
     }
     if (state.outcome === "active") {
-      if (storage(() => inputDigest(this.root, state.policy)) !== state.verifiedInputDigest || digest(this.readFile(path4.relative(this.root, scopedPath(this.root, state.policy.requirements)))) !== state.requirementDigest || storage(() => inputDigest(this.root, { ...state.policy, scope: state.policy.checkInputs })) !== state.approvedCheckDigest || state.policyPath && digest(this.readFile(path4.relative(this.root, scopedPath(this.root, state.policyPath)))) !== state.policyFileDigest) {
+      if (storage(() => inputDigest(this.root, state.policy)) !== state.verifiedInputDigest || digest(this.readFile(path5.relative(this.root, scopedPath(this.root, state.policy.requirements)))) !== state.requirementDigest || storage(() => inputDigest(this.root, { ...state.policy, scope: state.policy.checkInputs })) !== state.approvedCheckDigest || state.policyPath && digest(this.readFile(path5.relative(this.root, scopedPath(this.root, state.policyPath)))) !== state.policyFileDigest) {
         fail("STALE_EVIDENCE", "Active source inputs changed after verification");
       }
     }
@@ -1321,7 +1927,7 @@ var KnowledgeStore = class {
   }
   load() {
     this.safePath(".cronus-evidence/knowledge/records.json");
-    if (!fs3.existsSync(this.filename))
+    if (!fs4.existsSync(this.filename))
       return { schemaVersion: 1, records: [], receipts: [] };
     const data = object(this.readJSON(".cronus-evidence/knowledge/records.json", Infinity).data, "knowledge store");
     exactKeys(data, ["schemaVersion", "records", "receipts"], "knowledge store");
@@ -1342,18 +1948,18 @@ var KnowledgeStore = class {
       };
       if (outcome !== "duplicate" && parsed.record.status !== outcome)
         fail("INVALID_RECORD", "Knowledge receipt outcome does not match its record snapshot");
-      return { id: identifier2(receipt.id, "receipt id"), requestDigest: hash2(receipt.requestDigest, "receipt request"), result: parsed };
+      return { id: identifier3(receipt.id, "receipt id"), requestDigest: hash3(receipt.requestDigest, "receipt request"), result: parsed };
     });
-    if (new Set(records.map((record2) => record2.id)).size !== records.length || new Set(receipts.map((receipt) => receipt.id)).size !== receipts.length) {
+    if (new Set(records.map((record3) => record3.id)).size !== records.length || new Set(receipts.map((receipt) => receipt.id)).size !== receipts.length) {
       fail("INVALID_RECORD", "Duplicate knowledge records/receipts");
     }
-    if (receipts.some((receipt) => !records.some((record2) => record2.id === receipt.result.record?.id && record2.revision >= receipt.result.record.revision)))
+    if (receipts.some((receipt) => !records.some((record3) => record3.id === receipt.result.record?.id && record3.revision >= receipt.result.record.revision)))
       fail("INVALID_RECORD", "Knowledge receipt is not linked to a stored record version");
     return { schemaVersion: 1, records, receipts };
   }
   parseRecord(value) {
-    const record2 = object(value, "knowledge record");
-    exactKeys(record2, [
+    const record3 = object(value, "knowledge record");
+    exactKeys(record3, [
       ...candidateKeys,
       "id",
       "status",
@@ -1368,28 +1974,29 @@ var KnowledgeStore = class {
       "applicabilityDigests",
       "applicabilityVerified",
       "decisions",
-      "sourceTaste"
+      "sourceTaste",
+      "sourcePlaybook"
     ], "knowledge record");
-    const candidate = parseCandidate(Object.fromEntries(candidateKeys.map((key) => [key, record2[key]])));
+    const candidate = parseCandidate(Object.fromEntries(candidateKeys.map((key) => [key, record3[key]])));
     const bindings = (value2, name) => array(value2, name, Infinity).map((value3) => {
       const binding = object(value3, name);
       exactKeys(binding, ["path", "digest"], name);
-      return { path: canonicalPath(binding.path, `${name} path`), digest: hash2(binding.digest, name) };
+      return { path: canonicalPath(binding.path, `${name} path`), digest: hash3(binding.digest, name) };
     });
     const parsed = {
       ...candidate,
-      id: identifier2(record2.id, "knowledge id"),
-      status: enumeration(record2.status, ["proposed", "accepted", "rejected", "deprecated"], "knowledge status"),
-      revision: integer(record2.revision, "knowledge revision", 1),
-      source: parseSource(record2.source),
-      createdAt: timestamp(record2.createdAt, "knowledge createdAt"),
-      updatedAt: timestamp(record2.updatedAt, "knowledge updatedAt"),
-      sourceInputDigest: hash2(record2.sourceInputDigest, "source input"),
-      sourcePolicyDigest: hash2(record2.sourcePolicyDigest, "source policy"),
-      evidenceBindings: bindings(record2.evidenceBindings, "evidence binding"),
-      applicabilityDigests: bindings(record2.applicabilityDigests, "applicability binding"),
-      applicabilityVerified: record2.applicabilityVerified === true,
-      decisions: array(record2.decisions, "knowledge decisions").map((value2) => {
+      id: identifier3(record3.id, "knowledge id"),
+      status: enumeration(record3.status, ["proposed", "accepted", "rejected", "deprecated"], "knowledge status"),
+      revision: integer(record3.revision, "knowledge revision", 1),
+      source: parseSource(record3.source),
+      createdAt: timestamp(record3.createdAt, "knowledge createdAt"),
+      updatedAt: timestamp(record3.updatedAt, "knowledge updatedAt"),
+      sourceInputDigest: hash3(record3.sourceInputDigest, "source input"),
+      sourcePolicyDigest: hash3(record3.sourcePolicyDigest, "source policy"),
+      evidenceBindings: bindings(record3.evidenceBindings, "evidence binding"),
+      applicabilityDigests: bindings(record3.applicabilityDigests, "applicability binding"),
+      applicabilityVerified: record3.applicabilityVerified === true,
+      decisions: array(record3.decisions, "knowledge decisions").map((value2) => {
         const decision = object(value2, "knowledge decision");
         exactKeys(decision, ["action", "actor", "at", "revision", "operationId"], "knowledge decision");
         return {
@@ -1397,30 +2004,39 @@ var KnowledgeStore = class {
           actor: safeText(decision.actor, "decision actor", 200),
           at: timestamp(decision.at, "decision at"),
           revision: integer(decision.revision, "decision revision", 1),
-          operationId: identifier2(decision.operationId, "decision operationId")
+          operationId: identifier3(decision.operationId, "decision operationId")
         };
       })
     };
-    if (record2.sourceSignoff !== void 0) {
-      const binding = object(record2.sourceSignoff, "source signoff binding");
+    if (record3.sourceSignoff !== void 0) {
+      const binding = object(record3.sourceSignoff, "source signoff binding");
       exactKeys(binding, ["path", "digest"], "source signoff binding");
-      parsed.sourceSignoff = { path: canonicalPath(binding.path, "source signoff path"), digest: hash2(binding.digest, "source signoff") };
+      parsed.sourceSignoff = { path: canonicalPath(binding.path, "source signoff path"), digest: hash3(binding.digest, "source signoff") };
     }
-    if (record2.sourceTaste !== void 0) {
+    if (record3.sourceTaste !== void 0) {
       try {
-        parsed.sourceTaste = validateTasteSnapshot(record2.sourceTaste);
+        parsed.sourceTaste = validateTasteSnapshot(record3.sourceTaste);
       } catch (error) {
         if (!(error instanceof TasteError))
           throw error;
         fail("INVALID_RECORD", "Invalid historical source developer taste");
       }
     }
-    if (typeof record2.applicabilityVerified !== "boolean" || !parsed.evidenceBindings.length || parsed.evidenceRefs.some((p) => !parsed.evidenceBindings.some((b) => b.path === p)) || stable(parsed.applicabilityDigests.map((b) => b.path).sort()) !== stable(parsed.appliesTo) || new Set(parsed.evidenceBindings.map((b) => b.path)).size !== parsed.evidenceBindings.length || parsed.decisions.length !== parsed.revision - 1)
+    if (record3.sourcePlaybook !== void 0) {
+      try {
+        parsed.sourcePlaybook = validatePlaybookSnapshot(record3.sourcePlaybook);
+      } catch (error) {
+        if (!(error instanceof PlaybookError))
+          throw error;
+        fail("INVALID_RECORD", "Invalid historical source playbook");
+      }
+    }
+    if (typeof record3.applicabilityVerified !== "boolean" || !parsed.evidenceBindings.length || parsed.evidenceRefs.some((p) => !parsed.evidenceBindings.some((b) => b.path === p)) || stable(parsed.applicabilityDigests.map((b) => b.path).sort()) !== stable(parsed.appliesTo) || new Set(parsed.evidenceBindings.map((b) => b.path)).size !== parsed.evidenceBindings.length || parsed.decisions.length !== parsed.revision - 1)
       fail("INVALID_RECORD", "Knowledge bindings/audit are inconsistent");
     const runDir = `${parsed.source.evidenceDir}/runs/${parsed.source.runId}`;
     for (const binding of [...parsed.evidenceBindings, ...parsed.sourceSignoff ? [parsed.sourceSignoff] : []]) {
       this.safePath(binding.path);
-      if (path4.posix.dirname(binding.path) !== runDir || !/^(?:check|review|plan|activation-probe|activation-resume|git-inventory|signoff)-[0-9a-f-]{36}\.json$/.test(path4.posix.basename(binding.path))) {
+      if (path5.posix.dirname(binding.path) !== runDir || !/^(?:check|review|plan|activation-probe|activation-resume|git-inventory|signoff)-[0-9a-f-]{36}\.json$/.test(path5.posix.basename(binding.path))) {
         fail("INVALID_RECORD", "Knowledge bindings must belong to their source run artifacts");
       }
     }
@@ -1442,15 +2058,15 @@ var KnowledgeStore = class {
     let owned;
     let descriptor;
     try {
-      fs3.mkdirSync(path4.dirname(this.lock), { recursive: true, mode: 448 });
+      fs4.mkdirSync(path5.dirname(this.lock), { recursive: true, mode: 448 });
       try {
-        descriptor = fs3.openSync(this.lock, "wx", 384);
+        descriptor = fs4.openSync(this.lock, "wx", 384);
       } catch (error) {
         if (isRecord(error) && error.code === "EEXIST")
           fail("CONFLICT", "Another knowledge-store writer holds the lock");
         throw error;
       }
-      owned = fs3.fstatSync(descriptor);
+      owned = fs4.fstatSync(descriptor);
       return operation();
     } catch (error) {
       if (error instanceof NativeDeliveryError)
@@ -1458,12 +2074,12 @@ var KnowledgeStore = class {
       return fail("STORAGE_ERROR", "Knowledge-store write failed");
     } finally {
       if (descriptor !== void 0)
-        storage(() => fs3.closeSync(descriptor));
+        storage(() => fs4.closeSync(descriptor));
       if (owned) {
         try {
-          const current = fs3.lstatSync(this.lock);
+          const current = fs4.lstatSync(this.lock);
           if (current.ino === owned.ino && current.dev === owned.dev && !current.isSymbolicLink())
-            fs3.unlinkSync(this.lock);
+            fs4.unlinkSync(this.lock);
         } catch (error) {
           if (!isRecord(error) || error.code !== "ENOENT")
             fail("STORAGE_ERROR", "Cannot release the owned knowledge-store lock");
@@ -1478,32 +2094,32 @@ var KnowledgeStore = class {
     let descriptor;
     let owned;
     try {
-      descriptor = fs3.openSync(temporary, "wx", 384);
-      owned = fs3.fstatSync(descriptor);
-      fs3.writeFileSync(descriptor, JSON.stringify(document, null, 2) + "\n");
-      fs3.fsyncSync(descriptor);
-      fs3.closeSync(descriptor);
+      descriptor = fs4.openSync(temporary, "wx", 384);
+      owned = fs4.fstatSync(descriptor);
+      fs4.writeFileSync(descriptor, JSON.stringify(document, null, 2) + "\n");
+      fs4.fsyncSync(descriptor);
+      fs4.closeSync(descriptor);
       descriptor = void 0;
-      fs3.renameSync(temporary, this.filename);
-      const directory = fs3.openSync(path4.dirname(this.filename), "r");
+      fs4.renameSync(temporary, this.filename);
+      const directory = fs4.openSync(path5.dirname(this.filename), "r");
       try {
-        fs3.fsyncSync(directory);
+        fs4.fsyncSync(directory);
       } finally {
-        fs3.closeSync(directory);
+        fs4.closeSync(directory);
       }
     } finally {
       if (descriptor !== void 0)
-        fs3.closeSync(descriptor);
-      if (owned && fs3.existsSync(temporary)) {
-        const stat = fs3.lstatSync(temporary);
+        fs4.closeSync(descriptor);
+      if (owned && fs4.existsSync(temporary)) {
+        const stat = fs4.lstatSync(temporary);
         if (stat.ino === owned.ino && stat.dev === owned.dev && !stat.isSymbolicLink())
-          fs3.unlinkSync(temporary);
+          fs4.unlinkSync(temporary);
       }
     }
   }
   propose(input, value, operation) {
     const source = parseSource(input);
-    const operationId = identifier2(operation, "operationId");
+    const operationId = identifier3(operation, "operationId");
     if (value === null || value === void 0) {
       const snapshot3 = this.readSource(source);
       this.receipt(this.load(), operationId, digest(stable({ kind: "propose", source, candidate: null })));
@@ -1516,7 +2132,7 @@ var KnowledgeStore = class {
     const previous = this.load();
     const replay = this.receipt(previous, operationId, requestDigest);
     if (replay?.record) {
-      this.bound(previous.records.find((record2) => record2.id === replay.record?.id) ?? replay.record, snapshot2);
+      this.bound(previous.records.find((record3) => record3.id === replay.record?.id) ?? replay.record, snapshot2);
       return replay;
     }
     this.verified(snapshot2);
@@ -1530,7 +2146,7 @@ var KnowledgeStore = class {
     if (reason)
       return { outcome: "skipped", reason };
     const applicabilityVerified = storage(() => inputDigest(this.root, snapshot2.state.policy)) === snapshot2.state.verifiedInputDigest;
-    const duplicate = previous.records.find((record2) => ["proposed", "accepted"].includes(record2.status) && identity(record2) === identity(candidate) && record2.applicabilityVerified === applicabilityVerified && stable(record2.applicabilityDigests) === stable(applicabilityDigests));
+    const duplicate = previous.records.find((record3) => ["proposed", "accepted"].includes(record3.status) && identity(record3) === identity(candidate) && record3.applicabilityVerified === applicabilityVerified && stable(record3.applicabilityDigests) === stable(applicabilityDigests));
     if (duplicate) {
       this.makePreview(duplicate);
       return { outcome: "duplicate", record: duplicate, reason: "Exact reusable candidate already exists" };
@@ -1539,10 +2155,10 @@ var KnowledgeStore = class {
       const document = this.load();
       const retry = this.receipt(document, operationId, requestDigest);
       if (retry?.record) {
-        this.bound(document.records.find((record3) => record3.id === retry.record?.id) ?? retry.record, this.readSource(source));
+        this.bound(document.records.find((record4) => record4.id === retry.record?.id) ?? retry.record, this.readSource(source));
         return retry;
       }
-      const existing = document.records.find((record3) => ["proposed", "accepted"].includes(record3.status) && identity(record3) === identity(candidate) && record3.applicabilityVerified === applicabilityVerified && stable(record3.applicabilityDigests) === stable(applicabilityDigests));
+      const existing = document.records.find((record4) => ["proposed", "accepted"].includes(record4.status) && identity(record4) === identity(candidate) && record4.applicabilityVerified === applicabilityVerified && stable(record4.applicabilityDigests) === stable(applicabilityDigests));
       if (existing) {
         this.makePreview(existing);
         return { outcome: "duplicate", record: existing, reason: "Exact reusable candidate already exists" };
@@ -1552,7 +2168,7 @@ var KnowledgeStore = class {
       if (fresh.preview.digest !== snapshot2.preview.digest)
         fail("CONFLICT", "Source changed while proposing knowledge");
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      const record2 = {
+      const record3 = {
         ...candidate,
         id: `knowledge-${randomUUID3()}`,
         status: "proposed",
@@ -1563,17 +2179,18 @@ var KnowledgeStore = class {
         sourceInputDigest: fresh.state.verifiedInputDigest,
         sourcePolicyDigest: digest(stable({ policy: fresh.state.policy, requirementDigest: fresh.state.requirementDigest })),
         ...fresh.state.taste ? { sourceTaste: fresh.state.taste } : {},
+        ...fresh.state.playbook ? { sourcePlaybook: fresh.state.playbook } : {},
         ...fresh.preview.signoff ? { sourceSignoff: fresh.preview.signoff } : {},
         evidenceBindings: fresh.preview.evidenceBindings.filter((binding) => binding.path !== fresh.state.finalArtifact),
         applicabilityDigests,
         applicabilityVerified: storage(() => inputDigest(this.root, fresh.state.policy)) === fresh.state.verifiedInputDigest,
         decisions: []
       };
-      const warnings = this.similar(document.records, record2);
-      if (!record2.applicabilityVerified)
+      const warnings = this.similar(document.records, record3);
+      if (!record3.applicabilityVerified)
         warnings.push("Historical signoff remains valid; current applicability is unverified and excluded from lookup");
-      const result = { outcome: "proposed", record: record2, ...warnings.length ? { warnings } : {} };
-      document.records.push(record2);
+      const result = { outcome: "proposed", record: record3, ...warnings.length ? { warnings } : {} };
+      document.records.push(record3);
       document.receipts.push({ id: operationId, requestDigest, result });
       this.save(document);
       return result;
@@ -1581,61 +2198,64 @@ var KnowledgeStore = class {
   }
   similar(records, candidate) {
     const tokens = new Set(normalized(candidate.claim).match(/[a-z0-9]{4,}/g) ?? []);
-    return records.filter((record2) => ["accepted", "proposed"].includes(record2.status) && record2.appliesTo.some((p) => candidate.appliesTo.some((q) => within(this.safePath(p), this.safePath(q)) || within(this.safePath(q), this.safePath(p))))).filter((record2) => {
-      const words = new Set(normalized(record2.claim).match(/[a-z0-9]{4,}/g) ?? []);
+    return records.filter((record3) => ["accepted", "proposed"].includes(record3.status) && record3.appliesTo.some((p) => candidate.appliesTo.some((q) => within(this.safePath(p), this.safePath(q)) || within(this.safePath(q), this.safePath(p))))).filter((record3) => {
+      const words = new Set(normalized(record3.claim).match(/[a-z0-9]{4,}/g) ?? []);
       return [...tokens].filter((token) => words.has(token)).length >= 3;
-    }).slice(0, 5).map((record2) => `Related ${record2.status} reference ${record2.id}; human should compare potentially conflicting claims`);
+    }).slice(0, 5).map((record3) => `Related ${record3.status} reference ${record3.id}; human should compare potentially conflicting claims`);
   }
-  bound(record2, snapshot2) {
-    if (record2.sourceTaste?.digest !== snapshot2.state.taste?.digest) {
+  bound(record3, snapshot2) {
+    if (record3.sourceTaste?.digest !== snapshot2.state.taste?.digest) {
       fail("STALE_EVIDENCE", "Historical developer-taste context differs from originating source");
     }
-    if (digest(stable({ policy: snapshot2.state.policy, requirementDigest: snapshot2.state.requirementDigest })) !== record2.sourcePolicyDigest || ["accepted", "deprecated"].includes(record2.status) && snapshot2.state.verifiedInputDigest !== record2.sourceInputDigest) {
+    if (record3.sourcePlaybook?.digest !== snapshot2.state.playbook?.digest) {
+      fail("STALE_EVIDENCE", "Historical playbook context differs from originating source");
+    }
+    if (digest(stable({ policy: snapshot2.state.policy, requirementDigest: snapshot2.state.requirementDigest })) !== record3.sourcePolicyDigest || ["accepted", "deprecated"].includes(record3.status) && snapshot2.state.verifiedInputDigest !== record3.sourceInputDigest) {
       fail("STALE_EVIDENCE", "Immutable originating policy/verified input binding changed");
     }
-    for (const binding of record2.evidenceBindings) {
+    for (const binding of record3.evidenceBindings) {
       if (!snapshot2.registered.has(binding.path) || digest(this.readFile(binding.path)) !== binding.digest) {
         fail("STALE_EVIDENCE", "Immutable originating evidence changed or disappeared");
       }
-      if (record2.sourceSignoff && (snapshot2.preview.signoff?.path !== record2.sourceSignoff.path || snapshot2.preview.signoff.digest !== record2.sourceSignoff.digest)) {
+      if (record3.sourceSignoff && (snapshot2.preview.signoff?.path !== record3.sourceSignoff.path || snapshot2.preview.signoff.digest !== record3.sourceSignoff.digest)) {
         fail("STALE_EVIDENCE", "Immutable finalized source signoff changed or disappeared");
       }
     }
   }
-  makePreview(record2) {
-    const snapshot2 = this.readSource(record2.source);
-    if (snapshot2.state.outcome === "completed" || ["accepted", "deprecated"].includes(record2.status))
+  makePreview(record3) {
+    const snapshot2 = this.readSource(record3.source);
+    if (snapshot2.state.outcome === "completed" || ["accepted", "deprecated"].includes(record3.status))
       this.verified(snapshot2, true);
-    this.bound(record2, snapshot2);
-    const payload = { id: record2.id, revision: record2.revision, record: record2, source: snapshot2.preview };
+    this.bound(record3, snapshot2);
+    const payload = { id: record3.id, revision: record3.revision, record: record3, source: snapshot2.preview };
     return { ...payload, digest: digest(stable(payload)) };
   }
   preview(input) {
-    const id = identifier2(input, "knowledge id");
-    const record2 = this.load().records.find((record3) => record3.id === id);
-    if (!record2)
+    const id = identifier3(input, "knowledge id");
+    const record3 = this.load().records.find((record4) => record4.id === id);
+    if (!record3)
       fail("NOT_FOUND", "Knowledge record does not exist");
-    return this.makePreview(record2);
+    return this.makePreview(record3);
   }
   decide(input, decision, revision, expected, operation, actorInput) {
-    const id = identifier2(input, "knowledge id");
+    const id = identifier3(input, "knowledge id");
     const action = enumeration(decision, ["accept", "reject", "deprecate"], "knowledge decision");
     const expectedRevision = integer(revision, "expectedRevision", 1);
-    const expectedDigest = hash2(expected, "expected preview");
-    const operationId = identifier2(operation, "operationId");
+    const expectedDigest = hash3(expected, "expected preview");
+    const operationId = identifier3(operation, "operationId");
     const actor = safeText(actorInput, "actor", 200);
     const requestDigest = digest(stable({ kind: "decide", id, action, expectedRevision, expectedDigest, actor }));
     const existing = this.load();
-    const record2 = existing.records.find((record3) => record3.id === id);
-    if (!record2)
+    const record3 = existing.records.find((record4) => record4.id === id);
+    if (!record3)
       fail("NOT_FOUND", "Knowledge record does not exist");
-    this.makePreview(record2);
+    this.makePreview(record3);
     const replay = this.receipt(existing, operationId, requestDigest);
     if (replay)
       return replay;
     return this.write(() => {
       const document = this.load();
-      const target = document.records.find((record3) => record3.id === id);
+      const target = document.records.find((record4) => record4.id === id);
       if (!target)
         fail("NOT_FOUND", "Knowledge record does not exist");
       const preview = this.makePreview(target);
@@ -1681,23 +2301,23 @@ var KnowledgeStore = class {
     const warnings = [];
     const records = [];
     let budget = 0;
-    for (const record2 of this.load().records.sort((a, b) => a.id.localeCompare(b.id))) {
-      if (record2.status !== "accepted" || !record2.appliesTo.some((p) => requestedPaths.some((q) => within(this.safePath(p), this.safePath(q)) || within(this.safePath(q), this.safePath(p)))) || !tokens.some((token) => normalized(`${record2.claim} ${record2.reuseWhen} ${record2.reasonToKeep}`).includes(token)))
+    for (const record3 of this.load().records.sort((a, b) => a.id.localeCompare(b.id))) {
+      if (record3.status !== "accepted" || !record3.appliesTo.some((p) => requestedPaths.some((q) => within(this.safePath(p), this.safePath(q)) || within(this.safePath(q), this.safePath(p)))) || !tokens.some((token) => normalized(`${record3.claim} ${record3.reuseWhen} ${record3.reasonToKeep}`).includes(token)))
         continue;
-      const source = this.readSource(record2.source);
+      const source = this.readSource(record3.source);
       this.verified(source, true);
-      this.bound(record2, source);
-      const stale = !record2.applicabilityVerified || record2.applicabilityDigests.some((binding) => this.applicability(binding.path, source.state.policy).digest !== binding.digest);
+      this.bound(record3, source);
+      const stale = !record3.applicabilityVerified || record3.applicabilityDigests.some((binding) => this.applicability(binding.path, source.state.policy).digest !== binding.digest);
       if (stale) {
-        warnings.push(`Stale scoped applicability excluded for reference ${record2.id}`);
+        warnings.push(`Stale scoped applicability excluded for reference ${record3.id}`);
         continue;
       }
-      const size = stable(record2).length;
+      const size = stable(record3).length;
       if (records.length >= 8 || budget + size > 24e3) {
         warnings.push("Lookup result/content budget reached; narrow query and paths");
         break;
       }
-      records.push(record2);
+      records.push(record3);
       budget += size;
     }
     return { outcome: "found", records, ...warnings.length ? { reason: "Some references were excluded", warnings: warnings.slice(0, 8) } : {} };
@@ -1718,24 +2338,24 @@ function integer2(value) {
   return value;
 }
 function parseState2(value) {
-  if (!isRecord(value) || value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 || !Array.isArray(value.checks) || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
+  if (!isRecord(value) || value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4 || !Array.isArray(value.checks) || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
     throw new NativeDeliveryError("INVALID_RECORD", "Unsupported or malformed run state");
   }
   const checks = value.checks.map((v) => {
     if (!isRecord(v))
       throw new NativeDeliveryError("INVALID_RECORD", "Invalid check record");
-    const record2 = {
+    const record3 = {
       id: requireString(v.id, "check.id"),
       status: enumeration2(v.status, ["pending", "running", "passed", "failed", "unverified", "cancelled"], "check status")
     };
     for (const key of ["invocationId", "inputDigest", "artifact", "artifactDigest", "reason"]) {
       if (v[key] !== void 0)
-        record2[key] = requireString(v[key], key);
+        record3[key] = requireString(v[key], key);
     }
     if (v.durationMs !== void 0 && typeof v.durationMs === "number") {
-      record2.durationMs = v.durationMs;
+      record3.durationMs = v.durationMs;
     }
-    return record2;
+    return record3;
   });
   const reviews = value.reviews.map((v) => {
     if (!isRecord(v) || typeof v.passed !== "boolean")
@@ -1842,14 +2462,14 @@ var NativeDelivery = class {
     this.lock = scopedPath(this.root, ".cronus-evidence/control/writer");
   }
   activeOwner() {
-    const owner = parseOwner(readJSON(path5.join(this.lock, "owner.json")));
+    const owner = parseOwner(readJSON(path6.join(this.lock, "owner.json")));
     if (!/^run-[0-9a-f-]{36}$/.test(owner.runId))
       throw new NativeDeliveryError("INVALID_RECORD", "Invalid run ID");
-    scopedPath(this.root, path5.relative(this.root, owner.evidenceRoot));
+    scopedPath(this.root, path6.relative(this.root, owner.evidenceRoot));
     return owner;
   }
   filename(owner) {
-    return path5.join(owner.evidenceRoot, "runs", owner.runId, "state.json");
+    return path6.join(owner.evidenceRoot, "runs", owner.runId, "state.json");
   }
   load(own = false) {
     const owner = this.activeOwner();
@@ -1863,10 +2483,10 @@ var NativeDelivery = class {
     if (validatePaths(this.root, state.policy) !== owner.evidenceRoot) {
       throw new NativeDeliveryError("INVALID_RECORD", "Run output location changed");
     }
-    if (state.taste)
+    if (state.taste || state.playbook)
       new KnowledgeStore(this.root).source({
         runId: state.id,
-        evidenceDir: path5.relative(this.root, state.evidenceRoot)
+        evidenceDir: path6.relative(this.root, state.evidenceRoot)
       });
     return state;
   }
@@ -1882,9 +2502,9 @@ var NativeDelivery = class {
     atomicJSON(this.filename(owner), state);
   }
   artifact(state, kind, data) {
-    const filename = path5.join(state.evidenceRoot, "runs", state.id, `${kind}-${randomUUID4()}.json`);
+    const filename = path6.join(state.evidenceRoot, "runs", state.id, `${kind}-${randomUUID4()}.json`);
     atomicJSON(filename, data);
-    const relative = path5.relative(this.root, filename);
+    const relative = path6.relative(this.root, filename);
     state.activation?.generatedPaths.push(relative);
     return relative;
   }
@@ -1907,7 +2527,8 @@ var NativeDelivery = class {
       subjectDigest,
       actor: `human:${state.host}:${state.sessionId}`,
       at: (/* @__PURE__ */ new Date()).toISOString(),
-      ...state.taste ? { tasteDigest: state.taste.digest } : {}
+      ...state.taste ? { tasteDigest: state.taste.digest } : {},
+      ...state.playbook ? { playbookDigest: state.playbook.digest } : {}
     });
   }
   reconciled(state) {
@@ -1956,11 +2577,16 @@ var NativeDelivery = class {
     const startPolicy = parseNativeStartPolicy(input.policy);
     const policy = "policy" in startPolicy ? startPolicy.policy : startPolicy;
     const taste = resolveTaste(this.root, "policy" in startPolicy ? startPolicy.taste : void 0);
+    const playbook = resolvePlaybook(this.root, "policy" in startPolicy && startPolicy.schemaVersion === 2 ? startPolicy.playbook : void 0);
+    if (playbook && playbook.minLevel === "L2" && level !== "L2") {
+      throw new NativeDeliveryError("PLAYBOOK_LEVEL_REQUIRED", `Playbook "${playbook.id}" requires delivery level L2`, "Start with /cronus start L2");
+    }
     const evidenceRoot = validatePaths(this.root, policy);
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const state = {
-      schemaVersion: taste ? 3 : 2,
+      schemaVersion: playbook ? 4 : taste ? 3 : 2,
       ...taste ? { taste } : {},
+      ...playbook ? { playbook, consecutiveVerifyFailures: 0, verifyWaveFailed: false } : {},
       id: `run-${randomUUID4()}`,
       root: this.root,
       evidenceRoot,
@@ -1982,16 +2608,16 @@ var NativeDelivery = class {
       decisions: []
     };
     state.activation = createActivation(state.baselineInputDigest);
-    state.activation.generatedPaths.push(path5.relative(this.root, path5.join(state.evidenceRoot, "runs", state.id, "state.json")), path5.relative(this.root, path5.join(this.lock, "owner.json")));
+    state.activation.generatedPaths.push(path6.relative(this.root, path6.join(state.evidenceRoot, "runs", state.id, "state.json")), path6.relative(this.root, path6.join(this.lock, "owner.json")));
     if (input.policyPath) {
       state.policyPath = input.policyPath;
       state.policyFileDigest = fileDigest(scopedPath(this.root, input.policyPath));
     }
     this.decision(state, "start", tasteSubject(state, "start"));
-    fs4.mkdirSync(path5.dirname(this.lock), { recursive: true, mode: 448 });
+    fs5.mkdirSync(path6.dirname(this.lock), { recursive: true, mode: 448 });
     let replacing = false;
     try {
-      fs4.mkdirSync(this.lock, { mode: 448 });
+      fs5.mkdirSync(this.lock, { mode: 448 });
     } catch (error) {
       if (isRecord(error) && error.code === "EEXIST") {
         const previous = this.load();
@@ -1999,7 +2625,7 @@ var NativeDelivery = class {
           throw new NativeDeliveryError("CONFLICT", "A run already owns this worktree; inspect or explicitly resume it");
         }
         try {
-          fs4.mkdirSync(path5.join(this.lock, "recovery"));
+          fs5.mkdirSync(path6.join(this.lock, "recovery"));
         } catch (claimError) {
           if (isRecord(claimError) && claimError.code === "EEXIST") {
             throw new NativeDeliveryError("CONFLICT", "Another host is changing worktree ownership");
@@ -2008,7 +2634,7 @@ var NativeDelivery = class {
         }
         replacing = true;
         if (!["completed", "cancelled"].includes(this.load().outcome)) {
-          fs4.rmdirSync(path5.join(this.lock, "recovery"));
+          fs5.rmdirSync(path6.join(this.lock, "recovery"));
           throw new NativeDeliveryError("CONFLICT", "Worktree ownership changed");
         }
       } else
@@ -2024,17 +2650,17 @@ var NativeDelivery = class {
     let published = false;
     try {
       atomicJSON(this.filename(owner), state);
-      atomicJSON(path5.join(this.lock, "owner.json"), owner, () => {
+      atomicJSON(path6.join(this.lock, "owner.json"), owner, () => {
         published = true;
         this.owner = owner;
       });
     } catch (error) {
       if (!replacing && !published)
-        fs4.rmSync(this.lock, { recursive: true, force: true });
+        fs5.rmSync(this.lock, { recursive: true, force: true });
       throw new NativeDeliveryError("STORAGE_ERROR", `Cannot publish native run: ${String(error)}`);
     } finally {
       if (replacing)
-        fs4.rmdirSync(path5.join(this.lock, "recovery"));
+        fs5.rmdirSync(path6.join(this.lock, "recovery"));
     }
     return this.view(state);
   }
@@ -2053,7 +2679,7 @@ var NativeDelivery = class {
       throw new NativeDeliveryError("KNOWLEDGE_DISABLED", "Enable knowledge.mode suggest in an explicitly approved native policy");
     }
     return {
-      source: { runId: state.id, evidenceDir: path5.relative(this.root, state.evidenceRoot) },
+      source: { runId: state.id, evidenceDir: path6.relative(this.root, state.evidenceRoot) },
       policy: state.policy
     };
   }
@@ -2112,14 +2738,23 @@ var NativeDelivery = class {
         requireString(action.content, "plan");
         if (action.advisoryNotes !== void 0)
           requireString(action.advisoryNotes, "plan advisoryNotes");
-        const context = state.taste ? { tasteDigest: state.taste.digest } : {};
+        if (state.playbook) {
+          const missing = checkPlanSections(action.content, state.playbook.requiredPlanSections);
+          if (missing.length > 0) {
+            throw new NativeDeliveryError("PLAN_INCOMPLETE", `Plan for playbook "${state.playbook.id}" is missing required non-empty sections: ${missing.map((s) => `## ${s}`).join(", ")}`, "Add non-empty ## headings for each required playbook section and resubmit cronus_plan");
+          }
+        }
+        const context = {
+          ...state.taste ? { tasteDigest: state.taste.digest } : {},
+          ...state.playbook ? { playbookDigest: state.playbook.digest } : {}
+        };
         state.plan = {
           artifact: this.artifact(state, "plan", {
             content: action.content,
             ...action.advisoryNotes !== void 0 ? { advisoryNotes: action.advisoryNotes } : {},
             ...context
           }),
-          digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest),
+          digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest, state.playbook?.digest),
           approved: false,
           ...context
         };
@@ -2161,13 +2796,14 @@ var NativeDelivery = class {
           root: state.root,
           level: state.level,
           ...state.taste ? { tasteDigest: state.taste.digest } : {},
+          ...state.playbook ? { playbookDigest: state.playbook.digest } : {},
           requirementDigest: state.requirementDigest,
           inputDigest: currentDigest,
           achieved: state.level === "L1" ? "local_verified" : "review_completed",
           criteria: status.criteria,
           checks: state.checks.map((check) => {
-            const { artifactDigest: _artifactDigest, ...record2 } = check;
-            return record2;
+            const { artifactDigest: _artifactDigest, ...record3 } = check;
+            return record3;
           }),
           reviews: state.reviews,
           activation: state.activation,
@@ -2190,6 +2826,10 @@ var NativeDelivery = class {
       throw new NativeDeliveryError("NO_PLAN", "Submit a plan before approving it");
     state.plan.approved = true;
     this.decision(state, "approve-plan", tasteSubject(state, "approve-plan"));
+    if (state.playbook) {
+      state.consecutiveVerifyFailures = 0;
+      state.verifyWaveFailed = false;
+    }
     state.stage = "implement";
     state.outcome = "active";
     delete state.blocker;
@@ -2229,6 +2869,8 @@ var NativeDelivery = class {
     }
     state.stage = "verify";
     state.outcome = "active";
+    if (state.playbook)
+      state.verifyWaveFailed = false;
     state.checks = state.policy.checks.map((c) => ({ id: c.id, status: "pending" }));
     state.reviews = [];
     delete state.verifiedInputDigest;
@@ -2250,7 +2892,7 @@ var NativeDelivery = class {
       return "Unclassified tool cannot run inside a managed Cronus run";
     if (!activationReady(state.activation) && action.kind !== "read") {
       const activation = state.activation;
-      if (action.kind === "shell" && activation && state.outcome === "active" && (!action.cwd || fs4.realpathSync(action.cwd) === this.root) && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
+      if (action.kind === "shell" && activation && state.outcome === "active" && (!action.cwd || fs5.realpathSync(action.cwd) === this.root) && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
         const guard = activation.probes[0];
         const inventory = activation.probes[1];
         if (guard.status === "pending" && action.command === guard.command) {
@@ -2264,7 +2906,7 @@ var NativeDelivery = class {
     if (action.kind === "shell") {
       if (this.checkDigest(state.policy) !== state.approvedCheckDigest)
         return "Check executable inputs changed; renewed human approval required";
-      if (action.cwd && fs4.realpathSync(action.cwd) !== this.root)
+      if (action.cwd && fs5.realpathSync(action.cwd) !== this.root)
         return "Checks must run at the canonical worktree root";
       const approved = state.outcome === "active" && state.stage === "verify" && state.checks.some((c) => c.status === "pending" && state.policy.checks.some((p) => p.id === c.id && p.command === action.command));
       return approved ? void 0 : "Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools";
@@ -2274,13 +2916,13 @@ var NativeDelivery = class {
     const protectedPaths = [".git", ".cronus-evidence", ".env", ...state.policy.protectedPaths ?? []].map((p) => scopedPath(this.root, p));
     protectedPaths.push(state.evidenceRoot);
     for (const target of action.paths) {
-      const absolute = path5.isAbsolute(target) ? target : path5.resolve(this.root, target);
+      const absolute = path6.isAbsolute(target) ? target : path6.resolve(this.root, target);
       if (action.kind === "read" && absolute === this.root) {
         if (action.recursive)
           return "Content search overlaps protected Cronus/repository metadata; choose a narrower path";
         continue;
       }
-      const resolved = scopedPath(this.root, path5.relative(this.root, absolute));
+      const resolved = scopedPath(this.root, path6.relative(this.root, absolute));
       if (protectedPaths.some((p) => within(p, resolved) || action.kind === "read" && action.recursive === true && within(resolved, p))) {
         return "Tool targets protected Cronus/repository metadata";
       }
@@ -2306,7 +2948,7 @@ var NativeDelivery = class {
     }
     if (!activationReady(state.activation) && state.activation) {
       this.reconciled(state);
-      if (fs4.realpathSync(cwd) !== this.root || state.outcome !== "active" || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest)
+      if (fs5.realpathSync(cwd) !== this.root || state.outcome !== "active" || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest)
         return false;
       if (state.activation.probes.some((p) => p.invocationId === invocationId)) {
         throw new NativeDeliveryError("DUPLICATE_INVOCATION", "Activation invocation was already claimed");
@@ -2320,7 +2962,7 @@ var NativeDelivery = class {
       this.save(state);
       return true;
     }
-    if (fs4.realpathSync(cwd) !== this.root || state.stage !== "verify" || state.outcome !== "active")
+    if (fs5.realpathSync(cwd) !== this.root || state.stage !== "verify" || state.outcome !== "active")
       return false;
     if (this.executionRecords(state).some((c) => c.invocationId === invocationId)) {
       throw new NativeDeliveryError("DUPLICATE_INVOCATION", "A native invocation may be claimed only once");
@@ -2345,7 +2987,7 @@ var NativeDelivery = class {
       return this.observeActivation(state, probe, observation);
     const check = state.checks.find((c) => c.invocationId === observation.invocationId);
     const definition = state.policy.checks.find((c) => c.id === check?.id);
-    if (!check || !definition || definition.command !== observation.command || fs4.realpathSync(observation.cwd) !== this.root) {
+    if (!check || !definition || definition.command !== observation.command || fs5.realpathSync(observation.cwd) !== this.root) {
       throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native check invocation");
     }
     if (check.status !== "running")
@@ -2380,12 +3022,33 @@ var NativeDelivery = class {
       state.blocker = check.reason;
     } else if (!observation.passed) {
       check.status = "failed";
-      state.outcome = "failed";
-      state.blocker = `Check ${check.id} failed (${definition.command})`;
+      if (state.playbook) {
+        if (!state.verifyWaveFailed) {
+          state.verifyWaveFailed = true;
+          state.consecutiveVerifyFailures = (state.consecutiveVerifyFailures ?? 0) + 1;
+        }
+        const limit = state.playbook.maxConsecutiveVerifyFailures;
+        if (limit !== void 0 && (state.consecutiveVerifyFailures ?? 0) >= limit) {
+          state.stage = "plan";
+          state.outcome = "blocked";
+          delete state.plan;
+          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan and obtain human /cronus approve`;
+        } else {
+          state.outcome = "failed";
+          state.blocker = `Check ${check.id} failed (${definition.command})`;
+        }
+      } else {
+        state.outcome = "failed";
+        state.blocker = `Check ${check.id} failed (${definition.command})`;
+      }
     } else {
       check.status = "passed";
       if (state.checks.every((c) => c.status === "passed" && c.inputDigest === currentDigest)) {
         state.verifiedInputDigest = currentDigest;
+        if (state.playbook) {
+          state.consecutiveVerifyFailures = 0;
+          state.verifyWaveFailed = false;
+        }
         state.stage = state.level === "L2" ? "review" : "finalize";
       }
     }
@@ -2394,7 +3057,7 @@ var NativeDelivery = class {
   }
   observeActivation(state, probe, observation) {
     const activation = state.activation;
-    if (probe.command !== observation.command || fs4.realpathSync(observation.cwd) !== this.root) {
+    if (probe.command !== observation.command || fs5.realpathSync(observation.cwd) !== this.root) {
       throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native activation invocation");
     }
     if (probe.status !== "running")
@@ -2413,7 +3076,7 @@ var NativeDelivery = class {
     const capability = activation.capabilities.find((c) => c.name === (probe.id === "activation-guard" ? "blocking-guard" : "native-shell"));
     if (state.outcome === "cancelling" || observation.cancelled) {
       probe.status = "cancelled";
-      state.outcome = this.executionRecords(state).some((record2) => record2.status === "running") ? "cancelling" : "cancelled";
+      state.outcome = this.executionRecords(state).some((record3) => record3.status === "running") ? "cancelling" : "cancelled";
     } else if (inputDigest(this.root, state.policy) !== probe.inputDigest || fileDigest(scopedPath(this.root, state.policy.requirements)) !== state.requirementDigest || state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
       probe.status = "unverified";
       probe.reason = "Approved inputs changed during native activation; cancel and start a new baseline";
@@ -2492,16 +3155,18 @@ var NativeDelivery = class {
         "inputDigest",
         "runId",
         "tasteDigest",
+        "playbookDigest",
         "revision"
       ].includes(key))) {
         throw new NativeDeliveryError("INVALID_REVIEW", "Unsupported review result fields");
       }
       if (state.level !== "L2" || state.stage !== "review" || state.verifiedInputDigest !== currentDigest || review.inputDigest !== currentDigest)
         throw new NativeDeliveryError("STALE_REVIEW", "Review requires current completed verification");
-      if (state.taste && (review.runId !== state.id || review.tasteDigest !== state.taste.digest || review.revision !== expectedRevision)) {
-        throw new NativeDeliveryError("STALE_REVIEW", "Review requires submitted current runId, tasteDigest and revision");
-      }
-      if (!state.taste && (review.tasteDigest !== void 0 || review.runId !== void 0 && review.runId !== state.id || review.revision !== void 0 && review.revision !== expectedRevision)) {
+      if (state.taste || state.playbook) {
+        if (review.runId !== state.id || review.revision !== expectedRevision || (state.taste ? review.tasteDigest !== state.taste.digest : review.tasteDigest !== void 0) || (state.playbook ? review.playbookDigest !== state.playbook.digest : review.playbookDigest !== void 0)) {
+          throw new NativeDeliveryError("STALE_REVIEW", "Review requires submitted current runId, context digest(s) and revision");
+        }
+      } else if (review.tasteDigest !== void 0 || review.playbookDigest !== void 0 || review.runId !== void 0 && review.runId !== state.id || review.revision !== void 0 && review.revision !== expectedRevision) {
         throw new NativeDeliveryError("STALE_REVIEW", "Review run/context/revision does not match");
       }
       enumeration2(review.dimension, ["requirement", "correctness", "security"], "dimension");
@@ -2545,13 +3210,13 @@ var NativeDelivery = class {
     }
     const owner = this.activeOwner();
     owner.released = true;
-    atomicJSON(path5.join(this.lock, "owner.json"), owner);
+    atomicJSON(path6.join(this.lock, "owner.json"), owner);
     this.owner = void 0;
   }
   resume(expectedRevision, association) {
-    const recoveryLock = path5.join(this.lock, "recovery");
+    const recoveryLock = path6.join(this.lock, "recovery");
     try {
-      fs4.mkdirSync(recoveryLock);
+      fs5.mkdirSync(recoveryLock);
     } catch (error) {
       if (isRecord(error) && error.code === "EEXIST")
         throw new NativeDeliveryError("CONFLICT", "Another recovery is in progress");
@@ -2585,7 +3250,7 @@ var NativeDelivery = class {
       owner.token = this.token;
       owner.pid = process.pid;
       owner.released = false;
-      atomicJSON(path5.join(this.lock, "owner.json"), owner);
+      atomicJSON(path6.join(this.lock, "owner.json"), owner);
       this.owner = owner;
       for (const check of this.executionRecords(state)) {
         if (check.status === "running") {
@@ -2613,12 +3278,14 @@ var NativeDelivery = class {
       }
       delete state.verifiedInputDigest;
       state.reviews = [];
-      if (state.taste)
+      if (state.taste || state.playbook)
         state.checks = [];
+      if (state.playbook)
+        state.verifyWaveFailed = false;
       this.save(state);
       return this.view(state);
     } finally {
-      fs4.rmdirSync(recoveryLock);
+      fs5.rmdirSync(recoveryLock);
     }
   }
   reconcile(expectedRevision) {
@@ -2662,7 +3329,7 @@ var NativeDelivery = class {
         }
         new KnowledgeStore(this.root).source({
           runId: state.id,
-          evidenceDir: path5.relative(this.root, state.evidenceRoot)
+          evidenceDir: path6.relative(this.root, state.evidenceRoot)
         });
       } catch (error) {
         if (!(error instanceof NativeDeliveryError) && !(isRecord(error) && ["ENOENT", "ENOTDIR"].includes(String(error.code))))
@@ -2706,8 +3373,15 @@ var NativeDelivery = class {
           next.push(`Run native shell at ${state.root}: ${probe.command}`);
       }
     } else if (activationReady(state.activation) && !terminal) {
-      if (state.stage === "plan")
-        next.push(state.plan ? `Human: /cronus approve ${state.revision} after reviewing the plan artifact` : "Submit a scoped plan with cronus_plan");
+      if (state.stage === "plan") {
+        if (state.plan) {
+          next.push(`Human: /cronus approve ${state.revision} after reviewing the plan artifact`);
+        } else if (state.playbook) {
+          next.push(`Submit a scoped plan with cronus_plan including required sections: ${state.playbook.requiredPlanSections.map((s) => `## ${s}`).join(", ")}`);
+        } else {
+          next.push("Submit a scoped plan with cronus_plan");
+        }
+      }
       if (state.stage === "implement")
         next.push("Implement using authorized native tools, then cronus_implemented");
       if (state.stage === "verify") {
@@ -2743,12 +3417,14 @@ var NativeDelivery = class {
       criteria,
       next,
       ...state.taste ? { taste: state.taste } : {},
+      ...state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0) } : {},
       ...state.stage === "review" ? {
         reviewRequest: {
           runId: state.id,
           revision: state.revision,
           inputDigest: currentDigest,
-          ...state.taste ? { tasteDigest: state.taste.digest } : {}
+          ...state.taste ? { tasteDigest: state.taste.digest } : {},
+          ...state.playbook ? { playbookDigest: state.playbook.digest } : {}
         }
       } : {},
       ...totalDurationMs > 0 ? { totalDurationMs } : {},
@@ -2769,21 +3445,25 @@ var NATIVE_WORKFLOW = `Cronus managed delivery:
 2. Read cronus_status and complete its exact native activation probes before any
    edit or plan: the harmless guard probe must be denied; the Git inventory
    command must return real native evidence. Native permissions still apply.
-   Refresh cronus_status: taste, when present, is frozen advisory context for
-   design, implementation, testing and delivery, never check/permission authority.
-   Submit factual scoped plan content with cronus_plan; put preference discussion
-   in separate advisoryNotes, never promote it into functional evidence.
+   Refresh cronus_status: playbook, when present, freezes stage guidance plus
+   enforced minLevel, required ## plan sections and verify-failure stop rules;
+   taste, when present, is frozen advisory context for design, implementation,
+   testing and delivery, never check/permission authority. Submit factual scoped
+   plan content with cronus_plan (including all playbook requiredPlanSections);
+   put preference discussion in separate advisoryNotes, never functional evidence.
 3. Wait for human /cronus approve <revision>. Implement with scoped native file tools.
 4. Call cronus_implemented, then cronus_verify. Run each exact requested command
    through the host's normal shell tool at the worktree root. Native result
-   events, not submitted PASS text, provide verification evidence.
+   events, not submitted PASS text, provide verification evidence. Repeated
+   failed verify waves trigger the playbook stop rule back to plan + human approval.
 5. L2 needs current human or independent-context requirement, correctness and
    security reviews. Missing reviews remain unverified. Independent handoff must
-   supply current cronus_status.reviewRequest {runId,revision,inputDigest,tasteDigest}
-   and full taste snapshot to reviewer. Submit result {dimension,passed,notes,
-   reviewer,provenance:"independent-context",runId,revision,inputDigest,tasteDigest}
-   through independent review bridge, not human review syntax. Taste digest proves
-   supplied approved context, not subjective compliance. Never stamp unrelated results.
+   supply current cronus_status.reviewRequest {runId,revision,inputDigest,tasteDigest,
+   playbookDigest} and active playbook/taste context to reviewer. Submit result
+   {dimension,passed,notes,reviewer,provenance:"independent-context",runId,
+   revision,inputDigest,tasteDigest,playbookDigest} through independent review
+   bridge, not human review syntax. Digests prove supplied approved context, not
+   subjective compliance. Never stamp unrelated results.
 6. Call cronus_finalize. Report completed only if its structured success=true.
 Use current revision from cronus_status for every transition. Changed executable
 inputs require human /cronus approve-checks. Explain blockers and wait for the
@@ -2916,8 +3596,8 @@ var NativeSession = class {
           }
         }
         const status = kernel.status();
-        if (status.taste && provenance !== "human") {
-          throw new NativeDeliveryError("INVALID_REVIEW", "Independent taste reviews require the result bridge with submitted runId, tasteDigest, inputDigest and revision");
+        if ((status.taste || status.playbook) && provenance !== "human") {
+          throw new NativeDeliveryError("INVALID_REVIEW", "Independent context-bound reviews require the result bridge with submitted runId, context digest(s), inputDigest and revision");
         }
         return this.owned().recordReview({
           dimension,
@@ -2926,7 +3606,9 @@ var NativeSession = class {
           reviewer,
           provenance,
           inputDigest: requireString(status.inputDigest, "inputDigest"),
-          ...status.taste ? { runId: status.runId, tasteDigest: status.taste.digest, revision: status.revision } : {}
+          ...status.taste || status.playbook ? { runId: status.runId, revision: status.revision } : {},
+          ...status.taste ? { tasteDigest: status.taste.digest } : {},
+          ...status.playbook ? { playbookDigest: status.playbook.digest } : {}
         }, this.commandRevision(args[2]));
       }
       case "cancel":
@@ -3173,13 +3855,13 @@ var NativeSession = class {
 };
 
 // packages/cronus-core/dist/native/tools.js
-import fs5 from "node:fs";
-import path6 from "node:path";
+import fs6 from "node:fs";
+import path7 from "node:path";
 function nativeToolAction(name, value, directory) {
   if (name === KNOWLEDGE_TOOL.name || NATIVE_TOOLS.some((tool) => tool.name === name))
     return { kind: "cronus" };
   const args = isRecord(value) ? value : {};
-  const cwd = typeof args.workdir === "string" ? path6.resolve(directory, args.workdir) : directory;
+  const cwd = typeof args.workdir === "string" ? path7.resolve(directory, args.workdir) : directory;
   if (name === "bash")
     return {
       kind: "shell",
@@ -3187,12 +3869,12 @@ function nativeToolAction(name, value, directory) {
       ...typeof args.command === "string" ? { command: args.command } : {}
     };
   const inputPath = args.path ?? args.filePath ?? args.file_path ?? args.file;
-  const canonicalDirectory = fs5.realpathSync(directory);
+  const canonicalDirectory = fs6.realpathSync(directory);
   const normalize = (filename) => {
-    if (!path6.isAbsolute(filename))
-      return path6.resolve(canonicalDirectory, filename);
-    if (filename === directory || filename.startsWith(directory + path6.sep)) {
-      return path6.resolve(canonicalDirectory, path6.relative(directory, filename));
+    if (!path7.isAbsolute(filename))
+      return path7.resolve(canonicalDirectory, filename);
+    if (filename === directory || filename.startsWith(directory + path7.sep)) {
+      return path7.resolve(canonicalDirectory, path7.relative(directory, filename));
     }
     return filename;
   };
@@ -3331,7 +4013,7 @@ async function main() {
   const session = await joinSession({ tools: extension.tools, hooks: extension.hooks });
   extension.attachSession(session);
 }
-var invokedByHost = process.env.EXTENSION_PATH !== void 0 && fileURLToPath(import.meta.url) === path7.resolve(process.env.EXTENSION_PATH);
+var invokedByHost = process.env.EXTENSION_PATH !== void 0 && fileURLToPath(import.meta.url) === path8.resolve(process.env.EXTENSION_PATH);
 if (invokedByHost) void main();
 export {
   createCronusExtension as default
