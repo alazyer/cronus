@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createCronusKernel } from '../src/kernel.js'
 import { AdversarialReviewEngine } from '../src/adversarial-review.js'
 import { Gate2Result } from '../src/delivery-pipeline.js'
@@ -7,6 +7,53 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 describe('Cronus Adversarial Review Engine', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each(['subagents', 'hybrid'] as const)(
+    'blocks %s review when a required reviewer is unavailable',
+    async mode => {
+      const kernel = await createCronusKernel()
+      vi.spyOn(kernel.llm, 'chat').mockRejectedValue(new Error('Reviewer unavailable'))
+      const verdict = await new AdversarialReviewEngine(kernel).reviewCode(process.cwd(), {
+        branch: 'fixture', commitSha: 'fixture', files: [], rawDiff: '',
+        totalInsertions: 0, totalDeletions: 0
+      }, [], { mode })
+      expect(verdict.passed).toBe(false)
+      expect(verdict.hasBlockers).toBe(true)
+      expect(Object.values(verdict.agentVerdicts ?? {}).every(angle => !angle.passed)).toBe(true)
+    }
+  )
+
+  it.each([
+    'not JSON', '{}', '{"passed":true,"findings":[]}',
+    '{"passed":true,"summary":"Approved","findings":[null]}',
+    '{"passed":true,"summary":"Approved","findings":[{"severity":"invalid","message":"Unknown"}]}'
+  ])('blocks malformed required review response %s', async content => {
+    const kernel = await createCronusKernel()
+    vi.spyOn(kernel.llm, 'chat').mockResolvedValue({
+      content, model: 'fixture', provider: 'fixture', durationMs: 1
+    })
+    const verdict = await new AdversarialReviewEngine(kernel).reviewCode(process.cwd(), {
+      branch: 'fixture', commitSha: 'fixture', files: [], rawDiff: '',
+      totalInsertions: 0, totalDeletions: 0
+    }, [], { mode: 'subagents' })
+    expect(verdict.passed).toBe(false)
+    expect(verdict.hasBlockers).toBe(true)
+  })
+
+  it('honors a negative required reviewer verdict without blocker findings', async () => {
+    const kernel = await createCronusKernel()
+    vi.spyOn(kernel.llm, 'chat').mockResolvedValue({
+      content: JSON.stringify({ passed: false, summary: 'Not approved', findings: [] }),
+      model: 'fixture', provider: 'fixture', durationMs: 1
+    })
+    const verdict = await new AdversarialReviewEngine(kernel).reviewCode(process.cwd(), {
+      branch: 'fixture', commitSha: 'fixture', files: [], rawDiff: '',
+      totalInsertions: 0, totalDeletions: 0
+    }, [], { mode: 'subagents' })
+    expect(verdict.passed).toBe(false)
+    expect(Object.values(verdict.agentVerdicts ?? {}).every(angle => !angle.passed)).toBe(true)
+  })
   it('performs plan review and flags unmapped acceptance criteria', async () => {
     const kernel = await createCronusKernel()
     const engine = new AdversarialReviewEngine(kernel)

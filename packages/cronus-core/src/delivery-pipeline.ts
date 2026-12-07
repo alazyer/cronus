@@ -324,14 +324,10 @@ export class DeliveryPipeline {
     }
 
     let hookInstalled = false
-    try {
-      const gitDir = path.join(targetDir, '.git')
-      if (fs.existsSync(gitDir)) {
-        const hookRes = GitHookManager.installHook(targetDir, 'pre-push')
-        hookInstalled = hookRes.success
-      }
-    } catch {
-      // ignore
+    const gitDir = path.join(targetDir, '.git')
+    if (fs.existsSync(gitDir)) {
+      const hookRes = GitHookManager.installHook(targetDir, 'pre-push')
+      hookInstalled = hookRes.success
     }
 
     return {

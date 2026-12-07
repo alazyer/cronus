@@ -27,7 +27,26 @@ export class GitHookManager {
     const hooksDir = this.getHooksDir(targetDir)
     const hookPath = path.join(hooksDir, hookType)
 
-    const hookContent = `#!/bin/sh
+    const hookContent = this.hookContent(hookType)
+    const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
+    if (existing) {
+      if (!existing.isFile() || fs.readFileSync(hookPath, 'utf8') !== hookContent) {
+        throw new Error(`[Cronus Hook] Refusing to overwrite a non-owned or modified hook: ${hookPath}`)
+      }
+    } else {
+      fs.writeFileSync(hookPath, hookContent, { flag: 'wx', mode: 0o755 })
+    }
+    fs.chmodSync(hookPath, 0o755)
+
+    return {
+      success: true,
+      hookPath,
+      message: `Installed ${hookType} hook successfully at ${path.relative(targetDir, hookPath)}`
+    }
+  }
+
+  private static hookContent(hookType: 'pre-push' | 'pre-commit'): string {
+    return `#!/bin/sh
 # Cronus SDLC Quality Gate Hook
 echo "🛡️  [Cronus Guard] Executing Gate 4 self-verification before ${hookType}..."
 
@@ -51,14 +70,6 @@ echo "✅ [Cronus Quality Gate] All verification checks passed clean."
 exit 0
 `
 
-    fs.writeFileSync(hookPath, hookContent, 'utf-8')
-    fs.chmodSync(hookPath, 0o755)
-
-    return {
-      success: true,
-      hookPath,
-      message: `Installed ${hookType} hook successfully at ${path.relative(targetDir, hookPath)}`
-    }
   }
 
   static uninstallHook(
@@ -68,7 +79,11 @@ exit 0
     const hooksDir = this.getHooksDir(targetDir)
     const hookPath = path.join(hooksDir, hookType)
 
-    if (fs.existsSync(hookPath)) {
+    const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
+    if (existing) {
+      if (!existing.isFile() || fs.readFileSync(hookPath, 'utf8') !== this.hookContent(hookType)) {
+        throw new Error(`[Cronus Hook] Refusing to remove a non-owned or modified hook: ${hookPath}`)
+      }
       fs.unlinkSync(hookPath)
       return {
         success: true,
@@ -90,7 +105,8 @@ exit 0
   ): boolean {
     try {
       const hookPath = path.join(targetDir, '.git', 'hooks', hookType)
-      return fs.existsSync(hookPath) && fs.readFileSync(hookPath, 'utf-8').includes('cronus verify')
+      return fs.lstatSync(hookPath, { throwIfNoEntry: false })?.isFile() === true &&
+        fs.readFileSync(hookPath, 'utf8') === this.hookContent(hookType)
     } catch {
       return false
     }

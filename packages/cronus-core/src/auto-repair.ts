@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { VerificationReport } from '@cronus/self-verifier'
+import { productInputPath } from './native/storage.js'
 import {
   StateMachine,
   AutoRepairLifecycleState,
@@ -82,7 +83,8 @@ export class AutoRepairEngine {
    * Executes the auto-repair loop until verification passes or maxRetries is reached.
    */
   async repair(options: AutoRepairOptions = {}): Promise<AutoRepairResult> {
-    const targetDir = options.targetDir ?? process.cwd()
+    const configuredRoot = path.resolve(options.targetDir ?? process.cwd())
+    const targetDir = fs.realpathSync(configuredRoot)
     const maxRetries = options.maxRetries ?? 3
     const notify = options.onIteration ?? ((iter, msg) => console.log(`🔧 [Repair Loop ${iter}] ${msg}`))
 
@@ -131,15 +133,15 @@ export class AutoRepairEngine {
         // Read current file contents
         const fileContexts: { path: string; content: string }[] = []
         for (const relPath of candidateFiles) {
-          const absPath = path.isAbsolute(relPath) ? relPath : path.resolve(targetDir, relPath)
+          const relative = path.isAbsolute(relPath)
+            ? path.relative(relPath.startsWith(`${configuredRoot}${path.sep}`) ? configuredRoot : targetDir, relPath)
+            : relPath
+          const absPath = productInputPath(targetDir, relative)
+          this.ctx.guard.assertSafePath(absPath)
           if (fs.existsSync(absPath)) {
-            try {
-              const content = fs.readFileSync(absPath, 'utf-8')
-              const displayPath = path.relative(targetDir, absPath)
-              fileContexts.push({ path: displayPath, content })
-            } catch {
-              // ignore unreadable file
-            }
+            const content = fs.readFileSync(absPath, 'utf-8')
+            const displayPath = path.relative(targetDir, absPath)
+            fileContexts.push({ path: displayPath, content })
           }
         }
 
@@ -171,26 +173,18 @@ export class AutoRepairEngine {
           patchedFiles: Array.from(new Set([...modifiedFilesSet, ...repairs.map(r => r.relativePath)]))
         })
 
-        // Apply repairs under Gate 3 guard protection
-        for (const repair of repairs) {
-          const absPath = path.isAbsolute(repair.relativePath)
-            ? repair.relativePath
-            : path.resolve(targetDir, repair.relativePath)
-
-          // Gate 3 Path Protection
-          if (this.ctx.guard.isProtectedPath(absPath)) {
-            this.stateMachine.transition('aborted', `AutoRepair aborted: LLM attempted to write to protected path ${absPath}`)
-            throw new Error(`AutoRepair aborted: LLM attempted to write to protected path ${absPath}`)
-          }
-
-          // Gate 3 Secret Check
+        const validatedRepairs = repairs.map(repair => {
+          const absPath = productInputPath(targetDir, repair.relativePath)
+          this.ctx.guard.assertSafePath(absPath)
           if (this.ctx.guard.containsSecrets(repair.content)) {
-            this.stateMachine.transition('aborted', 'AutoRepair aborted: LLM output contained secret credentials')
             throw new Error(`AutoRepair aborted: LLM output contained secret credentials`)
           }
+          return { ...repair, absPath }
+        })
 
-          fs.mkdirSync(path.dirname(absPath), { recursive: true })
-          fs.writeFileSync(absPath, repair.content, 'utf-8')
+        for (const repair of validatedRepairs) {
+          fs.mkdirSync(path.dirname(repair.absPath), { recursive: true })
+          fs.writeFileSync(repair.absPath, repair.content, 'utf-8')
           modifiedFilesSet.add(repair.relativePath)
           notify(iter, `Applied surgical patch to: ${repair.relativePath}`)
         }

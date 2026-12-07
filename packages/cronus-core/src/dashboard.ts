@@ -20,12 +20,29 @@ export class CronusDashboardServer {
   async start(port: number = 3030): Promise<{ port: number; url: string; close: () => Promise<void> }> {
     return new Promise((resolve, reject) => {
       this.server = http.createServer(async (req, res) => {
-        const url = new URL(req.url ?? '/', `http://localhost:${port}`)
-
-        // CORS headers
-        res.setHeader('Access-Control-Allow-Origin', '*')
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+        const address = this.server?.address()
+        const actualPort = address && typeof address !== 'string' ? address.port : port
+        const host = req.headers.host
+        if (!host || ![`127.0.0.1:${actualPort}`, `localhost:${actualPort}`].includes(host) ||
+            (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) ||
+            req.headers['sec-fetch-site'] === 'cross-site') {
+          res.writeHead(403, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Dashboard requests must use a local host and matching origin' }))
+          return
+        }
+        let url: URL
+        try {
+          url = new URL(req.url ?? '/', `http://${host}`)
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Invalid dashboard request URL' }))
+          return
+        }
+        if (url.origin !== `http://${host}`) {
+          res.writeHead(403, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Dashboard request URL must match the local host' }))
+          return
+        }
 
         if (req.method === 'OPTIONS') {
           res.statusCode = 204
@@ -97,9 +114,9 @@ export class CronusDashboardServer {
 
       this.server.on('error', reject)
 
-      this.server.listen(port, () => {
+      this.server.listen(port, '127.0.0.1', () => {
         const actualPort = (this.server?.address() as { port: number })?.port ?? port
-        const serverUrl = `http://localhost:${actualPort}`
+        const serverUrl = `http://127.0.0.1:${actualPort}`
         resolve({
           port: actualPort,
           url: serverUrl,

@@ -4,6 +4,7 @@ import { CronusKernelContext } from './kernel.js'
 import { Gate2Result } from './delivery-pipeline.js'
 import { GitDiffSnapshot } from '@cronus/evidence'
 import type { NativeReview, ReviewDimension } from './native/contracts.js'
+import { isRecord } from './native/contracts.js'
 
 export type ReviewAngle = 'requirement' | 'correctness' | 'security'
 export type ReviewFindingSeverity = 'blocker' | 'warning' | 'info'
@@ -253,7 +254,9 @@ export class AdversarialReviewEngine {
     }
 
     const hasBlockers = findings.some(f => f.severity === 'blocker')
-    const passed = !hasBlockers
+    const passed = !hasBlockers && (
+      mode === 'heuristic' || anglesEvaluated.every(angle => agentVerdicts[angle]?.passed === true)
+    )
 
     const summaryMarkdown = this.formatReviewSummary(mode, passed, findings, agentVerdicts)
 
@@ -325,13 +328,13 @@ export class AdversarialReviewEngine {
     } catch (err) {
       return {
         angle,
-        passed: true,
+        passed: false,
         model,
         summary: `Subagent evaluation encountered error: ${String(err)}`,
         findings: [
           {
             angle,
-            severity: 'warning',
+            severity: 'blocker',
             message: `Independent reviewer execution error: ${String(err)}`,
             source: 'subagent',
             model
@@ -392,19 +395,27 @@ export class AdversarialReviewEngine {
         const braceMatch = rawContent.match(/\{[\s\S]*\}/)
         if (braceMatch) jsonStr = braceMatch[0]
       }
-      const parsed = JSON.parse(jsonStr)
-      let passed = typeof parsed.passed === 'boolean' ? parsed.passed : true
-      const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : []
-      const findings: CodeReviewFinding[] = rawFindings.map((f: any) => {
-        const severity: ReviewFindingSeverity = (f.severity === 'blocker' || f.severity === 'warning' || f.severity === 'info')
-          ? f.severity
-          : 'warning'
+      const parsed: unknown = JSON.parse(jsonStr)
+      if (!isRecord(parsed) || typeof parsed.passed !== 'boolean' ||
+          typeof parsed.summary !== 'string' || !parsed.summary.trim() ||
+          !Array.isArray(parsed.findings)) {
+        throw new Error('Invalid reviewer response')
+      }
+      let passed = parsed.passed
+      const findings: CodeReviewFinding[] = parsed.findings.map((f: unknown) => {
+        if (!isRecord(f) ||
+            (f.severity !== 'blocker' && f.severity !== 'warning' && f.severity !== 'info') ||
+            typeof f.message !== 'string' || !f.message.trim() ||
+            (f.file !== undefined && typeof f.file !== 'string') ||
+            (f.evidence !== undefined && typeof f.evidence !== 'string')) {
+          throw new Error('Invalid reviewer finding')
+        }
         return {
           angle,
-          severity,
-          file: typeof f.file === 'string' ? f.file : undefined,
-          message: typeof f.message === 'string' ? f.message : String(f),
-          evidence: typeof f.evidence === 'string' ? f.evidence : undefined,
+          severity: f.severity,
+          file: f.file,
+          message: f.message,
+          evidence: f.evidence,
           source: 'subagent' as const,
           model
         }
@@ -414,22 +425,23 @@ export class AdversarialReviewEngine {
         passed = false
       }
 
-      const summary = typeof parsed.summary === 'string' && parsed.summary.trim()
-        ? parsed.summary.trim()
-        : (passed ? `No ${angle} issues identified` : `${angle} blockers detected`)
+      const summary = parsed.summary.trim()
+      if (!passed && !findings.some(f => f.severity === 'blocker')) {
+        findings.push({ angle, severity: 'blocker', message: summary, source: 'subagent', model })
+      }
 
       return { angle, passed, model, summary, findings }
     } catch {
       return {
         angle,
-        passed: true,
+        passed: false,
         model,
-        summary: `Subagent ${angle} completed (non-JSON response)`,
+        summary: `Subagent ${angle} returned an invalid review response`,
         findings: [
           {
             angle,
-            severity: 'info',
-            message: `Subagent response parsing note: raw output was not structured JSON`,
+            severity: 'blocker',
+            message: 'Required reviewer response was malformed or incomplete',
             source: 'subagent',
             model
           }
