@@ -5,6 +5,7 @@ import { Gate2Result } from './delivery-pipeline.js'
 import { GitDiffSnapshot } from '@cronus/evidence'
 import type { NativeReview, ReviewDimension } from './native/contracts.js'
 import { isRecord } from './native/contracts.js'
+import { formatTasteContext, type TasteSnapshot } from './taste.js'
 
 export type ReviewAngle = 'requirement' | 'correctness' | 'security'
 export type ReviewFindingSeverity = 'blocker' | 'warning' | 'info'
@@ -61,6 +62,7 @@ export interface CodeReviewOptions {
   models?: SubagentModelConfig
   goal?: string
   maxDiffLength?: number
+  taste?: TasteSnapshot
 }
 
 export const ADVERSARIAL_SUBAGENT_PROMPTS: Record<ReviewAngle, string> = {
@@ -139,7 +141,8 @@ export class AdversarialReviewEngine {
   reviewPlan(
     plan: Gate2Result,
     goal: string,
-    acceptanceCriteria: string[] = []
+    acceptanceCriteria: string[] = [],
+    taste?: TasteSnapshot
   ): PlanReviewResult {
     const critiques: PlanCritique[] = []
 
@@ -200,6 +203,7 @@ export class AdversarialReviewEngine {
         summaryParts.push(`  *Suggestion:* ${c.suggestion}`)
       }
     }
+    if (taste) summaryParts.push(formatTasteContext(taste))
 
     return {
       approved,
@@ -258,7 +262,10 @@ export class AdversarialReviewEngine {
       mode === 'heuristic' || anglesEvaluated.every(angle => agentVerdicts[angle]?.passed === true)
     )
 
-    const summaryMarkdown = this.formatReviewSummary(mode, passed, findings, agentVerdicts)
+    const summaryMarkdown = [
+      this.formatReviewSummary(mode, passed, findings, agentVerdicts),
+      ...(options.taste ? [formatTasteContext(options.taste)] : [])
+    ].join('\n')
 
     return {
       passed,
@@ -316,7 +323,7 @@ export class AdversarialReviewEngine {
   }> {
     const model = options.models?.[angle] || options.models?.defaultModel || this.ctx.llm?.currentProviderName || 'auto'
     const systemPrompt = ADVERSARIAL_SUBAGENT_PROMPTS[angle]
-    const userPrompt = this.buildSubagentUserPrompt(angle, targetDir, diff, acceptanceCriteria, options.goal, options.maxDiffLength)
+    const userPrompt = this.buildSubagentUserPrompt(angle, targetDir, diff, acceptanceCriteria, options.goal, options.maxDiffLength, options.taste)
 
     try {
       const response = await this.ctx.llm.chat([
@@ -350,7 +357,8 @@ export class AdversarialReviewEngine {
     diff: GitDiffSnapshot,
     acceptanceCriteria: string[],
     goal?: string,
-    maxDiffLength: number = 30000
+    maxDiffLength: number = 30000,
+    taste?: TasteSnapshot
   ): string {
     let truncatedDiff = diff.rawDiff || ''
     if (truncatedDiff.length > maxDiffLength) {
@@ -371,6 +379,7 @@ export class AdversarialReviewEngine {
       acSection,
       filesSection,
       `\n### Git Diff:\n\`\`\`diff\n${truncatedDiff}\n\`\`\``,
+      ...(taste ? [formatTasteContext(taste)] : []),
       `\nProvide your adversarial evaluation as JSON according to the schema provided.`
     ].join('\n')
   }

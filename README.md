@@ -74,6 +74,35 @@ human-accepted records. No candidate means no knowledge file or forced recap.
 Knowledge never blocks delivery, grants permissions, or edits global rules.
 See [knowledge workflow and controls](docs/native-plugins.md#optional-project-knowledge).
 
+## Developer taste
+
+Explicitly select a named profile from project-root `cronus.taste.json`.
+Preferences guide design, implementation, test design and presentation; they
+never override requirements, project rules, permissions or mandatory checks.
+Defaults, profile and task overrides resolve per stage; arrays replace, omitted
+stages inherit, and `[]` clears soft preferences. No selection means no catalog
+read or behavior change.
+
+Native plugins use a versioned `cronus.native.json` envelope containing
+`schemaVersion: 1`, the existing `policy`, and `taste: { profile, overrides? }`.
+One saved context follows planning, approval, review and signoff; resume does not
+adopt catalog edits or another developer's preferences. See
+[catalog, complete policy example and limits](docs/native-plugins.md#optional-developer-taste).
+
+Legacy delivery has an explicit entrypoint:
+
+```sh
+cronus taste run "Implement request validation" . --profile minimal-change \
+  --overrides '{"testing":["Cover invalid requests and duplicate submissions."]}' --level L1
+```
+
+For caller-owned synthesis, use `pipeline.runWithTaste(options, selection)`;
+synchronous `synthesisSteps` receive frozen `context.taste`. The receipt includes
+`tasteDigest` and the actual delivery result. CLI exit zero alone is not proof
+that an older installation consumed taste. Ordinary `cronus run` stays untasted.
+Taste is advisory context, not certified subjective adherence or automatically
+promoted project knowledge.
+
 ## PRD drafting
 
 Ask the active host harness (Pi, DSH, OpenCode or Copilot CLI) to draft a PRD
@@ -130,6 +159,7 @@ flowchart LR
 | `cronus review [targetDir]` | Changed-scope heuristic requirement/correctness/security scan; not independent review |
 | `cronus signoff <goal> [targetDir]` | Execute Gate 4 and compile client `DELIVERY_SIGNOFF.md` |
 | `cronus run <goal> [targetDir] [--level L1..L5] [--fix]` | Execute complete SDLC delivery loop with autonomy level boundaries |
+| `cronus taste run <goal> [targetDir] --profile <name> [--overrides <json>] [--level L1..L5] [--fix]` | Explicit taste-aware legacy delivery; structured context digest and actual result |
 
 ---
 

@@ -11,7 +11,8 @@ import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
 import { AutoRepairEngine } from '../dist/auto-repair.js'
 import { CronusDashboardServer } from '../dist/dashboard.js'
 import { GitHookManager } from '../dist/git-hook.js'
-import { loadCronusConfig, formatConfig } from '../dist/config.js'
+import { loadCronusConfig, formatConfig, assertAutonomyLevel } from '../dist/config.js'
+import { parseTasteSelection, TasteError } from '../dist/taste.js'
 import { CronusDoctor } from '../dist/doctor.js'
 import { WorkspaceStatusInspector } from '../dist/status.js'
 import { DeliveryHistoryTracker } from '../dist/history.js'
@@ -23,6 +24,71 @@ import { preparePrdDraft, writePrdDraft } from '../dist/prd-draft.js'
 import { productInputPath, scopedPath } from '../dist/native/storage.js'
 import { RsiEvolutionEngine } from '../dist/rsi/index.js'
 
+function parseTasteRun(args) {
+  if (args[1] !== 'run' || args.length > 32) {
+    throw new TasteError('Usage: cronus taste run <goal> [targetDir] --profile=<id> [--overrides=<stage-rules-json>] [--fix] [--level=L1..L5] [--prd=<file>] [--review=heuristic|subagents|hybrid]')
+  }
+  const flags = {}
+  const positional = []
+  for (let i = 2; i < args.length; i++) {
+    const arg = args[i]
+    if (!arg.startsWith('-')) {
+      positional.push(arg)
+      continue
+    }
+    const equals = arg.indexOf('=')
+    const flag = equals < 0 ? arg : arg.slice(0, equals)
+    if (!['--profile', '--overrides', '--fix', '--level', '--prd', '--review'].includes(flag) ||
+        Object.hasOwn(flags, flag) || (flag === '--fix' && equals >= 0)) {
+      throw new TasteError('Unknown, duplicate or unsupported taste run argument')
+    }
+    if (flag === '--fix') {
+      flags[flag] = true
+      continue
+    }
+    const value = equals < 0 ? args[++i] : arg.slice(equals + 1)
+    if (!value || value.startsWith('-')) throw new TasteError('Taste run argument requires a value')
+    flags[flag] = value
+  }
+  if (!positional[0]?.trim() || positional.length > 2) {
+    throw new TasteError('Taste run requires a goal and at most one target directory')
+  }
+  let overrides
+  if (flags['--overrides'] !== undefined) {
+    if (Buffer.byteLength(flags['--overrides'], 'utf8') > 4096) throw new TasteError('Overrides exceed 4 KiB')
+    try {
+      overrides = JSON.parse(flags['--overrides'])
+    } catch {
+      throw new TasteError('Overrides must contain valid stage-rules JSON')
+    }
+  }
+  const selection = parseTasteSelection({
+    profile: flags['--profile'],
+    ...(flags['--overrides'] !== undefined ? { overrides } : {})
+  })
+  if (flags['--level'] !== undefined) {
+    try {
+      assertAutonomyLevel(flags['--level'])
+    } catch {
+      throw new TasteError('Unknown autonomy level')
+    }
+  }
+  if (flags['--review'] !== undefined && !['heuristic', 'subagents', 'hybrid'].includes(flags['--review'])) {
+    throw new TasteError('Unsupported review methodology')
+  }
+  return {
+    selection,
+    options: {
+      goal: positional[0],
+      targetDir: path.resolve(process.cwd(), positional[1] || '.'),
+      level: flags['--level'],
+      prdPath: flags['--prd'],
+      reviewMode: flags['--review'],
+      autoRepair: flags['--fix'] === true,
+      onRepairIteration: () => {}
+    }
+  }
+}
 
 async function runPrdCommand(args) {
   const protector = new PathProtector()
@@ -132,6 +198,23 @@ async function main() {
 
   if (command === 'prd') {
     await runPrdCommand(args)
+    return
+  }
+
+  if (command === 'taste') {
+    try {
+      const { options, selection } = parseTasteRun(args)
+      const pipeline = new DeliveryPipeline(await createCronusKernel())
+      const receipt = await pipeline.runWithTaste(options, selection)
+      console.log(JSON.stringify(receipt, null, 2))
+      if (!receipt.success) process.exitCode = 1
+    } catch (error) {
+      console.log(JSON.stringify({
+        schemaVersion: 1, tasteDigest: null, success: false, result: null,
+        error: error instanceof TasteError ? error.message : 'Taste delivery failed; no successful delivery receipt issued'
+      }, null, 2))
+      process.exitCode = 1
+    }
     return
   }
 
@@ -512,6 +595,8 @@ Usage:
 
 Core Delivery & Automation:
   run <goal> [targetDir] [--fix] [--prd=file] Execute complete 4-gate SDLC delivery loop
+  taste run <goal> [targetDir] --profile=<id> [--overrides=<stage-rules-json>] [--fix] [--level=L1..L5] [--prd=<file>] [--review=heuristic|subagents|hybrid]
+                                  Explicit advisory taste; JSON digest + actual delivery receipt required
   plan <goal> [targetDir]         Execute Gate 2: Task decomposition & ADR formulation
   signoff <goal> [targetDir]      Execute Gate 4 & generate DELIVERY_SIGNOFF.md
   fix [targetDir] [maxRetries]    Autonomous LLM-driven compile & test auto-repair loop

@@ -15,6 +15,7 @@ import { DecisionCardGenerator, DecisionCard } from './decision-cards.js'
 import { decomposePrd, DecomposedPrd, heuristicDecompose } from './prd-decomposer.js'
 import { productInputPath } from './native/storage.js'
 import { RsiEvolutionEngine, EvolutionCycleResult } from './rsi/index.js'
+import { resolveTaste, TasteError, formatTasteContext, type TasteSnapshot } from './taste.js'
 import {
   StateMachine,
   DeliveryPipelineLifecycleState,
@@ -98,6 +99,36 @@ export interface FullDeliveryResult {
   specContractPath?: string
 }
 
+export interface DeliveryInvocationContext {
+  readonly taste?: TasteSnapshot
+}
+
+export interface DeliveryRunOptions {
+  goal: string
+  clientName?: string
+  targetDir?: string
+  level?: AutonomyLevel
+  acceptanceCriteria?: string[]
+  acceptanceEvidence?: AcceptanceCriterionEvidence[]
+  synthesisSteps?: ((context: DeliveryInvocationContext) => void)[]
+  autoRepair?: boolean
+  maxRetries?: number
+  reviewMode?: ReviewMethodology
+  prdPath?: string
+  prdContent?: string
+  onRepairIteration?: (iteration: number, message: string) => void
+  onStateTransition?: (event: StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>) => void
+}
+
+export interface TasteDeliveryReceipt {
+  readonly schemaVersion: 1
+  readonly tasteDigest: string
+  readonly taste: TasteSnapshot
+  readonly deliveryContext: string
+  readonly success: boolean
+  readonly result: FullDeliveryResult & { autoRepaired?: boolean }
+}
+
 export class DeliveryPipeline {
   public stateMachine: StateMachine<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>
 
@@ -123,7 +154,7 @@ export class DeliveryPipeline {
    */
   async executeGate2(
     goal: string,
-    context: { targetDir?: string; summary?: string; prdContent?: string; decomposedPrd?: DecomposedPrd } = {}
+    context: { targetDir?: string; summary?: string; prdContent?: string; decomposedPrd?: DecomposedPrd; taste?: TasteSnapshot } = {}
   ): Promise<Gate2Result> {
     const adrTitle = `ADR: Architecture & Implementation Strategy for ${goal}`
     const adrContent = [
@@ -136,7 +167,11 @@ export class DeliveryPipeline {
       `- Cover all functional branches with automated unit/integration tests.`,
       `\n## Consequences`,
       `- Regression checks required before delivery.`,
-      `- Clean client signoff package produced upon Gate 4 passing.`
+      `- Clean client signoff package produced upon Gate 4 passing.`,
+      ...(context.taste ? [
+        '\n## Design preferences (advisory; fixed legacy template, not generated architecture)',
+        formatTasteContext(context.taste, 'design')
+      ] : [])
     ].join('\n')
 
     const decomposed = context.decomposedPrd || (context.prdContent ? heuristicDecompose(context.prdContent) : undefined)
@@ -458,22 +493,26 @@ export class DeliveryPipeline {
    * Runs all 4 gates end-to-end.
    * If autoRepair is enabled and Gate 4 fails, automatically executes the repair loop before final signoff.
    */
-  async runFullDeliveryLoop(options: {
-    goal: string
-    clientName?: string
-    targetDir?: string
-    level?: AutonomyLevel
-    acceptanceCriteria?: string[]
-    acceptanceEvidence?: AcceptanceCriterionEvidence[]
-    synthesisSteps?: (() => void)[]
-    autoRepair?: boolean
-    maxRetries?: number
-    reviewMode?: ReviewMethodology
-    prdPath?: string
-    prdContent?: string
-    onRepairIteration?: (iteration: number, message: string) => void
-    onStateTransition?: (event: StateTransitionEvent<DeliveryPipelineLifecycleState, DeliveryPipelineLifecycleContext>) => void
-  }): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
+  async runFullDeliveryLoop(options: DeliveryRunOptions): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
+    return this.runDeliveryLoop(options, Object.freeze({}))
+  }
+
+  /** Resolves explicit taste before any lifecycle or workspace mutation. */
+  async runWithTaste(options: DeliveryRunOptions, selection: unknown): Promise<TasteDeliveryReceipt> {
+    const taste = resolveTaste(options.targetDir ?? process.cwd(), selection)
+    if (!taste) throw new TasteError('Explicit selection is required')
+    const result = await this.runDeliveryLoop(options, Object.freeze({ taste }))
+    return Object.freeze({
+      schemaVersion: 1, tasteDigest: taste.digest, taste,
+      deliveryContext: formatTasteContext(taste, 'delivery'),
+      success: result.success, result
+    })
+  }
+
+  private async runDeliveryLoop(
+    options: DeliveryRunOptions,
+    invocation: DeliveryInvocationContext
+  ): Promise<FullDeliveryResult & { autoRepaired?: boolean }> {
     const targetDir = options.targetDir ?? process.cwd()
     const { config } = loadCronusConfig(targetDir)
     const level: AutonomyLevel = options.level === undefined ? config.level ?? 'L3' : options.level
@@ -517,6 +556,7 @@ export class DeliveryPipeline {
       const gate2 = await this.executeGate2(options.goal, {
         targetDir,
         decomposedPrd,
+        taste: invocation.taste,
         summary: `Grounding completed: ${gate1.report.scannedFilesCount} files scanned, ${gate1.report.routes.length} routes, ${gate1.report.types.length} types.`
       })
 
@@ -527,7 +567,7 @@ export class DeliveryPipeline {
           : gate2.tasks.flatMap(t => t.acceptanceCriteria)
       )
       this.stateMachine.transition('reviewing', 'Checking plan coverage with heuristic review')
-      const planReview = reviewEngine.reviewPlan(gate2, options.goal, effectiveAcs)
+      const planReview = reviewEngine.reviewPlan(gate2, options.goal, effectiveAcs, invocation.taste)
       gate2.planReview = planReview
       let gate4: Gate4Result = {
         verification: {
@@ -568,7 +608,7 @@ export class DeliveryPipeline {
       if (options.synthesisSteps && options.synthesisSteps.length > 0) {
         this.stateMachine.transition('synthesizing', 'Executing Gate 3 Surgical Synthesis')
         for (const step of options.synthesisSteps) {
-          step()
+          step(invocation)
         }
       }
 
@@ -589,6 +629,7 @@ export class DeliveryPipeline {
         const repairResult = await repairEngine.repair({
           targetDir,
           maxRetries: options.maxRetries ?? 3,
+          taste: invocation.taste,
           onIteration: options.onRepairIteration
         })
         if (repairResult.fixed) {
@@ -628,7 +669,8 @@ export class DeliveryPipeline {
         codeReview = await reviewEngine.reviewCode(targetDir, gate4.diffSnapshot, effectiveAcs, {
           mode: reviewMode,
           models: config.review?.models,
-          goal: options.goal
+          goal: options.goal,
+          taste: invocation.taste
         })
         if (!codeReview.passed || codeReview.hasBlockers || codeReview.findings.some(f => f.severity === 'blocker')) {
           return stop('Code review has unresolved blockers', 'halted', DecisionCardGenerator.createReviewImpasseCard({
@@ -671,7 +713,8 @@ export class DeliveryPipeline {
           '- Gate 4 Verification: PASSED',
           `- Changed Files: ${gate4.diffSnapshot.files.length}`,
           reviewMethodLine,
-          '- Acceptance outcomes: see criterion-specific PASS / FAIL / UNVERIFIED in signoff report.'
+          '- Acceptance outcomes: see criterion-specific PASS / FAIL / UNVERIFIED in signoff report.',
+          ...(invocation.taste ? [formatTasteContext(invocation.taste, 'delivery')] : [])
         ].join('\n'), 'utf-8')
       }
       const terminalAction = levelSpec.terminalState

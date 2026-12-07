@@ -3,6 +3,7 @@ import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { VerificationReport } from '@cronus/self-verifier'
 import { productInputPath } from './native/storage.js'
+import { formatTasteContext, type TasteSnapshot } from './taste.js'
 import {
   StateMachine,
   AutoRepairLifecycleState,
@@ -15,6 +16,7 @@ export interface AutoRepairOptions {
   targetDir?: string
   maxRetries?: number
   onIteration?: (iteration: number, message: string) => void
+  taste?: TasteSnapshot
   onStateTransition?: (event: StateTransitionEvent<AutoRepairLifecycleState, AutoRepairLifecycleContext>) => void
 }
 
@@ -150,6 +152,10 @@ export class AutoRepairEngine {
           `\n\`\`\`\n${currentVerify.feedbackPrompt}\n\`\`\``,
           `\nHere are the relevant source file(s) that need fixing:`,
           ...fileContexts.map(f => `\n### FILE: ${f.path}\n\`\`\`typescript\n${f.content}\n\`\`\``),
+          ...(options.taste ? [
+            formatTasteContext(options.taste, 'implementation'),
+            formatTasteContext(options.taste, 'testing')
+          ] : []),
           `\nPlease provide the complete, surgically corrected file content for each file that needs changes.`,
           `Format your response strictly using this pattern for each file:`,
           `FILE: <path>`,
