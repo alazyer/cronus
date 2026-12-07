@@ -1,7 +1,6 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { SecretRedactor } from '@cronus/guard/secret-redactor'
+import { readSafeCatalog } from './safe-catalog.js'
 
 export type TasteStage = 'design' | 'implementation' | 'testing' | 'delivery'
 export type TasteRules = Partial<Record<TasteStage, readonly string[]>>
@@ -107,46 +106,13 @@ function snapshot(
   return result
 }
 
-function readCatalog(root: string): Buffer {
-  if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
-    invalid('No-follow nonblocking catalog reads are unsupported on this platform')
-  }
-  let fd: number
-  try {
-    fd = fs.openSync(path.join(fs.realpathSync(root), catalogPath),
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
-  } catch {
-    invalid('Cannot open project catalog as a no-follow regular file')
-  }
-  try {
-    const stat = fs.fstatSync(fd)
-    if (!stat.isFile() || stat.size > catalogLimit) invalid('Catalog must be a regular file of at most 64 KiB')
-    const buffer = Buffer.alloc(catalogLimit + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const count = fs.readSync(fd, buffer, length, buffer.length - length, null)
-      if (count === 0) break
-      length += count
-    }
-    if (length > catalogLimit) invalid('Catalog exceeds 64 KiB')
-    return buffer.subarray(0, length)
-  } catch (error) {
-    if (error instanceof TasteError) throw error
-    invalid('Cannot read project catalog')
-  } finally {
-    fs.closeSync(fd)
-  }
-}
-
 export function resolveTaste(root: string, value?: unknown): TasteSnapshot | undefined {
   if (value === undefined) return undefined
   const selection = parseTasteSelection(value)
-  const bytes = readCatalog(root)
-  const text = bytes.toString('utf8')
-  if (!Buffer.from(text, 'utf8').equals(bytes)) invalid('Catalog must contain valid UTF-8')
+  const raw = readSafeCatalog(root, catalogPath, catalogLimit, invalid)
   let parsed: unknown
   try {
-    parsed = JSON.parse(text) as unknown
+    parsed = JSON.parse(raw.text) as unknown
   } catch {
     invalid('Catalog must contain valid JSON')
   }
@@ -181,7 +147,7 @@ export function resolveTaste(root: string, value?: unknown): TasteSnapshot | und
       }
     }
   }
-  return snapshot(selection.profile, preferences, provenance, hash(bytes))
+  return snapshot(selection.profile, preferences, provenance, raw.sha256)
 }
 
 export function validateTasteSnapshot(value: unknown): TasteSnapshot {
