@@ -3,23 +3,24 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NativeDelivery } from '../src/native.js'
-import { activateDelivery } from './native-fixture.js'
+import { activateDelivery, inventoryOutput } from './native-fixture.js'
 
 const roots: string[] = []
-function fixture() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-activation-')))
+function fixture(executable = false) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.resolve('.cronus-activation-')))
   roots.push(root)
   fs.mkdirSync(path.join(root, '.git'))
   fs.mkdirSync(path.join(root, 'src'))
   fs.writeFileSync(path.join(root, 'src/value.ts'), 'export const value = 1')
   fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1: value equals 2')
   fs.writeFileSync(path.join(root, 'package.json'), '{}')
+  if (executable) fs.writeFileSync(path.join(root, 'check.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   const delivery = new NativeDelivery(root)
   const state = delivery.start({
     host: 'native-fixture', sessionId: 'human-session', level: 'L1',
     policy: {
-      requirements: 'SPEC.md', scope: ['src'], checkInputs: ['package.json'],
-      checks: [{ id: 'value', description: 'AC1', command: 'node --test' }],
+      requirements: 'SPEC.md', scope: ['src'], checkInputs: [executable ? 'check.sh' : 'package.json'],
+      checks: [{ id: 'value', description: 'AC1', command: executable ? './check.sh' : 'node --test' }],
       criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }]
     }
   })
@@ -183,6 +184,27 @@ it('keeps edits during inventory capture unverified and preserves the original b
   expect(state.outcome).toBe('blocked')
   expect(state.activation!.initialInventory).toBeUndefined()
   expect(state.activation!.baselineInputDigest).toBe(activation.baselineInputDigest)
+})
+
+it('invalidates activation when an executable check input loses executable bits during inventory', () => {
+  const f = fixture(true)
+  f.delivery.observeWorkflowTool('cronus_status')
+  const activation = f.delivery.status().activation!
+  const guard = activation.probes[0]!
+  const denied = f.delivery.guard({ kind: 'shell', command: guard.command, cwd: f.root })!
+  f.delivery.claimCheck('guard', guard.command, f.root)
+  f.delivery.observeCheck({ invocationId: 'guard', command: guard.command, cwd: f.root, passed: false, output: denied })
+  const inventory = activation.probes[1]!
+  f.delivery.claimCheck('inventory', inventory.command, f.root)
+  fs.chmodSync(path.join(f.root, 'check.sh'), 0o644)
+  const status = f.delivery.observeCheck({
+    invocationId: 'inventory', command: inventory.command, cwd: f.root,
+    passed: true, output: inventoryOutput(activation.nonce, f.root)
+  })
+  expect(status.outcome).toBe('blocked')
+  expect(status.activation!.probes[1]!.status).toBe('unverified')
+  expect(status.activation!.baselineInputDigest).toBe(activation.baselineInputDigest)
+  expect(status.activation!.initialInventory).toBeUndefined()
 })
 
 it('requires reconciliation after an interrupted activation even without a plan artifact', () => {

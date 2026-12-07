@@ -14,7 +14,10 @@ import {
 } from './storage.js'
 import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation, parseActivation, readInventoryOutput } from './activation.js'
 import type { NATIVE_TOOLS } from './session.js'
+import { KnowledgeStore } from './knowledge.js'
 import type { KnowledgeSource } from './knowledge.js'
+
+type BoundCheckRecord = NativeCheckRecord & { artifactDigest?: string }
 
 interface Owner {
   runId: string
@@ -62,11 +65,11 @@ function parseState(value: unknown): NativeRunState {
   }
   const checks = value.checks.map((v: unknown): NativeCheckRecord => {
     if (!isRecord(v)) throw new NativeDeliveryError('INVALID_RECORD', 'Invalid check record')
-    const record: NativeCheckRecord = {
+    const record: BoundCheckRecord = {
       id: requireString(v.id, 'check.id'),
       status: enumeration(v.status, ['pending', 'running', 'passed', 'failed', 'unverified', 'cancelled'], 'check status')
     }
-    for (const key of ['invocationId', 'inputDigest', 'artifact', 'reason'] as const) {
+    for (const key of ['invocationId', 'inputDigest', 'artifact', 'artifactDigest', 'reason'] as const) {
       if (v[key] !== undefined) record[key] = requireString(v[key], key)
     }
     if (v.durationMs !== undefined && typeof v.durationMs === 'number') {
@@ -350,10 +353,16 @@ export class NativeDelivery {
     const owner: Owner = {
       runId: state.id, evidenceRoot, token: this.token, pid: process.pid, released: false
     }
+    let published = false
     try {
       atomicJSON(this.filename(owner), state)
-      atomicJSON(path.join(this.lock, 'owner.json'), owner)
-      this.owner = owner
+      atomicJSON(path.join(this.lock, 'owner.json'), owner, () => {
+        published = true
+        this.owner = owner
+      })
+    } catch (error) {
+      if (!replacing && !published) fs.rmSync(this.lock, { recursive: true, force: true })
+      throw new NativeDeliveryError('STORAGE_ERROR', `Cannot publish native run: ${String(error)}`)
     } finally {
       if (replacing) fs.rmdirSync(path.join(this.lock, 'recovery'))
     }
@@ -472,7 +481,12 @@ export class NativeDelivery {
           schemaVersion: 1, runId: state.id, root: state.root, level: state.level,
           requirementDigest: state.requirementDigest, inputDigest: currentDigest,
           achieved: state.level === 'L1' ? 'local_verified' : 'review_completed',
-          criteria: status.criteria, checks: state.checks, reviews: state.reviews,
+          criteria: status.criteria,
+          checks: state.checks.map((check: BoundCheckRecord) => {
+            const { artifactDigest: _artifactDigest, ...record } = check
+            return record
+          }),
+          reviews: state.reviews,
           activation: state.activation,
           assurance: 'Local cooperative-host verification; not OS isolation or deployment authorization'
         })
@@ -564,7 +578,7 @@ export class NativeDelivery {
       if (this.checkDigest(state.policy) !== state.approvedCheckDigest) return 'Check executable inputs changed; renewed human approval required'
       if (action.cwd && fs.realpathSync(action.cwd) !== this.root) return 'Checks must run at the canonical worktree root'
       const approved = state.outcome === 'active' && state.stage === 'verify' && state.checks.some(c =>
-        ['pending', 'running'].includes(c.status) && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
+        c.status === 'pending' && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
       return approved ? undefined : 'Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools'
     }
     if (!action.paths?.length) return 'Native path information is required for a scoped tool'
@@ -638,7 +652,7 @@ export class NativeDelivery {
     const state = this.load(true)
     const probe = state.activation?.probes.find(p => p.invocationId === observation.invocationId)
     if (probe) return this.observeActivation(state, probe, observation)
-    const check = state.checks.find(c => c.invocationId === observation.invocationId)
+    const check: BoundCheckRecord | undefined = state.checks.find(c => c.invocationId === observation.invocationId)
     const definition = state.policy.checks.find(c => c.id === check?.id)
     if (!check || !definition || definition.command !== observation.command
       || fs.realpathSync(observation.cwd) !== this.root) {
@@ -655,6 +669,7 @@ export class NativeDelivery {
       passed: observation.passed, cancelled: observation.cancelled ?? false,
       output: redact(observation.output), observedBy: state.host
     })
+    check.artifactDigest = fileDigest(scopedPath(this.root, check.artifact))
     if (observation.durationMs !== undefined) {
       check.durationMs = observation.durationMs
     }
@@ -892,6 +907,25 @@ export class NativeDelivery {
     if (state.policyPath && fileDigest(scopedPath(this.root, state.policyPath)) !== state.policyFileDigest) {
       stale = true
       blocker = 'Approved native policy changed'
+    }
+    if (state.verifiedInputDigest) {
+      try {
+        for (const check of state.checks) {
+          const bound: BoundCheckRecord = check
+          if (check.status === 'passed' && (!check.artifact || !bound.artifactDigest
+            || fileDigest(scopedPath(this.root, check.artifact)) !== bound.artifactDigest)) {
+            throw new NativeDeliveryError('INVALID_EVIDENCE', 'Observed check artifact is missing or changed')
+          }
+        }
+        new KnowledgeStore(this.root).source({
+          runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot)
+        })
+      } catch (error) {
+        if (!(error instanceof NativeDeliveryError)
+          && !(isRecord(error) && ['ENOENT', 'ENOTDIR'].includes(String(error.code)))) throw error
+        stale = true
+        blocker = `Required evidence is unavailable or invalid: ${String(error)}`
+      }
     }
     const checks = state.checks.map(check => ({
       ...check,

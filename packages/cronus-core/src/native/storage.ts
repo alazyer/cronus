@@ -29,7 +29,7 @@ export function scopedPath(root: string, relative: string): string {
   let current = root
   for (const segment of path.relative(root, resolved).split(path.sep)) {
     current = path.join(current, segment)
-    if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new NativeDeliveryError('INVALID_PATH', `Symlinked native-delivery paths are unsupported: ${relative}`)
     }
   }
@@ -71,6 +71,7 @@ export function validatePaths(root: string, policy: NativePolicy): string {
 export function inputDigest(root: string, policy: NativePolicy): string {
   const hash = createHash('sha256')
   const visited = new Set<string>()
+  const executableInputs = policy.checkInputs.map(p => scopedPath(root, p))
   const protectedPaths = ['.git', '.cronus-evidence', '.env', ...(policy.protectedPaths ?? [])]
     .map(p => scopedPath(root, p))
   const visit = (relative: string): void => {
@@ -92,6 +93,9 @@ export function inputDigest(root: string, policy: NativePolicy): string {
     } else if (stat.isFile()) {
       if (stat.size > 10 * 1024 * 1024) throw new NativeDeliveryError('INPUT_TOO_LARGE', `Input exceeds 10 MiB: ${relative}`)
       hash.update('file').update(fileDigest(filename))
+      if (executableInputs.some(p => within(p, filename)) && (stat.mode & 0o111)) {
+        hash.update(`executable:${stat.mode & 0o111}`)
+      }
     } else {
       throw new NativeDeliveryError('INVALID_INPUT', `Unsupported input: ${relative}`)
     }
@@ -100,7 +104,7 @@ export function inputDigest(root: string, policy: NativePolicy): string {
   return hash.digest('hex')
 }
 
-export function atomicJSON(filename: string, data: unknown): void {
+export function atomicJSON(filename: string, data: unknown, published?: () => void): void {
   fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 })
   const temp = `${filename}.${randomUUID()}.tmp`
   const fd = fs.openSync(temp, 'wx', 0o600)
@@ -111,6 +115,7 @@ export function atomicJSON(filename: string, data: unknown): void {
     fs.closeSync(fd)
   }
   fs.renameSync(temp, filename)
+  published?.()
   const directory = fs.openSync(path.dirname(filename), 'r')
   try {
     fs.fsyncSync(directory)

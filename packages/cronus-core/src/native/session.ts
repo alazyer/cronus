@@ -373,7 +373,7 @@ export class NativeSession {
       const cwd = action.cwd ?? kernel.root
       if (kernel.claimCheck(invocationId, action.command, cwd)) {
         this.claimed.set(invocationId, { command: action.command, cwd, startedAt: Date.now() })
-      }
+      } else return denied ?? 'Managed native shell requires an acquired pending verification claim'
     }
     return denied
   }

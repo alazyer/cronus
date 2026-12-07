@@ -5,7 +5,7 @@ import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { isRecord, NativeDeliveryError, parseNativePolicy, requireString } from './contracts.js'
 import type { NativeCheckRecord, NativePolicy, NativeReview, NativeRunState } from './contracts.js'
 import { activationReady, GUARD_BLOCK_PREFIX, parseActivation, readInventoryOutput } from './activation.js'
-import { canonicalWorktree, digest, inputDigest, redact, validatePaths, within } from './storage.js'
+import { canonicalWorktree, digest, inputDigest, redact, scopedPath, validatePaths, within } from './storage.js'
 
 export interface KnowledgeSource {
   runId: string
@@ -281,7 +281,7 @@ function parseState(value: unknown): NativeRunState {
   }
   if (v.verifiedInputDigest !== undefined) state.verifiedInputDigest = hash(v.verifiedInputDigest, 'verified input')
   if (v.finalArtifact !== undefined) state.finalArtifact = canonicalPath(v.finalArtifact, 'signoff artifact')
-  if (v.policyPath !== undefined) state.policyPath = canonicalPath(v.policyPath, 'policy path')
+  if (v.policyPath !== undefined) state.policyPath = requireString(v.policyPath, 'policy path')
   if (v.policyFileDigest !== undefined) state.policyFileDigest = hash(v.policyFileDigest, 'policy file')
   if (v.recoveryPending !== undefined) {
     if (typeof v.recoveryPending !== 'boolean') fail('INVALID_RECORD', 'Invalid source recovery flag')
@@ -383,8 +383,15 @@ export class KnowledgeStore {
     const state = parseState(saved.data)
     if (state.root !== this.root || state.id !== source.runId || state.evidenceRoot !== evidenceRoot
       || validatePaths(this.root, state.policy) !== evidenceRoot) fail('INVALID_RECORD', 'Source identity/policy does not match this project/run')
-    for (const p of [state.policy.requirements, ...state.policy.scope, ...state.policy.checkInputs]) this.protectedPath(p, state.policy)
-    if (state.policyPath) this.protectedPath(state.policyPath, state.policy)
+    const inspectionPath = (relative: string): string => path.relative(this.root, scopedPath(this.root, relative))
+    const inspectionPolicy = {
+      ...state.policy, evidenceDir: source.evidenceDir,
+      protectedPaths: state.policy.protectedPaths?.map(inspectionPath)
+    }
+    for (const p of [state.policy.requirements, ...state.policy.scope, ...state.policy.checkInputs]) {
+      this.protectedPath(inspectionPath(p), inspectionPolicy)
+    }
+    if (state.policyPath) this.protectedPath(inspectionPath(state.policyPath), inspectionPolicy)
     const registered = new Set(state.activation!.generatedPaths.map(p => canonicalPath(p, 'registered artifact')))
     const eligible = new Set<string>()
     const bindings: KnowledgeBinding[] = []

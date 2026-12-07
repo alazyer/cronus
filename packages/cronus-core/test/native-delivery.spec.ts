@@ -1,22 +1,28 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { NativeDelivery, parseNativePolicy } from '../src/native.js'
 import { nativeToolAction } from '../src/native/tools.js'
+import { scopedPath } from '../src/native/storage.js'
 import { activateDelivery } from './native-fixture.js'
 import type { NativeLevel, NativePolicy, NativeStatus, ReviewDimension } from '../src/native.js'
 
 const directories: string[] = []
 
-function fixture(level: NativeLevel = 'L1', commands = ['node --test'], includeCheckInScope = true) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-native-'))
+function worktree() {
+  const root = fs.mkdtempSync(path.resolve('.cronus-native-'))
   directories.push(root)
   fs.mkdirSync(path.join(root, '.git'))
   fs.mkdirSync(path.join(root, 'src'))
   fs.writeFileSync(path.join(root, 'src/index.ts'), 'export const value = 1\n')
   fs.writeFileSync(path.join(root, 'SPEC.md'), 'AC1: returns the expected value\n')
   fs.writeFileSync(path.join(root, 'package.json'), '{}\n')
+  return root
+}
+
+function fixture(level: NativeLevel = 'L1', commands = ['node --test'], includeCheckInScope = true) {
+  const root = worktree()
   const policy: NativePolicy = {
     requirements: 'SPEC.md', scope: includeCheckInScope ? ['src', 'package.json'] : ['src'],
     checkInputs: ['package.json'],
@@ -50,10 +56,155 @@ function fixture(level: NativeLevel = 'L1', commands = ['node --test'], includeC
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const root of directories.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
 describe('host-neutral native delivery', () => {
+  it.each([
+    { scope: ['./src'], checkInputs: ['src'] },
+    { scope: ['src'], checkInputs: ['./src'] },
+    { scope: ['./src/./'], checkInputs: ['src//'] },
+    { scope: ['src'], checkInputs: ['src'], protectedPaths: ['./private'] }
+  ])('finalizes knowledge-off delivery with accepted relative policy spelling: %j', paths => {
+    const root = worktree()
+    fs.writeFileSync(path.join(root, 'src/check.cjs'), "require('node:assert/strict').equal(1 + 1, 2)\n")
+    const policy: NativePolicy = {
+      requirements: './SPEC.md', ...paths, knowledge: { mode: 'off' },
+      checks: [{ id: 'test', command: 'node src/check.cjs', description: 'AC1' }],
+      criteria: [{ id: 'AC1', description: 'Expected value', checkIds: ['test'] }]
+    }
+    fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify(policy))
+    const delivery = new NativeDelivery(root)
+    let state = delivery.start({ level: 'L1', policy, policyPath: './cronus.native.json', host: 'fixture', sessionId: 'relative-paths' })
+    state = activateDelivery(delivery)
+    state = delivery.advance({ kind: 'plan', content: 'Verify AC1', operationId: 'plan', expectedRevision: state.revision })
+    state = delivery.approvePlan(state.revision)
+    state = delivery.advance({ kind: 'implementation-complete', operationId: 'implemented', expectedRevision: state.revision })
+    state = delivery.verify('verify', state.revision)
+    const inputDigest = state.inputDigest
+    expect(delivery.claimCheck('check', 'node src/check.cjs', root)).toBe(true)
+    const output = execFileSync(process.execPath, ['src/check.cjs'], { cwd: root, encoding: 'utf8' })
+    state = delivery.observeCheck({ invocationId: 'check', command: 'node src/check.cjs', cwd: root, passed: true, output })
+    expect(state.checks[0]?.status).toBe('passed')
+    expect(delivery.status().inputDigest).toBe(inputDigest)
+    expect(delivery.advance({ kind: 'finalize', operationId: 'final', expectedRevision: state.revision }).success).toBe(true)
+    expect(delivery.status().success).toBe(true)
+    const saved = JSON.parse(fs.readFileSync(path.join(root, '.cronus-evidence/runs', state.runId, 'state.json'), 'utf8'))
+    expect(saved.policy).toEqual(policy)
+    expect(saved.policyPath).toBe('./cronus.native.json')
+  })
+
+  it.each(['scope', 'checkInputs'] as const)('keeps whole-worktree %s spelling unsupported', field => {
+    const root = worktree()
+    const policy: NativePolicy = {
+      requirements: 'SPEC.md', scope: ['src'], checkInputs: ['package.json'], [field]: ['.'],
+      checks: [{ id: 'test', command: 'node --test', description: 'AC1' }],
+      criteria: [{ id: 'AC1', description: 'Expected value', checkIds: ['test'] }]
+    }
+    expect(() => new NativeDelivery(root).start({ level: 'L1', policy, host: 'fixture', sessionId: 'root-path' }))
+      .toThrow('entire worktree')
+  })
+
+  it.each(['delete', 'tamper'])('blocks %s check evidence before and after signoff', mode => {
+    for (const completed of [false, true]) {
+      const f = fixture()
+      f.ready()
+      f.verify()
+      const verified = f.result()
+      if (completed) expect(f.advance('finalize').success).toBe(true)
+      const filename = path.join(f.root, verified.checks[0]!.artifact!)
+      if (mode === 'delete') fs.unlinkSync(filename)
+      else {
+        const artifact = JSON.parse(fs.readFileSync(filename, 'utf8'))
+        fs.writeFileSync(filename, JSON.stringify({ ...artifact, output: 'changed observation' }))
+      }
+      expect(f.delivery.status()).toMatchObject({ success: false, checks: [{ status: 'unverified' }] })
+      if (completed) expect(f.delivery.status().outcome).toBe('blocked')
+      else expect(() => f.advance('finalize')).toThrow('verification')
+    }
+  })
+
+  it('binds executable check-input bits without binding content-only permission bits', () => {
+    const f = fixture('L1', ['./check.sh'])
+    f.delivery.cancel()
+    fs.writeFileSync(path.join(f.root, 'check.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    const delivery = new NativeDelivery(f.root)
+    let state = delivery.start({
+      level: 'L1', policy: { ...f.policy, checkInputs: ['check.sh', 'package.json'] },
+      host: 'fixture', sessionId: 'executable'
+    })
+    state = activateDelivery(delivery)
+    state = delivery.advance({ kind: 'plan', content: 'Plan', operationId: 'plan', expectedRevision: state.revision })
+    state = delivery.approvePlan(state.revision)
+    state = delivery.advance({ kind: 'implementation-complete', operationId: 'implemented', expectedRevision: state.revision })
+    state = delivery.verify('verify', state.revision)
+    delivery.claimCheck('check', './check.sh', f.root)
+    state = delivery.observeCheck({ invocationId: 'check', command: './check.sh', cwd: f.root, passed: true, output: 'ok' })
+    fs.chmodSync(path.join(f.root, 'package.json'), 0o600)
+    expect(delivery.status().checks[0]?.status).toBe('passed')
+    fs.chmodSync(path.join(f.root, 'check.sh'), 0o644)
+    expect(delivery.status().checks[0]?.status).toBe('unverified')
+    expect(() => delivery.advance({ kind: 'finalize', operationId: 'final', expectedRevision: state.revision })).toThrow('verification')
+    expect(() => delivery.verify('retry', state.revision)).toThrow('approve-checks')
+    state = delivery.approveChecks(state.revision)
+    expect(delivery.verify('approved', state.revision).checks[0]?.status).toBe('pending')
+  })
+
+  it('removes only an unpublished start lock after evidence publication fails', () => {
+    const f = fixture()
+    f.delivery.cancel()
+    const previousOwner = fs.readFileSync(path.join(f.root, '.cronus-evidence/control/writer/owner.json'), 'utf8')
+    fs.writeFileSync(path.join(f.root, 'evidence-file'), 'not a directory')
+    const replacement = new NativeDelivery(f.root)
+    expect(() => replacement.start({
+      level: 'L1', policy: { ...f.policy, evidenceDir: 'evidence-file' }, host: 'fixture', sessionId: 'replacement'
+    })).toThrow()
+    expect(fs.readFileSync(path.join(f.root, '.cronus-evidence/control/writer/owner.json'), 'utf8')).toBe(previousOwner)
+    const freshRoot = worktree()
+    fs.writeFileSync(path.join(freshRoot, 'evidence-file'), 'not a directory')
+    const delivery = new NativeDelivery(freshRoot)
+    const input = { level: 'L1' as const, policy: { ...f.policy, evidenceDir: 'evidence-file' }, host: 'fixture', sessionId: 'fresh' }
+    expect(() => delivery.start(input)).toThrow()
+    expect(fs.existsSync(path.join(freshRoot, '.cronus-evidence/control/writer'))).toBe(false)
+    fs.unlinkSync(path.join(freshRoot, 'evidence-file'))
+    expect(delivery.start(input).outcome).toBe('active')
+  })
+
+  it('retains published ownership when its directory fsync fails after rename', () => {
+    const root = worktree()
+    const policy: NativePolicy = {
+      requirements: 'SPEC.md', scope: ['src'], checkInputs: ['package.json'],
+      checks: [{ id: 'test', command: 'node --test', description: 'AC1' }],
+      criteria: [{ id: 'AC1', description: 'Expected value', checkIds: ['test'] }]
+    }
+    const delivery = new NativeDelivery(root)
+    const rename = fs.renameSync.bind(fs)
+    const fsync = fs.fsyncSync.bind(fs)
+    let ownerRenamed = false
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      rename(source, target)
+      if (String(target).endsWith('/writer/owner.json')) ownerRenamed = true
+    })
+    vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+      if (ownerRenamed) throw new Error('injected owner directory fsync failure')
+      fsync(fd)
+    })
+    expect(() => delivery.start({ level: 'L1', policy, host: 'fixture', sessionId: 'late-failure' })).toThrow('fsync')
+    vi.restoreAllMocks()
+    expect(delivery.status().outcome).toBe('active')
+    delivery.detach()
+    const next = new NativeDelivery(root)
+    expect(next.resume(next.status().revision).outcome).toBe('active')
+  })
+
+  it('rejects dangling symlinks and preserves genuine absent paths', () => {
+    const f = fixture()
+    fs.symlinkSync('../../outside.txt', path.join(f.root, 'src/link'))
+    expect(() => scopedPath(f.root, 'src/link')).toThrow('Symlinked')
+    expect(() => f.delivery.status()).toThrow('Symlinked')
+    expect(scopedPath(f.root, 'src/absent/file.ts')).toBe(path.join(f.root, 'src/absent/file.ts'))
+  })
   it('completes local delivery only after approved plan and bound native results', () => {
     const f = fixture()
     f.ready()
@@ -316,7 +467,7 @@ describe('host-neutral native delivery', () => {
 
   it('rejects symlink scope, output overlap, malformed state, and missing requirements', () => {
     const f = fixture()
-    fs.symlinkSync(os.tmpdir(), path.join(f.root, 'src/link'))
+    fs.symlinkSync(path.dirname(f.root), path.join(f.root, 'src/link'))
     expect(() => f.delivery.status()).toThrow('Symlinked')
     fs.unlinkSync(path.join(f.root, 'src/link'))
     expect(() => new NativeDelivery(f.root).start({

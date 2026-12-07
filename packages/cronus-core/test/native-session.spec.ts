@@ -1,13 +1,12 @@
 import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { NativeSession, formatNativeStatus } from '../src/native.js'
 import { activateSession } from './native-fixture.js'
 
 const roots: string[] = []
 function setup() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-session-'))
+  const root = fs.mkdtempSync(path.resolve('.cronus-session-'))
   roots.push(root)
   fs.mkdirSync(path.join(root, '.git'))
   fs.mkdirSync(path.join(root, 'src'))
@@ -46,6 +45,24 @@ it('separates human authorization from model tools across a full observed check'
   expect(session.after('forged', { passed: true, output: 'PASS' })).toBeUndefined()
   state = session.tool('cronus_finalize', { expectedRevision: state.revision })
   expect(state.success).toBe(true)
+})
+
+it('denies overlapping identical native shell invocations without an acquired claim', () => {
+  const session = setup()
+  session.humanCommand('start L1')
+  let state = activateSession(session)
+  state = session.tool('cronus_plan', { expectedRevision: state.revision, content: 'Plan' })
+  state = session.humanCommand(`approve ${state.revision}`)
+  state = session.tool('cronus_implemented', { expectedRevision: state.revision })
+  session.tool('cronus_verify', { expectedRevision: state.revision })
+  const action = { kind: 'shell' as const, command: 'node --test', cwd: session.directory }
+  expect(session.before('first', action)).toBeUndefined()
+  expect(session.before('second', action)).toContain('pending')
+  state = session.tool('cronus_status', {})
+  expect(() => session.tool('cronus_finalize', { expectedRevision: state.revision })).toThrow('settle')
+  expect(session.after('second', { passed: true, output: 'unclaimed result' })).toBeUndefined()
+  state = session.after('first', { passed: true, output: 'claimed result' })!
+  expect(session.tool('cronus_finalize', { expectedRevision: state.revision }).success).toBe(true)
 })
 
 it('blocks unsupported tools and preserves cancellation while native work runs', () => {
