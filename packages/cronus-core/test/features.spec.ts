@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { request } from 'node:http'
 import { createCronusKernel } from '../src/kernel.js'
-import { AutoRepairEngine } from '../src/auto-repair.js'
+import { AutoRepairEngine, deduplicateRepairedFiles, hasFileBeenRepaired } from '../src/auto-repair.js'
 import { CronusDashboardServer } from '../src/dashboard.js'
 import { GitHookManager } from '../src/git-hook.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
@@ -163,6 +163,289 @@ export function getRoute() { return 200; }
         expect(result.fixed).toBe(true)
         expect(model).toHaveBeenCalledWith(expect.stringContaining('export const value = "wrong"'))
         expect(fs.readFileSync(source, 'utf8')).toBe('export const value = 1')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('parses balanced JSON with surrounding braces and 4-backtick FILE blocks containing inner triple backticks', async () => {
+      const kernel = await createCronusKernel()
+      const engine = new AutoRepairEngine(kernel)
+
+      const noisyJson = 'Note {ignore me}: {"files":[{"path":123,"content":"skip"},{"path":"src/a.ts","content":"const s = \\"}\\";"}]} tail {also ignore}'
+      expect(engine.parseRepairedFiles(noisyJson)).toEqual([
+        { relativePath: 'src/a.ts', content: 'const s = "}";' }
+      ])
+
+      const mdWithInnerFences = [
+        '### FILE: src/doc.ts',
+        '````typescript',
+        'export const md = `',
+        '```ts',
+        'const x = 1',
+        '```',
+        '`;',
+        '````',
+        'FILE: src/empty.ts',
+        '```ts',
+        '```'
+      ].join('\n')
+      expect(engine.parseRepairedFiles(mdWithInnerFences)).toEqual([
+        { relativePath: 'src/doc.ts', content: 'export const md = `\n```ts\nconst x = 1\n```\n`;' },
+        { relativePath: 'src/empty.ts', content: '' }
+      ])
+    })
+
+    it('redacts secrets in feedbackPrompt, uses dynamic prompt fences, and refuses secret-bearing source files before LLM call', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-repair-secrets-'))
+      const cleanSource = path.join(dir, 'doc.ts')
+      const secretSource = path.join(dir, 'creds.ts')
+      const token = 'ghp_' + 'Q'.repeat(36)
+      fs.writeFileSync(cleanSource, 'export const sample = "```md\\nhi\\n```"')
+      fs.writeFileSync(secretSource, `export const tok = "${token}"`)
+      try {
+        const kernel = await createCronusKernel()
+        const engine = new AutoRepairEngine(kernel)
+
+        // 1. Feedback secret is redacted & triple backticks in source get 4-backtick prompt fence
+        vi.spyOn(kernel.verifier, 'verify')
+          .mockResolvedValueOnce({
+            ok: false, totalDurationMs: 1, stages: {}, testFailures: [],
+            tsDiagnostics: [{ file: 'doc.ts', line: 1, col: 1, code: 'TS2322', severity: 'error', message: 'err', raw: 'err' }],
+            feedbackPrompt: `Auth test failed with ${token}`, summary: 'FAIL'
+          })
+          .mockResolvedValueOnce({
+            ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+            testFailures: [], feedbackPrompt: '', summary: 'PASS'
+          })
+        const model = vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [{ path: 'doc.ts', content: 'export const sample = "fixed"' }]
+        }))
+        const res = await engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} })
+        expect(res.fixed).toBe(true)
+        const sentPrompt = model.mock.calls[0]?.[0] ?? ''
+        expect(sentPrompt).not.toContain(token)
+        expect(sentPrompt).toContain('[REDACTED_GITHUB_TOKEN]')
+        expect(sentPrompt).toContain('````typescript')
+
+        // 2. Source file containing secret aborts BEFORE calling LLM
+        vi.spyOn(kernel.verifier, 'verify').mockResolvedValueOnce({
+          ok: false, totalDurationMs: 1, stages: {}, testFailures: [],
+          tsDiagnostics: [{ file: 'creds.ts', line: 1, col: 1, code: 'TS2322', severity: 'error', message: 'err', raw: 'err' }],
+          feedbackPrompt: 'Type error in creds.ts', summary: 'FAIL'
+        })
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} })).rejects.toThrow('secret credentials')
+        expect(model).toHaveBeenCalledTimes(1)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('rejects duplicate targets, directory targets, invalid maxRetries, and rolls back batch on write failure', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-repair-rollback-'))
+      fs.mkdirSync(path.join(dir, 'subdir'))
+      fs.writeFileSync(path.join(dir, 'a.ts'), 'original-a')
+      try {
+        const kernel = await createCronusKernel()
+        const engine = new AutoRepairEngine(kernel)
+
+        await expect(engine.repair({ targetDir: dir, maxRetries: -1, onIteration: () => {} })).rejects.toThrow('non-negative integer')
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1.5, onIteration: () => {} })).rejects.toThrow('non-negative integer')
+
+        const failReport = {
+          ok: false, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+          testFailures: [], feedbackPrompt: 'Fix', summary: 'FAIL'
+        }
+        vi.spyOn(kernel.verifier, 'verify').mockResolvedValue(failReport)
+
+        // Duplicate target paths in same batch rejected upfront
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [
+            { path: 'a.ts', content: 'changed-1' },
+            { path: './a.ts', content: 'changed-2' }
+          ]
+        }))
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} })).rejects.toThrow('duplicate repair target')
+        expect(fs.readFileSync(path.join(dir, 'a.ts'), 'utf8')).toBe('original-a')
+
+        // Existing directory target rejected upfront
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [
+            { path: 'a.ts', content: 'changed-1' },
+            { path: 'subdir', content: 'cannot overwrite dir' }
+          ]
+        }))
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} })).rejects.toThrow('not a regular file')
+        expect(fs.readFileSync(path.join(dir, 'a.ts'), 'utf8')).toBe('original-a')
+
+        // Mid-batch write failure rolls back earlier writes and newly created nested file/dir
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [
+            { path: 'a.ts', content: 'changed-a' },
+            { path: 'newdir/b.ts', content: 'created-b' },
+            { path: 'c.ts', content: 'fails-c' }
+          ]
+        }))
+        const origRename = fs.renameSync
+        let renameCount = 0
+        vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          renameCount++
+          if (renameCount === 3) throw new Error('Simulated ENOSPC on 3rd file')
+          return origRename(from, to)
+        })
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} })).rejects.toThrow('Simulated ENOSPC')
+        expect(fs.readFileSync(path.join(dir, 'a.ts'), 'utf8')).toBe('original-a')
+        expect(fs.existsSync(path.join(dir, 'newdir', 'b.ts'))).toBe(false)
+        expect(fs.existsSync(path.join(dir, 'newdir'))).toBe(false)
+
+        // hasFileBeenRepaired respects path boundaries and normalizes ./ and .. segments
+        const fakeResult = {
+          fixed: true, iterations: 1, repairedFiles: ['src/my-index.ts'],
+          summary: 'ok', finalVerification: failReport
+        }
+        expect(hasFileBeenRepaired(fakeResult, 'index.ts')).toBe(false)
+        expect(hasFileBeenRepaired(fakeResult, 'my-index.ts')).toBe(true)
+        expect(hasFileBeenRepaired(fakeResult, './src/a/../my-index.ts')).toBe(true)
+        expect(deduplicateRepairedFiles([
+          { relativePath: './src/a.ts', content: 'v1' },
+          { relativePath: 'src\\a.ts', content: 'v2' }
+        ])).toHaveLength(1)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('enforces parser precedence, unclosed-fence safety, prose quotes, mode preservation, and batch integrity', async () => {
+      const kernel = await createCronusKernel()
+      const engine = new AutoRepairEngine(kernel)
+
+      // P0-1: FILE: block containing embedded JSON {"files":[...]} must NOT be hijacked by JSON extractor
+      const fixturePayload = [
+        'FILE: test/parser.spec.ts',
+        '```ts',
+        'const sample = {"files":[{"path":"hijacked.ts","content":"bad"}]};',
+        '```'
+      ].join('\n')
+      const parsedFixture = engine.parseRepairedFiles(fixturePayload)
+      expect(parsedFixture).toEqual([{
+        relativePath: 'test/parser.spec.ts',
+        content: 'const sample = {"files":[{"path":"hijacked.ts","content":"bad"}]};'
+      }])
+
+      // P0-2: Unclosed 4-backtick block containing inner 3-backtick fence must be discarded (never truncated)
+      const truncatedPayload = [
+        'FILE: src/doc.ts',
+        '````ts',
+        'const x = `',
+        '```',
+        'inner',
+        '```',
+        '`;'
+      ].join('\n')
+      expect(engine.parseRepairedFiles(truncatedPayload)).toEqual([])
+
+      // P2-2: Indented FILE: block parses cleanly
+      const indentedPayload = '  ### FILE: src/indented.ts\n  ```ts\n  export const n = 1\n  ```'
+      expect(engine.parseRepairedFiles(indentedPayload)).toEqual([
+        { relativePath: 'src/indented.ts', content: '  export const n = 1' }
+      ])
+
+      // P1-1: Unmatched quote in prose before valid JSON still parses JSON cleanly
+      const proseQuoteJson = 'Fixed unmatched " quote in line 10:\n{"files":[{"path":"src/ok.ts","content":"export const ok = 1"}]}'
+      expect(engine.parseRepairedFiles(proseQuoteJson)).toEqual([
+        { relativePath: 'src/ok.ts', content: 'export const ok = 1' }
+      ])
+
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-repair-integrity-'))
+      try {
+        const failReport = {
+          ok: false, totalDurationMs: 1, stages: {},
+          tsDiagnostics: [{ file: 'script.sh', line: 1, col: 1, code: 'TS1', message: 'err', severity: 'error' as const, raw: 'err' }],
+          testFailures: [], feedbackPrompt: 'fix', summary: 'FAIL'
+        }
+        const passReport = {
+          ok: true, totalDurationMs: 1, stages: {},
+          tsDiagnostics: [], testFailures: [], feedbackPrompt: '', summary: 'PASS'
+        }
+
+        // P2-1: Non-existent targetDir throws consistent error and aborts stateMachine
+        await expect(engine.repair({ targetDir: path.join(dir, 'does-not-exist') }))
+          .rejects.toThrow('targetDir must be an existing directory')
+        expect(engine.stateMachine.state).toBe('aborted')
+
+        // P1-3: Preserves executable mode (0o755) across patch
+        const scriptPath = path.join(dir, 'script.sh')
+        fs.writeFileSync(scriptPath, '#!/bin/sh\necho old\n', { mode: 0o755 })
+        fs.chmodSync(scriptPath, 0o755)
+        vi.spyOn(kernel.verifier, 'verify')
+          .mockResolvedValueOnce(failReport)
+          .mockResolvedValueOnce(passReport)
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(
+          'FILE: ./script.sh\n```sh\n#!/bin/sh\necho new\n```'
+        )
+        const modeResult = await engine.repair({ targetDir: dir, maxRetries: 2, onIteration: () => {} })
+        expect(modeResult.fixed).toBe(true)
+        expect(modeResult.repairedFiles).toEqual(['script.sh'])
+        expect(fs.statSync(scriptPath).mode & 0o777).toBe(0o755)
+
+        // P1-5: Early abort on empty repairs reports exact iteration and abort summary
+        vi.spyOn(kernel.verifier, 'verify').mockResolvedValue(failReport)
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce('No code blocks here.')
+        const abortResult = await engine.repair({ targetDir: dir, maxRetries: 5, onIteration: () => {} })
+        expect(abortResult.fixed).toBe(false)
+        expect(abortResult.iterations).toBe(1)
+        expect(abortResult.finalState).toBe('aborted')
+        expect(abortResult.summary).toContain('aborted at iteration 1')
+
+        // maxRetries: 0 when failing exhausts immediately with 0 iterations
+        const zeroResult = await engine.repair({ targetDir: dir, maxRetries: 0, onIteration: () => {} })
+        expect(zeroResult.fixed).toBe(false)
+        expect(zeroResult.iterations).toBe(0)
+        expect(zeroResult.finalState).toBe('exhausted')
+
+        // P1-2: Intra-batch file/dir prefix conflict & existing file-as-parent rejected BEFORE patching transition
+        const states: string[] = []
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [
+            { path: 'pkg', content: 'file' },
+            { path: 'pkg/index.ts', content: 'nested' }
+          ]
+        }))
+        await expect(engine.repair({
+          targetDir: dir, maxRetries: 1, onIteration: () => {},
+          onStateTransition: e => states.push(e.to)
+        })).rejects.toThrow('conflicting file and directory targets')
+        expect(states).not.toContain('patching')
+
+        fs.writeFileSync(path.join(dir, 'existing-file'), 'data')
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [{ path: 'existing-file/sub.ts', content: 'x' }]
+        }))
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} }))
+          .rejects.toThrow('parent path is not a directory')
+
+        // P0-3: Oversized existing repair target (> 2 MiB) rejected before reading original bytes
+        const bigPath = path.join(dir, 'huge.ts')
+        fs.writeFileSync(bigPath, Buffer.alloc(2 * 1024 * 1024 + 16, 0x61))
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [{ path: 'huge.ts', content: 'export const small = 1' }]
+        }))
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} }))
+          .rejects.toThrow('exceeds')
+
+        // Oversized LLM-generated content and secret-bearing LLM output rejected upfront
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [{ path: 'out-big.ts', content: 'x'.repeat(2 * 1024 * 1024 + 16) }]
+        }))
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} }))
+          .rejects.toThrow('exceeds')
+
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(JSON.stringify({
+          files: [{ path: 'out-secret.ts', content: 'export const t = "ghp_123456789012345678901234567890123456"' }]
+        }))
+        await expect(engine.repair({ targetDir: dir, maxRetries: 1, onIteration: () => {} }))
+          .rejects.toThrow('secret credentials')
+        expect(fs.existsSync(path.join(dir, 'out-secret.ts'))).toBe(false)
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }
