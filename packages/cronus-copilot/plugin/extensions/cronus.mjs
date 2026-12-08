@@ -2325,6 +2325,13 @@ var KnowledgeStore = class {
 };
 
 // packages/cronus-core/dist/native/delivery.js
+function safeRealpath(target) {
+  try {
+    return fs5.realpathSync(target);
+  } catch {
+    return void 0;
+  }
+}
 function enumeration2(value, values, name) {
   for (const candidate of values)
     if (value === candidate)
@@ -2892,7 +2899,7 @@ var NativeDelivery = class {
       return "Unclassified tool cannot run inside a managed Cronus run";
     if (!activationReady(state.activation) && action.kind !== "read") {
       const activation = state.activation;
-      if (action.kind === "shell" && activation && state.outcome === "active" && (!action.cwd || fs5.realpathSync(action.cwd) === this.root) && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
+      if (action.kind === "shell" && activation && state.outcome === "active" && !action.background && (!action.cwd || safeRealpath(action.cwd) === this.root) && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
         const guard = activation.probes[0];
         const inventory = activation.probes[1];
         if (guard.status === "pending" && action.command === guard.command) {
@@ -2904,9 +2911,11 @@ var NativeDelivery = class {
       return "Native activation probes and the initial Git inventory are required before implementation";
     }
     if (action.kind === "shell") {
+      if (action.background)
+        return "Background shell execution cannot establish terminal Cronus check evidence";
       if (this.checkDigest(state.policy) !== state.approvedCheckDigest)
         return "Check executable inputs changed; renewed human approval required";
-      if (action.cwd && fs5.realpathSync(action.cwd) !== this.root)
+      if (action.cwd && safeRealpath(action.cwd) !== this.root)
         return "Checks must run at the canonical worktree root";
       const approved = state.outcome === "active" && state.stage === "verify" && state.checks.some((c) => c.status === "pending" && state.policy.checks.some((p) => p.id === c.id && p.command === action.command));
       return approved ? void 0 : "Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools";
@@ -2930,6 +2939,9 @@ var NativeDelivery = class {
         if (resolved === scopedPath(this.root, state.policy.requirements) || state.policyPath && resolved === scopedPath(this.root, state.policyPath)) {
           return "Frozen requirement/policy changes require a new approved run";
         }
+        if (state.taste && resolved === scopedPath(this.root, state.taste.catalogPath) || state.playbook && resolved === scopedPath(this.root, state.playbook.catalogPath ?? "cronus.playbooks.json")) {
+          return "Frozen governance catalog changes require a new approved run";
+        }
         if (!state.plan?.approved || state.stage === "plan")
           return "Approve the plan before editing";
         if (!state.policy.scope.some((p) => within(scopedPath(this.root, p), resolved)))
@@ -2948,7 +2960,7 @@ var NativeDelivery = class {
     }
     if (!activationReady(state.activation) && state.activation) {
       this.reconciled(state);
-      if (fs5.realpathSync(cwd) !== this.root || state.outcome !== "active" || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest)
+      if (safeRealpath(cwd) !== this.root || state.outcome !== "active" || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest)
         return false;
       if (state.activation.probes.some((p) => p.invocationId === invocationId)) {
         throw new NativeDeliveryError("DUPLICATE_INVOCATION", "Activation invocation was already claimed");
@@ -2962,7 +2974,7 @@ var NativeDelivery = class {
       this.save(state);
       return true;
     }
-    if (fs5.realpathSync(cwd) !== this.root || state.stage !== "verify" || state.outcome !== "active")
+    if (safeRealpath(cwd) !== this.root || state.stage !== "verify" || state.outcome !== "active")
       return false;
     if (this.executionRecords(state).some((c) => c.invocationId === invocationId)) {
       throw new NativeDeliveryError("DUPLICATE_INVOCATION", "A native invocation may be claimed only once");
@@ -2987,7 +2999,7 @@ var NativeDelivery = class {
       return this.observeActivation(state, probe, observation);
     const check = state.checks.find((c) => c.invocationId === observation.invocationId);
     const definition = state.policy.checks.find((c) => c.id === check?.id);
-    if (!check || !definition || definition.command !== observation.command || fs5.realpathSync(observation.cwd) !== this.root) {
+    if (!check || !definition || definition.command !== observation.command || safeRealpath(observation.cwd) !== this.root) {
       throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native check invocation");
     }
     if (check.status !== "running")
@@ -3057,7 +3069,7 @@ var NativeDelivery = class {
   }
   observeActivation(state, probe, observation) {
     const activation = state.activation;
-    if (probe.command !== observation.command || fs5.realpathSync(observation.cwd) !== this.root) {
+    if (probe.command !== observation.command || safeRealpath(observation.cwd) !== this.root) {
       throw new NativeDeliveryError("UNBOUND_RESULT", "No matching native activation invocation");
     }
     if (probe.status !== "running")
@@ -3857,18 +3869,103 @@ var NativeSession = class {
 // packages/cronus-core/dist/native/tools.js
 import fs6 from "node:fs";
 import path7 from "node:path";
+var SINGLE_PATH_KEYS = ["path", "filePath", "file_path", "file"];
+var READ_PATH_KEYS = [...SINGLE_PATH_KEYS, "directory", "dir"];
+var SHELL_CWD_KEYS = ["workdir", "cwd", "directory", "dir"];
+var PATCH_KEYS = ["patch", "patchText", "input"];
+var PATTERN_KEYS = ["pattern", "patterns", "glob", "iglob", "include", "name"];
+var RECURSIVE_READ_TOOLS = /* @__PURE__ */ new Set(["grep", "glob", "find", "view"]);
+var WRITE_TOOLS = /* @__PURE__ */ new Set(["write", "write_file", "edit", "edit_file", "multiedit", "create"]);
+var READ_TOOLS = /* @__PURE__ */ new Set(["read", "read_file", "list", "ls", "glob", "find", "grep", "list_directory", "view"]);
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0 && !value.includes("\0") ? value : void 0;
+}
+function hasUnsafePathSyntax(value) {
+  return value.includes("\\") || value.includes("\0") || /^[a-zA-Z]:/.test(value);
+}
+function collectAliasedPaths(source, keys2, includePathsList) {
+  const paths2 = [];
+  for (const key of keys2) {
+    if (source[key] === void 0)
+      continue;
+    const value = nonEmptyString(source[key]);
+    if (!value || hasUnsafePathSyntax(value))
+      return { paths: [], invalid: true };
+    paths2.push(value);
+  }
+  if (includePathsList && source.paths !== void 0) {
+    const raw = source.paths;
+    if (typeof raw === "string") {
+      const value = nonEmptyString(raw);
+      if (!value || hasUnsafePathSyntax(value))
+        return { paths: [], invalid: true };
+      paths2.push(value);
+    } else if (Array.isArray(raw) && raw.length > 0) {
+      for (const entry of raw) {
+        const value = nonEmptyString(entry);
+        if (!value || hasUnsafePathSyntax(value))
+          return { paths: [], invalid: true };
+        paths2.push(value);
+      }
+    } else {
+      return { paths: [], invalid: true };
+    }
+  }
+  return { paths: paths2, invalid: false };
+}
+function isUnsafePatternText(value) {
+  if (typeof value !== "string")
+    return true;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes("\0") || trimmed.includes("\\"))
+    return true;
+  if (trimmed.includes("..") || /\[[^\]]*\.[^\]]*\]/.test(trimmed))
+    return true;
+  return /(^|[{,!])\s*(?:\/|[a-zA-Z]:)/.test(trimmed);
+}
+function hasUnsafePatterns(args) {
+  for (const key of PATTERN_KEYS) {
+    const value = args[key];
+    if (value === void 0)
+      continue;
+    if (key === "patterns") {
+      if (!Array.isArray(value) || value.length === 0 || value.some(isUnsafePatternText))
+        return true;
+    } else if (isUnsafePatternText(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+var PATCH_TARGET_RE = /^\s*\*\*\*\s+(?:Add File|Update File|Delete File|Move to):(.*)$/;
+var PATCH_META_RE = /^\s*\*\*\*\s+(?:Begin Patch|End Patch|End of File)\s*$/;
+var SUSPECT_PATCH_DIRECTIVE_RE = /^(?:\s*\*\*\*|(?:---|\+\+\+)\s+\S+|(?:rename|copy)\s+to\s+\S+)/i;
 function nativeToolAction(name, value, directory) {
   if (name === KNOWLEDGE_TOOL.name || NATIVE_TOOLS.some((tool) => tool.name === name))
     return { kind: "cronus" };
   const args = isRecord(value) ? value : {};
-  const cwd = typeof args.workdir === "string" ? path7.resolve(directory, args.workdir) : directory;
-  if (name === "bash")
+  if (name === "bash") {
+    let resolvedCwd;
+    for (const key of SHELL_CWD_KEYS) {
+      if (args[key] === void 0)
+        continue;
+      const raw = nonEmptyString(args[key]);
+      if (!raw || hasUnsafePathSyntax(raw))
+        return { kind: "unknown" };
+      const candidate = path7.resolve(directory, raw);
+      if (resolvedCwd !== void 0 && resolvedCwd !== candidate)
+        return { kind: "unknown" };
+      resolvedCwd = candidate;
+    }
+    const cwd = resolvedCwd ?? directory;
+    const background = args.mode !== void 0 && args.mode !== "sync" || args.detach !== void 0 && args.detach !== false || args.run_in_background !== void 0 && args.run_in_background !== false || args.background !== void 0 && args.background !== false;
     return {
       kind: "shell",
       cwd,
-      ...typeof args.command === "string" ? { command: args.command } : {}
+      ...typeof args.command === "string" ? { command: args.command } : {},
+      ...background ? { background: true } : {}
     };
-  const inputPath = args.path ?? args.filePath ?? args.file_path ?? args.file;
+  }
   const canonicalDirectory = fs6.realpathSync(directory);
   const normalize = (filename) => {
     if (!path7.isAbsolute(filename))
@@ -3879,20 +3976,83 @@ function nativeToolAction(name, value, directory) {
     return filename;
   };
   if (name === "apply_patch") {
-    const patch = args.patch ?? args.patchText ?? args.input;
-    if (typeof patch !== "string")
+    if (SINGLE_PATH_KEYS.some((key) => args[key] !== void 0) || args.paths !== void 0) {
       return { kind: "unknown" };
-    const paths2 = [...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((m) => normalize(m[1]));
+    }
+    const patches = [];
+    for (const key of PATCH_KEYS) {
+      if (args[key] === void 0)
+        continue;
+      const text2 = nonEmptyString(args[key]);
+      if (!text2)
+        return { kind: "unknown" };
+      patches.push(text2);
+    }
+    if (patches.length === 0)
+      return { kind: "unknown" };
+    const paths2 = [];
+    for (const patch of patches) {
+      let foundTarget = false;
+      for (const rawLine of patch.replace(/\r\n/g, "\n").split("\n")) {
+        const line = rawLine.replace(/\r$/, "");
+        const targetMatch = PATCH_TARGET_RE.exec(line);
+        if (targetMatch) {
+          const target = targetMatch[1].trim();
+          if (!target || hasUnsafePathSyntax(target))
+            return { kind: "unknown" };
+          paths2.push(normalize(target));
+          foundTarget = true;
+          continue;
+        }
+        if (PATCH_META_RE.test(line))
+          continue;
+        if (SUSPECT_PATCH_DIRECTIVE_RE.test(line))
+          return { kind: "unknown" };
+      }
+      if (!foundTarget)
+        return { kind: "unknown" };
+    }
     return paths2.length > 0 ? { kind: "write", paths: paths2 } : { kind: "unknown" };
   }
-  if (["write", "write_file", "edit", "edit_file", "multiedit", "create"].includes(name)) {
-    return typeof inputPath === "string" ? { kind: "write", paths: [normalize(inputPath)] } : { kind: "unknown" };
+  if (WRITE_TOOLS.has(name)) {
+    const topLevel = collectAliasedPaths(args, SINGLE_PATH_KEYS, true);
+    if (topLevel.invalid)
+      return { kind: "unknown" };
+    const paths2 = [...topLevel.paths];
+    for (const listKey of ["edits", "files"]) {
+      const entries2 = args[listKey];
+      if (entries2 === void 0)
+        continue;
+      if (!Array.isArray(entries2) || entries2.length === 0)
+        return { kind: "unknown" };
+      for (const entry of entries2) {
+        if (!isRecord(entry))
+          return { kind: "unknown" };
+        const nested = collectAliasedPaths(entry, SINGLE_PATH_KEYS, true);
+        if (nested.invalid)
+          return { kind: "unknown" };
+        if (nested.paths.length === 0 && (listKey === "files" || topLevel.paths.length === 0)) {
+          return { kind: "unknown" };
+        }
+        paths2.push(...nested.paths);
+      }
+    }
+    return paths2.length > 0 ? { kind: "write", paths: paths2.map(normalize) } : { kind: "unknown" };
   }
-  if (["read", "read_file", "list", "ls", "glob", "find", "grep", "list_directory", "view"].includes(name)) {
+  if (READ_TOOLS.has(name)) {
+    if (hasUnsafePatterns(args))
+      return { kind: "unknown" };
+    if (args.recursive !== void 0 && typeof args.recursive !== "boolean")
+      return { kind: "unknown" };
+    const collected = collectAliasedPaths(args, READ_PATH_KEYS, true);
+    if (collected.invalid)
+      return { kind: "unknown" };
+    const targets = collected.paths.length > 0 ? collected.paths : ["."];
+    const recursive = RECURSIVE_READ_TOOLS.has(name) || args.recursive === true;
     return {
       kind: "read",
-      paths: [normalize(typeof inputPath === "string" ? inputPath : ".")],
-      ...name === "grep" ? { recursive: true } : {}
+      paths: targets.map(normalize),
+      ...recursive ? { recursive: true } : {}
     };
   }
   return { kind: "unknown" };
@@ -3962,16 +4122,19 @@ function createCronusExtension(directory) {
   const onPreToolUse = (input) => {
     const managed = session(input.sessionId);
     if (!managed.active) return void 0;
-    const action = nativeToolAction(input.toolName, input.toolArgs, directory);
-    if (action.kind === "shell") action.cwd = input.workingDirectory;
-    const invocationId = input.toolCallId ?? "";
-    const denied = managed.before(invocationId, action);
-    if (denied?.startsWith(GUARD_BLOCK_PREFIX)) {
-      managed.after(invocationId, { passed: false, output: denied, observedCommand: action.command });
-    } else if (action.kind === "shell" && action.command && input.toolCallId) {
-      pendingShell.set(input.toolCallId, { sessionId: input.sessionId, command: action.command });
+    try {
+      const action = nativeToolAction(input.toolName, input.toolArgs, input.workingDirectory || directory);
+      const invocationId = input.toolCallId ?? "";
+      const denied = managed.before(invocationId, action);
+      if (denied?.startsWith(GUARD_BLOCK_PREFIX)) {
+        managed.after(invocationId, { passed: false, output: denied, observedCommand: action.command });
+      } else if (!denied && action.kind === "shell" && action.command && input.toolCallId) {
+        pendingShell.set(input.toolCallId, { sessionId: input.sessionId, command: action.command });
+      }
+      return denied ? { permissionDecision: "deny", permissionDecisionReason: denied } : void 0;
+    } catch (error) {
+      return { permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) };
     }
-    return denied ? { permissionDecision: "deny", permissionDecisionReason: denied } : void 0;
   };
   const onPostToolUseFailure = (input) => {
     const toolCallId = input.toolCallId;
