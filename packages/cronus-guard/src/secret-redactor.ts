@@ -3,10 +3,12 @@ export interface SecretPattern {
   pattern: RegExp
 }
 
+const PRIVATE_KEY_LABEL = String.raw`(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?`
+
 export const DEFAULT_SECRET_PATTERNS: SecretPattern[] = [
   {
     name: 'GITHUB_TOKEN',
-    pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}\b/g
+    pattern: /\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b/g
   },
   {
     name: 'OPENAI_API_KEY',
@@ -18,15 +20,26 @@ export const DEFAULT_SECRET_PATTERNS: SecretPattern[] = [
   },
   {
     name: 'AWS_ACCESS_KEY',
-    pattern: /\bAKIA[0-9A-Z]{16}\b/g
+    pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
+  },
+  {
+    name: 'SLACK_TOKEN',
+    pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g
   },
   {
     name: 'PRIVATE_KEY_BLOCK',
-    pattern: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g
+    pattern: new RegExp(
+      String.raw`-----BEGIN ${PRIVATE_KEY_LABEL}-----[\s\S]*?-----END ${PRIVATE_KEY_LABEL}-----`,
+      'g'
+    )
+  },
+  {
+    name: 'BEARER_TOKEN',
+    pattern: /\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9._~+/=-]{16,})/gi
   },
   {
     name: 'GENERIC_PASSWORD',
-    pattern: /\b(?:password|passwd|pwd|secret|api_key|apikey|token)\b\s*[:=]\s*["']([^"'\r\n]{4,})["']/gi
+    pattern: /\b(?:password|passwd|pwd|secret|secret_key|client_secret|api_key|api-key|apikey|access_token|auth_token|token)\b\s*[:=]\s*(["'])(?!\[REDACTED_[A-Z0-9_]+\]\1)((?:(?!\1)[^\r\n]){4,})\1/gi
   }
 ]
 
@@ -49,22 +62,40 @@ export class SecretRedactor {
     const foundSecrets: { type: string; count: number }[] = []
 
     for (const rule of this.patterns) {
-      const regex = new RegExp(rule.pattern.source, rule.pattern.flags)
+      const flags = `${rule.pattern.flags.replace(/[gd]/g, '')}gd`
+      const regex = new RegExp(rule.pattern.source, flags)
       let matchCount = 0
+      let out = ''
+      let lastIndex = 0
 
-      text = text.replace(regex, (...args: (string | number)[]) => {
+      for (const m of text.matchAll(regex)) {
+        const matchIndex = m.index ?? 0
+        const fullMatch = m[0]
         matchCount++
         totalRedacted++
-        const match = args[0] as string
-        // The last two items in args are offset (number) and full input string (string)
-        const groups = args.slice(1, -2).filter((g): g is string => typeof g === 'string')
-        if (groups.length > 0 && groups[0] !== undefined) {
-          return match.replace(groups[0], `[REDACTED_${rule.name}]`)
+
+        let groupSpan: [number, number] | undefined
+        if (m.indices) {
+          for (let i = m.indices.length - 1; i >= 1; i--) {
+            if (m.indices[i] !== undefined) {
+              groupSpan = m.indices[i]
+              break
+            }
+          }
         }
-        return `[REDACTED_${rule.name}]`
-      })
+
+        out += text.slice(lastIndex, matchIndex)
+        if (groupSpan) {
+          const [start, end] = groupSpan
+          out += `${text.slice(matchIndex, start)}[REDACTED_${rule.name}]${text.slice(end, matchIndex + fullMatch.length)}`
+        } else {
+          out += `[REDACTED_${rule.name}]`
+        }
+        lastIndex = matchIndex + fullMatch.length
+      }
 
       if (matchCount > 0) {
+        text = out + text.slice(lastIndex)
         foundSecrets.push({ type: rule.name, count: matchCount })
       }
     }
@@ -78,7 +109,7 @@ export class SecretRedactor {
 
   containsSecrets(input: string): boolean {
     for (const rule of this.patterns) {
-      const regex = new RegExp(rule.pattern.source, rule.pattern.flags)
+      const regex = new RegExp(rule.pattern.source, rule.pattern.flags.replace(/g/g, ''))
       if (regex.test(input)) {
         return true
       }

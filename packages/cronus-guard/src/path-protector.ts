@@ -1,3 +1,5 @@
+import path from 'node:path'
+
 export class ProtectedPathViolationError extends Error {
   constructor(public readonly targetPath: string, public readonly rule: string) {
     super(`Access denied to protected file or path: "${targetPath}" (matched rule: "${rule}")`)
@@ -5,14 +7,22 @@ export class ProtectedPathViolationError extends Error {
   }
 }
 
+const NULL_BYTE_PATTERN = /\0/
+
 export const DEFAULT_PROTECTED_PATH_PATTERNS = [
-  /(?:^|[\\/])\.env(?:\.[a-zA-Z0-9_-]+)*$/,
-  /(?:^|[\\/])\.npmrc$/,
-  /(?:^|[\\/])\.netrc$/,
-  /(?:^|[\\/])id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$/,
-  /(?:^|[\\/]).*\.(?:pem|key|pkcs12|pfx|keystore)$/i,
-  /(?:^|[\\/])(?:credentials|secret_token|service_account.*\.json)$/i
+  /(?:^|\/)\.env(?:\.(?!(?:example|sample|template|dist)(?:$|\/))[a-zA-Z0-9_-]+)*\.?(?:$|\/)/i,
+  /(?:^|\/)\.(?:npmrc|netrc|pypirc|pgpass)(?:$|\/)/i,
+  /(?:^|\/)(?:\.aws\/credentials|\.docker\/config\.json|\.kube\/config)(?:$|\/)/i,
+  /(?:^|\/)id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?(?:$|\/)/i,
+  /(?:^|\/)[^/]*\.(?:pem|key|pkcs12|pfx|keystore)(?:$|\/)/i,
+  /(?:^|\/)(?:credentials|secret_token|service_account[^/]*\.json)(?:$|\/)/i
 ]
+
+function normalizeGuardPath(targetPath: string): string {
+  const cleaned = targetPath.trim().replace(/\\/g, '/').replace(/^[a-zA-Z]:(?![/])/, '$&/')
+  const posix = path.posix.normalize(cleaned)
+  return posix.length > 1 ? posix.replace(/\/+$/, '') : posix
+}
 
 export class PathProtector {
   private patterns: RegExp[]
@@ -21,28 +31,27 @@ export class PathProtector {
     this.patterns = [...DEFAULT_PROTECTED_PATH_PATTERNS, ...customPatterns]
   }
 
-  isProtected(path: string): boolean {
-    const normalized = path.replace(/\\/g, '/')
-    return this.patterns.some(pattern => pattern.test(normalized))
+  isProtected(targetPath: string): boolean {
+    return this.matchesPattern(targetPath) !== undefined
   }
 
-  matchesPattern(path: string): RegExp | undefined {
-    const normalized = path.replace(/\\/g, '/')
+  matchesPattern(targetPath: string): RegExp | undefined {
+    if (NULL_BYTE_PATTERN.test(targetPath)) return NULL_BYTE_PATTERN
+    const normalized = normalizeGuardPath(targetPath)
     return this.patterns.find(pattern => pattern.test(normalized))
   }
 
-  assertAllowed(path: string): void {
-    const normalized = path.replace(/\\/g, '/')
-    for (const pattern of this.patterns) {
-      if (pattern.test(normalized)) {
-        throw new ProtectedPathViolationError(path, pattern.source)
-      }
+  assertAllowed(targetPath: string): void {
+    const matched = this.matchesPattern(targetPath)
+    if (matched) {
+      throw new ProtectedPathViolationError(targetPath, matched.source)
     }
   }
 }
 
 export function isSystemOrHiddenPath(targetPath: string): boolean {
-  const normalized = targetPath.replace(/\\/g, '/')
-  return normalized.split('/').some(segment => segment.startsWith('.') || segment === 'node_modules')
+  return normalizeGuardPath(targetPath)
+    .split('/')
+    .some(segment => (segment.startsWith('.') && segment !== '.') || segment.toLowerCase() === 'node_modules')
 }
 

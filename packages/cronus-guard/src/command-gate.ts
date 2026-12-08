@@ -11,25 +11,41 @@ export interface CommandRule {
   reason: string
 }
 
+const TOKEN_END = String.raw`(?=\s|$|[;&|)>` + '`' + String.raw`<])`
+const SEG = String.raw`[^;&|\n)` + '`' + String.raw`]*`
+
+const GIT_OPT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"';&|)>` + '`' + String.raw`<]+)`
+const GIT_GLOBAL_OPTS =
+  String.raw`(?:\s+(?:-[Cc]\s*${GIT_OPT_ARG}|--(?:git-dir|work-tree|namespace)\s+(?!-)${GIT_OPT_ARG}|--[a-z-]+(?:=${GIT_OPT_ARG})?|-[pP]))*`
+
+const DANGEROUS_TARGET =
+  String.raw`['"]?(?:\/+(?:\.\.?|\*)?|~(?:\/+(?:\.\.?|\*)?)?|\.\.(?:\/+[^\s;&|)>` + '`' + String.raw`<]*)?|\.\/+\.\.(?:\/+[^\s;&|)>` + '`' + String.raw`<]*)?|\$(?:HOME|\{HOME\})(?:\/+(?:\.\.?|\*)?)?|\/+(?:etc|usr|var|bin|sbin|lib|boot|dev|proc|sys|root|home|Users|Library|opt|private|srv|mnt|System|Applications)(?:\/+(?:\.\.?|\*)?)?)['"]?`
+
 export const DEFAULT_DESTRUCTIVE_COMMAND_RULES: CommandRule[] = [
   {
     name: 'ROOT_OR_PARENT_DELETION',
-    pattern: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f?|--recursive)\s+(?:\/|~|\.\.|\/etc|\/usr|\/var|\/System|\/Applications)(?:\s|$)/,
+    pattern: new RegExp(
+      String.raw`\brm\b(?=${SEG}\s['"]?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)['"]?${TOKEN_END})${SEG}\s${DANGEROUS_TARGET}${TOKEN_END}`
+    ),
     reason: 'Recursive deletion of root, home, or system parent paths is prohibited'
   },
   {
     name: 'GIT_HARD_RESET',
-    pattern: /\bgit\s+reset\s+--hard\b/,
+    pattern: new RegExp(String.raw`\bgit${GIT_GLOBAL_OPTS}\s+reset\b${SEG}\s['"]?--hard['"]?${TOKEN_END}`),
     reason: 'git reset --hard can cause irrecoverable working tree data loss'
   },
   {
     name: 'GIT_FORCE_PUSH',
-    pattern: /\bgit\s+push\s+(?:--force|-f)\b/,
+    pattern: new RegExp(
+      String.raw`\bgit${GIT_GLOBAL_OPTS}\s+push\b${SEG}\s['"]?(?:--force(?:-with-lease(?:=[^\s;&|)>` + '`' + String.raw`<'"]+)?|-if-includes)?|-f|\+[^\s;&|)>` + '`' + String.raw`<'"]+)['"]?${TOKEN_END}`
+    ),
     reason: 'git force push can overwrite remote repository history'
   },
   {
     name: 'GIT_CLEAN_FORCE',
-    pattern: /\bgit\s+clean\s+-[a-zA-Z]*f\b/,
+    pattern: new RegExp(
+      String.raw`\bgit${GIT_GLOBAL_OPTS}\s+clean\b${SEG}\s['"]?(?:-[a-zA-Z]*f[a-zA-Z]*|--force)['"]?${TOKEN_END}`
+    ),
     reason: 'git clean -f deletes untracked files permanently'
   },
   {
@@ -39,12 +55,16 @@ export const DEFAULT_DESTRUCTIVE_COMMAND_RULES: CommandRule[] = [
   },
   {
     name: 'DISK_DESTRUCTION',
-    pattern: /\b(?:mkfs|fdisk|dd\s+if=)/,
+    pattern: new RegExp(
+      String.raw`\b(?:mkfs(?:\.[a-z0-9]+)?|s?fdisk|parted|wipefs|dd\b${SEG}\sof=\/dev\/(?!null${TOKEN_END}))`
+    ),
     reason: 'Direct filesystem/disk formatting commands are forbidden'
   },
   {
     name: 'PERMISSIVE_CHMOD_ROOT',
-    pattern: /\bchmod\s+(?:-R\s+)?777\s+(?:\/|~|\/usr|\/etc)/,
+    pattern: new RegExp(
+      String.raw`\bchmod\b(?=${SEG}\s['"]?(?:0*777|(?:a|ugo)?[+=]rwx)['"]?${TOKEN_END})${SEG}\s${DANGEROUS_TARGET}${TOKEN_END}`
+    ),
     reason: 'Broad permissive chmod on root/system folders is prohibited'
   }
 ]
@@ -85,6 +105,6 @@ export class CommandGate {
 }
 
 export function isGitCommand(command: string): boolean {
-  return /^\s*(?:git|rtk\s+git)\b/.test(command)
+  return /^\s*(?:rtk(?:\s+proxy)?\s+)?git\b/.test(command)
 }
 
