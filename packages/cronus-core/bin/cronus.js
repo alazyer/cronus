@@ -13,6 +13,7 @@ import { CronusDashboardServer } from '../dist/dashboard.js'
 import { GitHookManager } from '../dist/git-hook.js'
 import { loadCronusConfig, formatConfig, assertAutonomyLevel } from '../dist/config.js'
 import { parseTasteSelection, TasteError } from '../dist/taste.js'
+import { listAvailablePlaybooks, resolvePlaybook, formatPlaybookDetail, PlaybookError } from '../dist/playbook.js'
 import { CronusDoctor } from '../dist/doctor.js'
 import { WorkspaceStatusInspector } from '../dist/status.js'
 import { DeliveryHistoryTracker } from '../dist/history.js'
@@ -23,6 +24,101 @@ import { decomposePrd, formatPrdContractMarkdown } from '../dist/prd-decomposer.
 import { preparePrdDraft, writePrdDraft } from '../dist/prd-draft.js'
 import { productInputPath, scopedPath } from '../dist/native/storage.js'
 import { RsiEvolutionEngine } from '../dist/rsi/index.js'
+
+const PLAYBOOK_HELP = `cronus playbook list|show|validate [options]
+  list [targetDir] [--json]       List built-in and project playbooks
+  show <id> [targetDir] [--json]  Inspect enforced rules, sections, and stage steps
+  validate [targetDir] [--json]   Validate cronus.playbooks.json (fail-closed)`
+
+const PLAYBOOK_SUBCOMMANDS = new Set(['help', 'list', 'show', 'validate'])
+
+function runPlaybookCommand(args) {
+  let isJson = false
+  let wantHelp = false
+  const positional = []
+  try {
+    for (let i = 1; i < args.length; i++) {
+      const arg = args[i]
+      if (typeof arg !== 'string' || !arg.trim()) {
+        throw new PlaybookError('Playbook arguments must be non-empty')
+      }
+      if (arg === '--json') {
+        if (isJson) throw new PlaybookError('Duplicate --json option')
+        isJson = true
+      } else if (arg === '--help' || arg === '-h') {
+        wantHelp = true
+      } else if (arg.startsWith('-')) {
+        throw new PlaybookError('Unknown playbook option')
+      } else {
+        positional.push(arg)
+      }
+    }
+    const [sub, ...rest] = positional
+    if (wantHelp || sub === 'help' || (!sub && !isJson)) {
+      if (isJson || rest.length > 0 || (sub !== undefined && !PLAYBOOK_SUBCOMMANDS.has(sub))) {
+        throw new PlaybookError(`Usage:\n${PLAYBOOK_HELP}`)
+      }
+      console.log(PLAYBOOK_HELP)
+      return
+    }
+    if (sub === 'list') {
+      if (rest.length > 1) throw new PlaybookError('Usage: cronus playbook list [targetDir] [--json]')
+      const inspection = listAvailablePlaybooks(path.resolve(process.cwd(), rest[0] ?? '.'))
+      if (isJson) {
+        console.log(JSON.stringify({ ok: true, ...inspection }, null, 2))
+        return
+      }
+      console.log(`Available Playbooks (${inspection.playbooks.length}):`)
+      for (const pb of inspection.playbooks) {
+        const streak = pb.maxConsecutiveVerifyFailures !== undefined
+          ? ` | stop: ${pb.maxConsecutiveVerifyFailures} failed waves` : ''
+        console.log(`  - ${pb.id} [${pb.source}] (${pb.minLevel}${streak}) ${pb.digest.slice(0, 12)}`)
+        console.log(`    ${pb.summary}`)
+        console.log(`    Sections: ${pb.requiredPlanSections.map(s => `## ${s}`).join(', ')}`)
+      }
+      return
+    }
+    if (sub === 'show') {
+      if (rest.length < 1 || rest.length > 2) {
+        throw new PlaybookError('Usage: cronus playbook show <id> [targetDir] [--json]')
+      }
+      const snapshot = resolvePlaybook(path.resolve(process.cwd(), rest[1] ?? '.'), { id: rest[0] })
+      console.log(isJson ? JSON.stringify({ ok: true, playbook: snapshot }, null, 2) : formatPlaybookDetail(snapshot))
+      return
+    }
+    if (sub === 'validate') {
+      if (rest.length > 1) throw new PlaybookError('Usage: cronus playbook validate [targetDir] [--json]')
+      const inspection = listAvailablePlaybooks(path.resolve(process.cwd(), rest[0] ?? '.'))
+      const projectPlaybooks = inspection.playbooks.filter(pb => pb.source === 'project').map(pb => pb.id)
+      const builtinCount = inspection.playbooks.length - projectPlaybooks.length
+      if (isJson) {
+        console.log(JSON.stringify({
+          ok: true,
+          hasProjectCatalog: inspection.hasProjectCatalog,
+          ...(inspection.catalogPath ? { catalogPath: inspection.catalogPath, catalogSha256: inspection.catalogSha256 } : {}),
+          builtinCount,
+          projectPlaybooks
+        }, null, 2))
+        return
+      }
+      console.log(inspection.hasProjectCatalog
+        ? `✅ Valid cronus.playbooks.json (${projectPlaybooks.length} project playbook(s): ${projectPlaybooks.join(', ')}; sha256: ${inspection.catalogSha256.slice(0, 12)}) + ${builtinCount} built-in playbooks.`
+        : `✅ No cronus.playbooks.json found; ${builtinCount} built-in playbooks available.`)
+      return
+    }
+    throw new PlaybookError(`Unknown playbook subcommand\n${PLAYBOOK_HELP}`)
+  } catch (error) {
+    const message = error instanceof PlaybookError
+      ? error.message
+      : '[Cronus Playbook] Playbook command failed; check target directory and catalog'
+    if (isJson || args.slice(1).includes('--json')) {
+      console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+    } else {
+      console.error(message)
+    }
+    process.exitCode = 1
+  }
+}
 
 function parseTasteRun(args) {
   if (args[1] !== 'run' || args.length > 32) {
@@ -193,6 +289,11 @@ async function main() {
     })
     console.log(JSON.stringify(result, null, 2))
     if ('ok' in result && !result.ok) process.exitCode = 1
+    return
+  }
+
+  if (command === 'playbook') {
+    runPlaybookCommand(args)
     return
   }
 
@@ -619,6 +720,7 @@ Configuration & Management:
   dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
   hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
   plugin, p [install|uninstall|doctor] Native Pi/DSH/OpenCode/Copilot CLI plugin management
+  playbook [list|show|validate]   Inspect or validate built-in and project playbooks
   prd context <brief.md>          Ground brief and return numbered source facts
   prd draft <brief.md>            Validate host candidate and save reviewable PRD
   prd <file.md>                   Validate source-backed ACs in approved PRD

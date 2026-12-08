@@ -30,6 +30,14 @@ the human to release it before drafting.
    citations require verification. Never treat a draft as approved requirements
    or start delivery from it. Human places the approved PRD in product docs.
 
+## Native Managed Delivery (`/cronus`), Playbooks & Developer Taste
+
+In Copilot CLI (and Pi, DSH, OpenCode), humans can run a governed native session directly in chat:
+- `/cronus start L1|L2 [policy-path]` — Start a managed run (`cronus.native.json`). Only the human can issue `/cronus` commands; the model cannot authorize them.
+- `/cronus status`, `/cronus approve <rev>`, `/cronus approve-checks <rev>`, `/cronus review <requirement|correctness|security> <pass|fail> <rev> <notes>`, `/cronus resume`, `/cronus release`, `/cronus cancel`.
+- **Opt-in Playbooks**: Set `"schemaVersion": 2` and `"playbook": { "id": "<id>" }` in `cronus.native.json` to enforce `minLevel`, required `##` plan sections, stage guidance, and verify-failure stop rules (`bug-fix`, `feature`, `refactor`, `risky-change`, or project-defined entries in `cronus.playbooks.json`). Inspect or validate via `cronus playbook list`, `cronus playbook show <id>`, and `cronus playbook validate`.
+- **Advisory Developer Taste**: Optional `"taste": { "profile": "<id>" }` from `cronus.taste.json` freezes preference context alongside plans (`advisoryNotes`) without granting check or permission authority.
+
 ## Core Capabilities
 
 1. **L1–L5 Delivery Autonomy**:

@@ -1,11 +1,13 @@
 import { afterEach, expect, it } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   BUILTIN_PLAYBOOK_IDS, PlaybookError, checkPlanSections, formatPlaybookContext,
-  listBuiltinPlaybooks, parsePlaybookSelection, projectPlaybookView,
-  resolvePlaybook, validatePlaybookSnapshot
+  formatPlaybookDetail, listAvailablePlaybooks, listBuiltinPlaybooks, parsePlaybookSelection,
+  projectPlaybookView, resolvePlaybook, validatePlaybookSnapshot
 } from '../src/playbook.js'
 
 const roots: string[] = []
@@ -168,4 +170,125 @@ it('projects compact stage-scoped playbook view and formats human summary', () =
   const formatted = formatPlaybookContext(reviewView)
   expect(formatted).toContain('Playbook: bug-fix')
   expect(formatted).toContain('Review Focus:')
+  const detail = formatPlaybookDetail(bugFix)
+  expect(detail).toContain('Playbook: bug-fix — Bug Fix')
+  expect(detail).toContain('Verify Stop Rule: halt to plan after 3 consecutive failed waves')
+  expect(detail).toContain('Stage (plan):')
+  expect(detail).toContain('Review Focus:')
+})
+
+it('lists built-in and deterministically sorted project playbooks and fails closed on bad target or catalog', () => {
+  const root = worktree()
+  const empty = listAvailablePlaybooks(root)
+  expect(empty.hasProjectCatalog).toBe(false)
+  expect(empty.catalogPath).toBeUndefined()
+  expect(empty.playbooks.map(p => p.id)).toEqual([...BUILTIN_PLAYBOOK_IDS])
+
+  // Empty string, nonexistent directory, and regular file must fail closed
+  expect(() => listAvailablePlaybooks('')).toThrow(PlaybookError)
+  expect(() => listAvailablePlaybooks('   ')).toThrow(PlaybookError)
+  expect(() => resolvePlaybook('', { id: 'bug-fix' })).toThrow(PlaybookError)
+  expect(() => listAvailablePlaybooks(path.join(root, 'missing-dir'))).toThrow(PlaybookError)
+  const regularFile = path.join(root, 'not-a-dir.txt')
+  fs.writeFileSync(regularFile, 'hello')
+  expect(() => listAvailablePlaybooks(regularFile)).toThrow(PlaybookError)
+  expect(() => resolvePlaybook(path.join(root, 'missing-dir'), { id: 'bug-fix' })).toThrow(PlaybookError)
+  expect(() => resolvePlaybook(root, { id: '__proto__' })).toThrow(PlaybookError)
+  expect(() => resolvePlaybook(root, { id: 'constructor' })).toThrow(PlaybookError)
+  expect(() => resolvePlaybook(root, { id: 'toString' })).toThrow(PlaybookError)
+
+  // Project catalog entries appear deterministically sorted after built-ins
+  const multiCatalog = {
+    schemaVersion: 1,
+    playbooks: {
+      'z-release': sampleCustomCatalog.playbooks['db-migration'],
+      'a-hotfix': sampleCustomCatalog.playbooks['db-migration']
+    }
+  }
+  fs.writeFileSync(path.join(root, 'cronus.playbooks.json'), JSON.stringify(multiCatalog))
+  const inspected = listAvailablePlaybooks(root)
+  expect(inspected.hasProjectCatalog).toBe(true)
+  expect(inspected.catalogPath).toBe('cronus.playbooks.json')
+  expect(inspected.catalogSha256).toMatch(/^[a-f0-9]{64}$/)
+  expect(inspected.playbooks.map(p => p.id)).toEqual([...BUILTIN_PLAYBOOK_IDS, 'a-hotfix', 'z-release'])
+  const customDetail = formatPlaybookDetail(inspected.playbooks.find(p => p.id === 'a-hotfix')!)
+  expect(customDetail).toContain('Source: project (cronus.playbooks.json)')
+
+  // Malformed catalog fails closed
+  fs.writeFileSync(path.join(root, 'cronus.playbooks.json'), '{not-json')
+  expect(() => listAvailablePlaybooks(root)).toThrow(PlaybookError)
+})
+
+it('supports cronus playbook list, show, validate and fails closed on invalid catalogs via CLI', () => {
+  const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/cronus.js')
+  const runCli = (args: string[]) => spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' })
+
+  const root = worktree()
+  const helpRes = runCli(['playbook', '--help'])
+  expect(helpRes.status).toBe(0)
+  expect(helpRes.stdout).toContain('cronus playbook list|show|validate')
+  expect(runCli(['playbook', 'show', '--help']).status).toBe(0)
+  expect(runCli(['playbook', 'list', '-h']).status).toBe(0)
+  expect(runCli(['playbook', '--help', '--unknown']).status).toBe(1)
+  expect(runCli(['playbook', '--json']).status).toBe(1)
+  expect(JSON.parse(runCli(['playbook', '--json']).stdout)).toMatchObject({ ok: false })
+
+  const listNoCatalog = runCli(['playbook', 'list', root, '--json'])
+  expect(listNoCatalog.status).toBe(0)
+  const parsedList = JSON.parse(listNoCatalog.stdout)
+  expect(parsedList.ok).toBe(true)
+  expect(parsedList.hasProjectCatalog).toBe(false)
+  expect(parsedList.playbooks.map((p: { id: string }) => p.id)).toEqual([...BUILTIN_PLAYBOOK_IDS])
+  expect(JSON.parse(runCli(['playbook', 'list', '--json', root]).stdout).ok).toBe(true)
+  expect(JSON.parse(runCli(['playbook', '--json', 'list', root]).stdout).ok).toBe(true)
+
+  // Empty-string args, prototype IDs, duplicate --json, excess args, and secret-like flags fail closed without echoing raw args
+  expect(runCli(['playbook', 'validate', '', '--json']).status).toBe(1)
+  expect(runCli(['playbook', 'show', 'bug-fix', '', '--json']).status).toBe(1)
+  expect(runCli(['playbook', 'show', 'constructor', root, '--json']).status).toBe(1)
+  expect(runCli(['playbook', 'list', '--json', '--json']).status).toBe(1)
+  expect(runCli(['playbook', 'list', root, 'extra', '--json']).status).toBe(1)
+  expect(runCli(['playbook', 'show', 'bug-fix', root, 'extra', '--json']).status).toBe(1)
+
+  const validateNoCatalog = runCli(['playbook', 'validate', root, '--json'])
+  expect(validateNoCatalog.status).toBe(0)
+  expect(JSON.parse(validateNoCatalog.stdout)).toMatchObject({
+    ok: true, hasProjectCatalog: false, builtinCount: 4, projectPlaybooks: []
+  })
+
+  fs.writeFileSync(path.join(root, 'cronus.playbooks.json'), JSON.stringify(sampleCustomCatalog))
+  const showCustom = runCli(['playbook', 'show', 'db-migration', root, '--json'])
+  expect(showCustom.status).toBe(0)
+  expect(JSON.parse(showCustom.stdout)).toMatchObject({
+    ok: true,
+    playbook: { id: 'db-migration', source: 'project', minLevel: 'L2', maxConsecutiveVerifyFailures: 2 }
+  })
+
+  const showText = runCli(['playbook', 'show', 'bug-fix', root])
+  expect(showText.status).toBe(0)
+  expect(showText.stdout).toContain('Playbook: bug-fix — Bug Fix')
+
+  const validateValid = runCli(['playbook', 'validate', root, '--json'])
+  expect(validateValid.status).toBe(0)
+  expect(JSON.parse(validateValid.stdout)).toMatchObject({
+    ok: true, hasProjectCatalog: true, builtinCount: 4, projectPlaybooks: ['db-migration']
+  })
+
+  // Malformed catalog fails closed with exit code 1 and structured JSON error
+  fs.writeFileSync(path.join(root, 'cronus.playbooks.json'), JSON.stringify({
+    schemaVersion: 1,
+    playbooks: { 'bug-fix': sampleCustomCatalog.playbooks['db-migration'] }
+  }))
+  const validateShadow = runCli(['playbook', 'validate', root, '--json'])
+  expect(validateShadow.status).toBe(1)
+  const shadowPayload = JSON.parse(validateShadow.stdout)
+  expect(shadowPayload.ok).toBe(false)
+  expect(shadowPayload.error).toContain('cannot redefine built-in')
+
+  // Unknown option fails closed without echoing raw option value
+  const badFlag = runCli(['playbook', 'list', root, '--api-key=secret-token', '--json'])
+  expect(badFlag.status).toBe(1)
+  const badFlagPayload = JSON.parse(badFlag.stdout)
+  expect(badFlagPayload).toMatchObject({ ok: false })
+  expect(badFlagPayload.error).not.toContain('secret-token')
 })

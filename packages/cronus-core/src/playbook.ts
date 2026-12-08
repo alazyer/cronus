@@ -47,6 +47,13 @@ export interface PlaybookView {
   readonly reviewFocus?: readonly string[]
 }
 
+export interface PlaybookCatalogInspection {
+  readonly playbooks: readonly PlaybookSnapshot[]
+  readonly hasProjectCatalog: boolean
+  readonly catalogPath?: 'cronus.playbooks.json'
+  readonly catalogSha256?: string
+}
+
 export class PlaybookError extends Error {
   readonly code = 'INVALID_PLAYBOOK'
 
@@ -396,9 +403,25 @@ function readProjectCatalog(root: string): { playbooks: Map<string, PlaybookDefi
   return { playbooks, sha256: raw.sha256 }
 }
 
-function projectCatalogExists(root: string): boolean {
+function canonicalRoot(root: string): string {
+  if (typeof root !== 'string' || !root.trim() || root.includes('\0')) {
+    invalid('Playbook target directory must be an existing directory')
+  }
   try {
-    fs.lstatSync(path.join(fs.realpathSync(root), catalogPath))
+    const resolved = fs.realpathSync(root)
+    if (!fs.statSync(resolved).isDirectory()) {
+      invalid('Playbook target directory must be an existing directory')
+    }
+    return resolved
+  } catch (error) {
+    if (error instanceof PlaybookError) throw error
+    invalid('Playbook target directory does not exist or is unreadable')
+  }
+}
+
+function projectCatalogExists(canonical: string): boolean {
+  try {
+    fs.lstatSync(path.join(canonical, catalogPath))
     return true
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
@@ -408,17 +431,39 @@ function projectCatalogExists(root: string): boolean {
   }
 }
 
+export function listAvailablePlaybooks(root: string): PlaybookCatalogInspection {
+  const canonical = canonicalRoot(root)
+  const builtins = listBuiltinPlaybooks()
+  if (!projectCatalogExists(canonical)) {
+    return Object.freeze({
+      playbooks: builtins,
+      hasProjectCatalog: false
+    })
+  }
+  const catalog = readProjectCatalog(canonical)
+  const custom = [...catalog.playbooks.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, definition]) => buildSnapshot(id, 'project', definition, catalog.sha256))
+  return Object.freeze({
+    playbooks: Object.freeze([...builtins, ...custom]),
+    hasProjectCatalog: true,
+    catalogPath,
+    catalogSha256: catalog.sha256
+  })
+}
+
 export function resolvePlaybook(root: string, value?: unknown): PlaybookSnapshot | undefined {
   if (value === undefined) return undefined
   const selection = parsePlaybookSelection(value)
+  const canonical = canonicalRoot(root)
   if (isBuiltinPlaybookId(selection.id)) {
-    if (projectCatalogExists(root)) {
+    if (projectCatalogExists(canonical)) {
       // Fail closed if a project catalog exists and attempts to shadow built-in IDs or is malformed.
-      readProjectCatalog(root)
+      readProjectCatalog(canonical)
     }
     return BUILTIN_SNAPSHOTS[selection.id]
   }
-  const catalog = readProjectCatalog(root)
+  const catalog = readProjectCatalog(canonical)
   const definition = catalog.playbooks.get(selection.id)
   if (!definition) invalid(`Selected playbook "${selection.id}" is not built-in or present in ${catalogPath}`)
   return buildSnapshot(selection.id, 'project', definition, catalog.sha256)
@@ -535,6 +580,12 @@ export function projectPlaybookView(
   })
 }
 
+function pushSection(lines: string[], title: string, items?: readonly string[]): void {
+  if (!items?.length) return
+  lines.push(`${title}:`)
+  for (const item of items) lines.push(`  - ${item}`)
+}
+
 export function formatPlaybookContext(view?: PlaybookView): string {
   if (!view) return ''
   const lines = [
@@ -544,17 +595,28 @@ export function formatPlaybookContext(view?: PlaybookView): string {
   if (view.maxConsecutiveVerifyFailures !== undefined) {
     lines.push(`Verify Failure Streak: ${view.consecutiveVerifyFailures}/${view.maxConsecutiveVerifyFailures}`)
   }
-  if (view.activeStageSteps.length > 0) {
-    lines.push(`Active Stage (${view.activeStage}):`)
-    for (const step of view.activeStageSteps) lines.push(`  - ${step}`)
+  pushSection(lines, `Active Stage (${view.activeStage})`, view.activeStageSteps)
+  pushSection(lines, 'Review Focus', view.reviewFocus)
+  pushSection(lines, 'Stop Rules', view.stopRules)
+  return lines.join('\n')
+}
+
+export function formatPlaybookDetail(snapshot: PlaybookSnapshot): string {
+  const lines = [
+    `Playbook: ${snapshot.id} — ${snapshot.title}`,
+    `Source: ${snapshot.source}${snapshot.catalogPath ? ` (${snapshot.catalogPath})` : ''}`,
+    `Summary: ${snapshot.summary}`,
+    `Digest: ${snapshot.digest}`,
+    `Min Level: ${snapshot.minLevel}`,
+    `Required Plan Sections: ${snapshot.requiredPlanSections.map(s => `## ${s}`).join(', ')}`
+  ]
+  if (snapshot.maxConsecutiveVerifyFailures !== undefined) {
+    lines.push(`Verify Stop Rule: halt to plan after ${snapshot.maxConsecutiveVerifyFailures} consecutive failed waves`)
   }
-  if (view.reviewFocus?.length) {
-    lines.push('Review Focus:')
-    for (const focus of view.reviewFocus) lines.push(`  - ${focus}`)
+  for (const stage of PLAYBOOK_STAGES) {
+    pushSection(lines, `Stage (${stage})`, snapshot.stages[stage])
   }
-  if (view.stopRules.length > 0) {
-    lines.push('Stop Rules:')
-    for (const rule of view.stopRules) lines.push(`  - ${rule}`)
-  }
+  pushSection(lines, 'Review Focus', snapshot.reviewFocus)
+  pushSection(lines, 'Stop Rules', snapshot.stopRules)
   return lines.join('\n')
 }

@@ -35,6 +35,8 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(content).toContain('cronus verify')
     expect(content).toContain('cronus prd context')
     expect(content).toContain('cronus prd draft')
+    expect(content).toContain('/cronus start L1|L2')
+    expect(content).toContain('cronus playbook list')
   })
 
   it('declares cronus-rsi self-evolution skill with valid frontmatter and guide', () => {
