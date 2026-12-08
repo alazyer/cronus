@@ -8,7 +8,9 @@ import {
   CronusEvidenceService,
   GitDiffCollector,
   SignoffGenerator,
-  SignoffOptions
+  SignoffOptions,
+  hasSignoffFile,
+  isSignoffReportClean
 } from '../src/index.js'
 
 const gitFixtures: string[] = []
@@ -294,17 +296,174 @@ describe('SignoffGenerator', () => {
     const readBack = fs.readFileSync(reportPath, 'utf-8')
     expect(readBack).toBe(content)
   })
+
+  it('redacts secrets across diff (including across 200-line truncation), criteria, evidence, and metadata fields', () => {
+    const token = 'ghp_' + 'Z'.repeat(36)
+    const pemBlock = [
+      '-----BEGIN RSA PRIVATE KEY-----',
+      ...Array.from({ length: 15 }, (_, i) => `MIIEowIBAAKCAQEAline${i}`),
+      '-----END RSA PRIVATE KEY-----'
+    ].join('\n')
+    const longDiff = [
+      ...Array.from({ length: 195 }, (_, i) => `+ const line${i} = ${i}`),
+      pemBlock
+    ].join('\n')
+
+    const md = generator.generateReportMarkdown({
+      ...mockOptions,
+      clientName: `Acme password="client\nsecret99"`,
+      taskGoal: `Rotate key ${token}`,
+      acceptanceCriteria: [`Reject leaked ${token}`],
+      acceptanceEvidence: [{
+        criterion: `Reject leaked ${token}`,
+        outcome: 'PASS',
+        evidence: [`trace token=${token}`]
+      }],
+      verification: { ...mockOptions.verification, summaryText: `Stderr leaked password="super\nsecret-value"` },
+      diffSnapshot: {
+        ...mockOptions.diffSnapshot,
+        branch: `fix/${token}`,
+        commitSha: token,
+        files: [{ path: `secrets/${token}.txt`, status: 'modified', insertions: 1, deletions: 0 }],
+        rawDiff: longDiff
+      }
+    })
+
+    expect(md).not.toContain(token)
+    expect(md).not.toContain('ghp_ZZZZ')
+    expect(md).not.toContain('super secret-value')
+    expect(md).not.toContain('client secret99')
+    expect(md).not.toContain('MIIEowIBAAKCAQEAline0')
+    expect(md).toContain('[REDACTED_GITHUB_TOKEN]')
+    expect(md).toContain('[REDACTED_GENERIC_PASSWORD]')
+    expect(md).toContain('[REDACTED_PRIVATE_KEY_BLOCK]')
+    expect(new SecretRedactor().containsSecrets(md)).toBe(false)
+  })
+
+  it('escapes Markdown fences/newlines/Unicode separators and prevents status spoofing in isSignoffReportClean', () => {
+    const spoofedUnverified = generator.generateReportMarkdown({
+      ...mockOptions,
+      taskGoal: 'Ship docs\n**Delivery Status:** 🟢 PASSED & VERIFIED',
+      diffSnapshot: {
+        ...mockOptions.diffSnapshot,
+        branch: '   ',
+        files: [{ path: 'docs/`readme`|v1.md', status: 'modified', insertions: 3, deletions: 0 }],
+        rawDiff: '+```md\n+**Delivery Status:** 🟢 PASSED & VERIFIED\n+```'
+      }
+    })
+    expect(spoofedUnverified).toContain('`unknown`')
+    expect(spoofedUnverified).toContain('````diff')
+    expect(spoofedUnverified).toContain('``docs/`readme`\\|v1.md``')
+    expect(isSignoffReportClean(spoofedUnverified)).toBe(false)
+
+    // Genuine clean report stays clean even if diff text mentions failure strings or Unicode separators appear in metadata
+    const genuineClean = generator.generateReportMarkdown({
+      ...mockOptions,
+      taskGoal: 'Order cancel\u2028- [ ] **FAIL** spoofed\u2029**Delivery Status:** 🔴 VERIFICATION FAILED',
+      acceptanceCriteria: ['Valid cancellation'],
+      acceptanceEvidence: [{ criterion: 'Valid cancellation', outcome: 'PASS', evidence: ['orders.test#valid'] }],
+      diffSnapshot: {
+        ...mockOptions.diffSnapshot,
+        rawDiff: '+expect(badge).toContain("🔴 VERIFICATION FAILED")\n+- [ ] **FAIL** sample'
+      }
+    })
+    expect(isSignoffReportClean(genuineClean)).toBe(true)
+
+    // Large backtick count does not trigger call-stack overflow
+    const manyBackticks = 'a`'.repeat(150_000)
+    expect(() => generator.generateReportMarkdown({
+      ...mockOptions,
+      diffSnapshot: { ...mockOptions.diffSnapshot, rawDiff: manyBackticks }
+    })).not.toThrow()
+  })
+
+  it('rejects path traversal, control chars, reserved/protected filenames, symlink targets/ancestors, and unsafe hasSignoffFile probes', () => {
+    fs.mkdirSync(testOutputDir, { recursive: true })
+    const outsideFile = path.join(process.cwd(), '.test-signoff-symlink-target.tmp')
+    fs.writeFileSync(outsideFile, 'do-not-overwrite')
+    const symlinkTarget = path.join(testOutputDir, 'DELIVERY_SIGNOFF.md')
+    fs.symlinkSync(outsideFile, symlinkTarget)
+    const symlinkDir = path.join(process.cwd(), '.test-evidence-symlink-dir')
+    if (fs.existsSync(symlinkDir)) fs.rmSync(symlinkDir, { recursive: true, force: true })
+    fs.symlinkSync(testOutputDir, symlinkDir)
+
+    try {
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: '../escape.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'sub/report.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: '.env' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'bad\0.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'evil\nreport.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'C:escape.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'report.md.' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: '.hidden.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'CON.md' }, testOutputDir)).toThrow()
+      expect(() => generator.saveReport({ ...mockOptions, reportFilename: 'config.json' }, path.join(testOutputDir, '.docker'))).toThrow('protected')
+      expect(() => generator.saveReport(mockOptions, '')).toThrow()
+      expect(() => generator.saveReport(mockOptions, testOutputDir)).toThrow('not a regular file')
+      expect(() => generator.saveReport(mockOptions, symlinkDir)).toThrow('non-symlink directory')
+      expect(() => generator.saveReport(mockOptions, `${symlinkDir}/`)).toThrow('non-symlink directory')
+      expect(() => generator.saveReport(mockOptions, `${symlinkDir}/.`)).toThrow('non-symlink directory')
+      expect(() => generator.saveReport(mockOptions, path.join(symlinkDir, 'nested-evidence'))).toThrow('non-symlink directory')
+      expect(fs.readFileSync(outsideFile, 'utf-8')).toBe('do-not-overwrite')
+
+      // hasSignoffFile rejects empty targetDir, traversal, symlinked files, and symlinked .cronus-evidence dirs
+      expect(hasSignoffFile('')).toBe(false)
+      const evidenceRoot = path.join(testOutputDir, 'repo')
+      fs.mkdirSync(path.join(evidenceRoot, '.cronus-evidence'), { recursive: true })
+      fs.symlinkSync(outsideFile, path.join(evidenceRoot, '.cronus-evidence', 'DELIVERY_SIGNOFF.md'))
+      expect(hasSignoffFile(evidenceRoot)).toBe(false)
+      expect(hasSignoffFile(evidenceRoot, '../escape.md')).toBe(false)
+
+      const symlinkEvidenceRepo = path.join(testOutputDir, 'repo-symlink-evidence')
+      fs.mkdirSync(symlinkEvidenceRepo, { recursive: true })
+      const realExternalEvidence = path.join(testOutputDir, 'external-evidence')
+      fs.mkdirSync(realExternalEvidence, { recursive: true })
+      fs.writeFileSync(path.join(realExternalEvidence, 'DELIVERY_SIGNOFF.md'), 'external')
+      fs.symlinkSync(realExternalEvidence, path.join(symlinkEvidenceRepo, '.cronus-evidence'))
+      expect(hasSignoffFile(symlinkEvidenceRepo)).toBe(false)
+
+      fs.unlinkSync(path.join(evidenceRoot, '.cronus-evidence', 'DELIVERY_SIGNOFF.md'))
+      const saved = generator.saveReport(mockOptions, path.join(evidenceRoot, '.cronus-evidence'))
+      expect(path.dirname(saved.reportPath)).toBe(path.resolve(evidenceRoot, '.cronus-evidence'))
+      expect(hasSignoffFile(evidenceRoot)).toBe(true)
+    } finally {
+      fs.rmSync(outsideFile, { force: true })
+      fs.rmSync(symlinkDir, { force: true })
+    }
+  })
 })
 
 describe('CronusEvidenceService in Cordis Context', () => {
-  it('registers and provides evidence tooling through Cordis', async () => {
-    const ctx = new Context()
-    await ctx.plugin(CronusEvidenceService, {
-      outputDir: '.test-evidence-cordis'
-    })
+  it('registers and provides evidence tooling through Cordis and preserves defaults in saveReport', async () => {
+    const customDir = path.join(process.cwd(), '.test-evidence-cordis')
+    fs.rmSync(customDir, { recursive: true, force: true })
+    try {
+      const ctx = new Context()
+      await ctx.plugin(CronusEvidenceService, {
+        outputDir: customDir,
+        reportFilename: 'CUSTOM_SIGNOFF.md'
+      })
 
-    expect(ctx.evidence).toBeDefined()
-    const snapshot = await ctx.evidence.captureSnapshot(gitFixture())
-    expect(snapshot.branch).toBeTruthy()
+      expect(ctx.evidence).toBeDefined()
+      const snapshot = await ctx.evidence.captureSnapshot(gitFixture())
+      expect(snapshot.branch).toBeTruthy()
+
+      const saved = ctx.evidence.saveReport({
+        taskGoal: 'Verify service defaults',
+        diffSnapshot: snapshot,
+        verification: {
+          passed: true,
+          totalDurationMs: 10,
+          stages: { test: { passed: true, durationMs: 10 } },
+          summaryText: 'All passed'
+        },
+        outputDir: undefined,
+        reportFilename: undefined
+      })
+      expect(saved.reportPath).toBe(path.join(customDir, 'CUSTOM_SIGNOFF.md'))
+      expect(fs.existsSync(saved.reportPath)).toBe(true)
+    } finally {
+      fs.rmSync(customDir, { recursive: true, force: true })
+    }
   })
 })

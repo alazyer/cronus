@@ -4,7 +4,9 @@ import { Context, Service } from 'cordis'
 import { GitDiffCollector, GitDiffSnapshot } from './git-diff-collector.js'
 import {
   SignoffGenerator,
-  SignoffOptions
+  SignoffOptions,
+  isSafeReportFilename,
+  resolveSafeDirectory
 } from './signoff-generator.js'
 
 export * from './git-diff-collector.js'
@@ -44,20 +46,27 @@ export class CronusEvidenceService extends Service {
   }
 
   saveReport(options: SignoffOptions, targetDir?: string): { reportPath: string; content: string } {
+    const resolvedDir = targetDir ?? options.outputDir ?? this.defaultOutputDir
     return this.signoffGenerator.saveReport(
       {
-        outputDir: targetDir ?? this.defaultOutputDir,
-        reportFilename: options.reportFilename ?? this.defaultFilename,
-        ...options
+        ...options,
+        outputDir: resolvedDir,
+        reportFilename: options.reportFilename ?? this.defaultFilename
       },
-      targetDir ?? this.defaultOutputDir
+      resolvedDir
     )
   }
 }
 
 export function hasSignoffFile(targetDir: string = process.cwd(), filename = 'DELIVERY_SIGNOFF.md'): boolean {
-  const filePath = path.join(targetDir, '.cronus-evidence', filename)
-  return fs.existsSync(filePath)
+  if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) return false
+  if (!isSafeReportFilename(filename)) return false
+  try {
+    const safeEvidenceDir = resolveSafeDirectory(path.join(targetDir.trim(), '.cronus-evidence'), false)
+    return fs.lstatSync(path.join(safeEvidenceDir, filename)).isFile()
+  } catch {
+    return false
+  }
 }
 
 export default CronusEvidenceService
