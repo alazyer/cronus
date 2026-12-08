@@ -9,6 +9,7 @@ import {
   loadCronusConfig,
   saveCronusConfig,
   getCronusConfigPath,
+  hasCustomConfig,
   formatConfig,
   CronusDoctor,
   WorkspaceStatusInspector
@@ -64,7 +65,31 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
       ['unknown level', '{"level":"L9"}'],
       ['null level', '{"level":null}'],
       ['non-object config', '[]'],
-      ['unknown stage', '{"stages":["unknown"]}']
+      ['unknown stage', '{"stages":["unknown"]}'],
+      ['prototype pollution __proto__', '{"__proto__":{"polluted":true}}'],
+      ['escaping relative evidenceDir', '{"evidenceDir":"../../outside"}'],
+      ['escaping absolute evidenceDir', '{"evidenceDir":"/etc"}'],
+      ['dot evidenceDir', '{"evidenceDir":"."}'],
+      ['dot-dot lexical evidenceDir', '{"evidenceDir":"sub/../evidence"}'],
+      ['backslash evidenceDir on POSIX', '{"evidenceDir":"a\\\\b"}'],
+      ['protected .git evidenceDir', '{"evidenceDir":".git/hooks"}'],
+      ['case-insensitive .GIT evidenceDir', '{"evidenceDir":".GIT/hooks"}'],
+      ['protected .env evidenceDir', '{"evidenceDir":".env.local"}'],
+      ['case-insensitive .Env evidenceDir', '{"evidenceDir":".Env.local"}'],
+      ['config filename evidenceDir', '{"evidenceDir":"CRONUS.CONFIG.JSON"}'],
+      ['config filename nested evidenceDir', '{"evidenceDir":"cronus.config.json/sub"}'],
+      ['negative autoRepairMaxRetries', '{"autoRepairMaxRetries":-1}'],
+      ['fractional autoRepairMaxRetries', '{"autoRepairMaxRetries":1.5}'],
+      ['excessive autoRepairMaxRetries', '{"autoRepairMaxRetries":99}'],
+      ['invalid protectedPaths type', '{"protectedPaths":"secrets"}'],
+      ['invalid customRules type', '{"customRules":"no-eval"}'],
+      ['empty customRules entry', '{"customRules":[""]}'],
+      ['invalid review.mode', '{"review":{"mode":"bogus"}}'],
+      ['unknown review key', '{"review":{"model":"m"}}'],
+      ['unknown review.models key', '{"review":{"models":{"extra":"m"}}}'],
+      ['empty review.models value', '{"review":{"models":{"security":""}}}'],
+      ['non-string name', '{"name":123}'],
+      ['NUL byte in clientName', '{"clientName":"Acme\\u0000Corp"}']
     ])('throws explicit errors for %s rather than falling back to defaults', (_label, content) => {
       const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-invalid-config-'))
       try {
@@ -73,6 +98,122 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
         expect(() => loadCronusConfig(dir)).toThrow('[Cronus Config] Invalid configuration')
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('accurately reports hasCustomConfig, isolates default clones, and blocks symlink/size/save/markdown attacks', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-conf-hardening-'))
+      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-conf-outside-'))
+      try {
+        // Bug fix: hasCustomConfig must be false when no config exists
+        expect(hasCustomConfig(dir)).toBe(false)
+        expect(getCronusConfigPath(dir)).toBeUndefined()
+
+        // Default config clones must not share mutable array/object references globally
+        const def1 = loadCronusConfig(dir)
+        def1.config.stages?.push('lint')
+        def1.config.protectedPaths?.push('mutated')
+        def1.config.customRules?.push('mutated-rule')
+        if (def1.config.review) def1.config.review.mode = 'hybrid'
+        const def2 = loadCronusConfig(dir)
+        expect(def2.config.stages).toEqual(['typecheck', 'test'])
+        expect(def2.config.protectedPaths).toEqual([])
+        expect(def2.config.customRules).toEqual([])
+        expect(def2.config.review?.mode).toBe('heuristic')
+
+        // Symlinked config file is rejected on load (no fallback to .cronusrc.json) and on save
+        const outsideSecret = path.join(outsideDir, 'secret.json')
+        fs.writeFileSync(outsideSecret, '{"level":"L1"}')
+        fs.writeFileSync(path.join(dir, '.cronusrc.json'), '{"level":"L1"}')
+        fs.symlinkSync(outsideSecret, path.join(dir, 'cronus.config.json'))
+        expect(hasCustomConfig(dir)).toBe(false)
+        expect(() => loadCronusConfig(dir)).toThrow('[Cronus Config] Invalid configuration')
+        expect(() => saveCronusConfig(dir, { level: 'L2' })).toThrow('Refusing to overwrite non-regular config path')
+        expect(fs.readFileSync(outsideSecret, 'utf-8')).toBe('{"level":"L1"}')
+        fs.unlinkSync(path.join(dir, 'cronus.config.json'))
+
+        // Directory-typed config path is rejected on load (no fallback) and save
+        fs.mkdirSync(path.join(dir, 'cronus.config.json'))
+        expect(hasCustomConfig(dir)).toBe(false)
+        expect(() => loadCronusConfig(dir)).toThrow('[Cronus Config] Invalid configuration')
+        expect(() => saveCronusConfig(dir, { level: 'L2' })).toThrow('Refusing to overwrite non-regular config path')
+        fs.rmdirSync(path.join(dir, 'cronus.config.json'))
+        fs.unlinkSync(path.join(dir, '.cronusrc.json'))
+
+        // Symlinked evidenceDir and symlink/.. traversal (relative & absolute) are rejected
+        fs.symlinkSync(outsideDir, path.join(dir, 'evil-evidence'))
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: 'evil-evidence' }))
+        expect(() => loadCronusConfig(dir)).toThrow('symlink or non-directory')
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: `${dir}/evil-evidence/../pwned` }))
+        expect(() => loadCronusConfig(dir)).toThrow('path segments')
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: 'evil-evidence/../pwned' }))
+        expect(() => loadCronusConfig(dir)).toThrow('path segments')
+        fs.unlinkSync(path.join(dir, 'cronus.config.json'))
+
+        // Invalid UTF-8 bytes in config file are rejected on load
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), Buffer.from([0x7b, 0xff, 0x7d]))
+        expect(() => loadCronusConfig(dir)).toThrow('valid UTF-8')
+        fs.unlinkSync(path.join(dir, 'cronus.config.json'))
+
+        // Oversized config (> 256 KiB) rejected on both load and save
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ name: 'x'.repeat(270 * 1024) }))
+        expect(() => loadCronusConfig(dir)).toThrow('exceeds')
+        fs.unlinkSync(path.join(dir, 'cronus.config.json'))
+
+        const hugeValidArrays = {
+          protectedPaths: Array.from({ length: 200 }, (_, i) => `p${i}-${'a'.repeat(900)}`),
+          customRules: Array.from({ length: 200 }, (_, i) => `r${i}-${'b'.repeat(900)}`)
+        }
+        expect(() => saveCronusConfig(dir, hugeValidArrays)).toThrow('exceeds')
+        expect(fs.existsSync(path.join(dir, 'cronus.config.json'))).toBe(false)
+
+        // Non-plain objects and toJSON tricks are rejected by saveCronusConfig
+        expect(() => saveCronusConfig(dir, new Date() as unknown as Record<string, never>))
+          .toThrow('[Cronus Config] Invalid configuration')
+        expect(() => saveCronusConfig(dir, { toJSON: () => 'hijacked' } as unknown as Record<string, never>))
+          .toThrow('[Cronus Config] Invalid configuration')
+
+        // Valid ..evidence directory name and legacy absolute evidenceDir inside targetDir normalize cleanly
+        saveCronusConfig(dir, { evidenceDir: '..evidence', customRules: ['no-eval'] })
+        expect(loadCronusConfig(dir).config.evidenceDir).toBe('..evidence')
+        expect(loadCronusConfig(dir).config.customRules).toEqual(['no-eval'])
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: path.join(dir, 'abs-evidence') }))
+        expect(loadCronusConfig(dir).config.evidenceDir).toBe('abs-evidence')
+        fs.unlinkSync(path.join(dir, 'cronus.config.json'))
+
+        // saveCronusConfig validates schema before writing and preserves file permissions atomically
+        expect(() => saveCronusConfig(dir, { evidenceDir: '../../escape' })).toThrow('[Cronus Config] Invalid configuration')
+        expect(fs.existsSync(path.join(dir, 'cronus.config.json'))).toBe(false)
+
+        const savedPath = saveCronusConfig(dir, { name: 'app', level: 'L4', review: { mode: 'hybrid', models: { security: 'model-a' } } })
+        expect(hasCustomConfig(dir)).toBe(true)
+        fs.chmodSync(savedPath, 0o600)
+        saveCronusConfig(dir, { name: 'app-v2', level: 'L4', autoRepairMaxRetries: 2 })
+        expect(fs.statSync(savedPath).mode & 0o777).toBe(0o600)
+
+        // formatConfig sanitizes pipes, backticks, newlines, and closes empty code cells cleanly
+        const formatted = formatConfig({
+          isDefault: false,
+          loadedFrom: '/tmp/foo\n| fake | row',
+          config: {
+            name: 'bad` | col |\n| evil | row',
+            version: '1.0',
+            clientName: 'Client `Corp`',
+            stages: [],
+            evidenceDir: '.cronus-evidence',
+            autoRepairMaxRetries: 1,
+            llmProvider: 'auto',
+            llmModel: 'm',
+            protectedPaths: ['a|b']
+          }
+        })
+        expect(formatted).not.toContain('\n| evil | row')
+        expect(formatted).not.toContain('\n| fake | row')
+        expect(formatted).toContain('``bad` \\| col \\| \\| evil \\| row``')
+        expect(formatted).toContain('| Verification Stages | ` ` |')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(outsideDir, { recursive: true, force: true })
       }
     })
   })
