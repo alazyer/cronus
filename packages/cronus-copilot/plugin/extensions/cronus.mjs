@@ -3492,6 +3492,13 @@ Historical sourceTaste is non-authoritative context, not reusable factual eviden
 Agents cannot accept, reject or deprecate records. No post-completion write
 authority remains without explicit human knowledge maintenance.`
 };
+var HUMAN_COMMAND_ALIASES = {
+  s: "status",
+  h: "help",
+  r: "resume",
+  c: "cancel",
+  a: "approve"
+};
 var NATIVE_TOOLS = [
   { name: "cronus_status", description: `Read authoritative delivery state and required next work.
 PRD drafting outside managed delivery uses this host session's selected model.
@@ -3548,14 +3555,7 @@ var NativeSession = class {
   /** Requires native human authority, never a model's claimed approval. */
   humanCommand(text2) {
     const [rawCommand = "status", ...args] = text2.trim() ? text2.trim().split(/\s+/) : ["status"];
-    const aliasMap = {
-      s: "status",
-      h: "help",
-      r: "resume",
-      c: "cancel",
-      a: "approve"
-    };
-    const command2 = aliasMap[rawCommand] ?? rawCommand;
+    const command2 = HUMAN_COMMAND_ALIASES[rawCommand] ?? rawCommand;
     const kernel = this.kernel();
     switch (command2) {
       case "knowledge":
@@ -3669,7 +3669,10 @@ var NativeSession = class {
     return { runId: requireString(args[1], "runId"), evidenceDir: args[2] ?? ".cronus-evidence" };
   }
   previewHumanCommand(text2) {
-    const [command2, ...args] = text2.trim().split(/\s+/);
+    const [rawCommand = "status", ...args] = text2.trim() ? text2.trim().split(/\s+/) : ["status"];
+    const command2 = HUMAN_COMMAND_ALIASES[rawCommand] ?? rawCommand;
+    if (command2 === "help")
+      return { command: "help" };
     if (command2 !== "knowledge")
       return this.kernel().status();
     if (args[0] === "open") {
@@ -4120,8 +4123,8 @@ function createCronusExtension(directory) {
     }
   };
   const onPreToolUse = (input) => {
-    const managed = session(input.sessionId);
-    if (!managed.active) return void 0;
+    const managed = sessions.get(input.sessionId);
+    if (!managed?.active) return void 0;
     try {
       const action = nativeToolAction(input.toolName, input.toolArgs, input.workingDirectory || directory);
       const invocationId = input.toolCallId ?? "";
@@ -4141,7 +4144,7 @@ function createCronusExtension(directory) {
     const pending = toolCallId ? pendingShell.get(toolCallId) : void 0;
     if (!toolCallId || !pending) return void 0;
     pendingShell.delete(toolCallId);
-    session(pending.sessionId).after(toolCallId, { passed: false, output: input.error, observedCommand: pending.command });
+    sessions.get(pending.sessionId)?.after(toolCallId, { passed: false, output: input.error, observedCommand: pending.command });
     return void 0;
   };
   function attachSession(copilotSession) {
@@ -4152,7 +4155,7 @@ function createCronusExtension(directory) {
       pendingShell.delete(toolCallId);
       const passed = event.data.success && event.data.shellExecution?.exitCode === 0;
       const output = event.data.result?.content ?? event.data.error?.message ?? "Native shell result recorded";
-      session(pending.sessionId).after(toolCallId, { passed, output, observedCommand: pending.command });
+      sessions.get(pending.sessionId)?.after(toolCallId, { passed, output, observedCommand: pending.command });
     });
   }
   const onSessionEnd = (input) => {
