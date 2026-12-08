@@ -6,10 +6,11 @@ import path8 from "node:path";
 import { createHash as createHash2 } from "node:crypto";
 
 // packages/cronus-guard/dist/secret-redactor.js
+var PRIVATE_KEY_LABEL = String.raw`(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?`;
 var DEFAULT_SECRET_PATTERNS = [
   {
     name: "GITHUB_TOKEN",
-    pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}\b/g
+    pattern: /\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b/g
   },
   {
     name: "OPENAI_API_KEY",
@@ -21,15 +22,23 @@ var DEFAULT_SECRET_PATTERNS = [
   },
   {
     name: "AWS_ACCESS_KEY",
-    pattern: /\bAKIA[0-9A-Z]{16}\b/g
+    pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
+  },
+  {
+    name: "SLACK_TOKEN",
+    pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g
   },
   {
     name: "PRIVATE_KEY_BLOCK",
-    pattern: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g
+    pattern: new RegExp(String.raw`-----BEGIN ${PRIVATE_KEY_LABEL}-----[\s\S]*?-----END ${PRIVATE_KEY_LABEL}-----`, "g")
+  },
+  {
+    name: "BEARER_TOKEN",
+    pattern: /\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9._~+/=-]{16,})/gi
   },
   {
     name: "GENERIC_PASSWORD",
-    pattern: /\b(?:password|passwd|pwd|secret|api_key|apikey|token)\b\s*[:=]\s*["']([^"'\r\n]{4,})["']/gi
+    pattern: /\b(?:password|passwd|pwd|secret|secret_key|client_secret|api_key|api-key|apikey|access_token|auth_token|token)\b\s*[:=]\s*(["'])(?!\[REDACTED_[A-Z0-9_]+\]\1)((?:(?!\1)[^\r\n]){4,})\1/gi
   }
 ];
 var SecretRedactor = class {
@@ -42,19 +51,36 @@ var SecretRedactor = class {
     let totalRedacted = 0;
     const foundSecrets = [];
     for (const rule of this.patterns) {
-      const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
+      const flags = `${rule.pattern.flags.replace(/[gd]/g, "")}gd`;
+      const regex = new RegExp(rule.pattern.source, flags);
       let matchCount = 0;
-      text2 = text2.replace(regex, (...args) => {
+      let out = "";
+      let lastIndex = 0;
+      for (const m of text2.matchAll(regex)) {
+        const matchIndex = m.index ?? 0;
+        const fullMatch = m[0];
         matchCount++;
         totalRedacted++;
-        const match = args[0];
-        const groups = args.slice(1, -2).filter((g) => typeof g === "string");
-        if (groups.length > 0 && groups[0] !== void 0) {
-          return match.replace(groups[0], `[REDACTED_${rule.name}]`);
+        let groupSpan;
+        if (m.indices) {
+          for (let i = m.indices.length - 1; i >= 1; i--) {
+            if (m.indices[i] !== void 0) {
+              groupSpan = m.indices[i];
+              break;
+            }
+          }
         }
-        return `[REDACTED_${rule.name}]`;
-      });
+        out += text2.slice(lastIndex, matchIndex);
+        if (groupSpan) {
+          const [start, end] = groupSpan;
+          out += `${text2.slice(matchIndex, start)}[REDACTED_${rule.name}]${text2.slice(end, matchIndex + fullMatch.length)}`;
+        } else {
+          out += `[REDACTED_${rule.name}]`;
+        }
+        lastIndex = matchIndex + fullMatch.length;
+      }
       if (matchCount > 0) {
+        text2 = out + text2.slice(lastIndex);
         foundSecrets.push({ type: rule.name, count: matchCount });
       }
     }
@@ -66,7 +92,7 @@ var SecretRedactor = class {
   }
   containsSecrets(input) {
     for (const rule of this.patterns) {
-      const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
+      const regex = new RegExp(rule.pattern.source, rule.pattern.flags.replace(/g/g, ""));
       if (regex.test(input)) {
         return true;
       }
