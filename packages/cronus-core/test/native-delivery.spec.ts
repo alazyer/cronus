@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { NativeDelivery, parseNativePolicy } from '../src/native.js'
 import { nativeToolAction } from '../src/native/tools.js'
 import { scopedPath } from '../src/native/storage.js'
-import { activateDelivery } from './native-fixture.js'
+import { activateDelivery, enablePlaybook } from './native-fixture.js'
 import type { NativeLevel, NativePolicy, NativeStatus, ReviewDimension } from '../src/native.js'
 
 const directories: string[] = []
@@ -461,7 +461,108 @@ describe('host-neutral native delivery', () => {
     expect(delivery.guard(nativeToolAction('grep', {}, f.root))).toContain('protected')
     expect(delivery.guard(nativeToolAction('grep', { path: 'src' }, f.root))).toContain('protected')
     expect(delivery.guard(nativeToolAction('grep', { path: 'src/index.ts' }, f.root))).toBeUndefined()
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['.env'] }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('glob', { pattern: '**/*' }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['src'], pattern: '../.env' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['src'], pattern: '{../.env,*.ts}' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['src'], pattern: '[.][.]/.env' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['src'], pattern: 'C:/secret' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('grep', { paths: ['src/index.ts'], glob: '../.env' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('grep', { paths: ['src/index.ts'], include: '../.env' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['src/..\\..\\.env'], pattern: '*' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('find', { directory: 'src' }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('ls', { path: 'src', recursive: true }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('view', { path: 'src' }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('view', { path: 'src/index.ts' }, f.root))).toBeUndefined()
+    expect(delivery.guard(nativeToolAction('glob', { paths: ['src/index.ts'], pattern: '*.{ts,tsx}' }, f.root))).toBeUndefined()
     expect(delivery.guard(nativeToolAction('ls', {}, f.root))).toBeUndefined()
+    expect(delivery.guard(nativeToolAction('read', { paths: [] }, f.root))).toContain('Unclassified')
+    delivery.cancel()
+  })
+
+  it('closes multi-path write smuggling, CRLF patch headers, background shells, invalid cwd, and frozen catalog writes', () => {
+    const f = fixture()
+    f.delivery.cancel()
+    fs.writeFileSync(path.join(f.root, 'cronus.native.json'), JSON.stringify({
+      ...f.policy,
+      scope: ['src', 'cronus.taste.json', 'cronus.playbooks.json']
+    }))
+    fs.writeFileSync(path.join(f.root, 'cronus.playbooks.json'), JSON.stringify({
+      schemaVersion: 1,
+      playbooks: {
+        'custom-safe': {
+          title: 'Custom Safe',
+          summary: 'Scoped safe test playbook',
+          minLevel: 'L1',
+          requiredPlanSections: ['Plan'],
+          stages: {
+            understand: ['Read spec'],
+            plan: ['Write plan'],
+            implement: ['Edit code'],
+            verify: ['Run checks'],
+            review: ['Review diff'],
+            finalize: ['Summarize']
+          },
+          stopRules: ['Stop on blocker'],
+          reviewFocus: ['Check boundaries']
+        }
+      }
+    }))
+    enablePlaybook(f.root, 'custom-safe', { withTaste: true })
+    const delivery = new NativeDelivery(f.root)
+    const rawPolicy = JSON.parse(fs.readFileSync(path.join(f.root, 'cronus.native.json'), 'utf8'))
+    delivery.start({ level: 'L1', policy: rawPolicy, policyPath: 'cronus.native.json', host: 'fixture', sessionId: 'harden' })
+    activateDelivery(delivery)
+    let status = delivery.advance({
+      kind: 'plan',
+      content: '## Plan\nUpdate src/index.ts only.',
+      operationId: 'plan-1',
+      expectedRevision: delivery.status().revision
+    })
+    status = delivery.approvePlan(status.revision)
+
+    // Multi-alias, multiedit, and apply_patch smuggling fail closed even when primary path is in scope
+    expect(delivery.guard(nativeToolAction('edit', { path: 'src/index.ts', file_path: '.env' }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('edit', { path: 'src/index.ts', paths: ['.env'] }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('multiedit', {
+      path: 'src/index.ts',
+      edits: [{ file_path: '.git/HEAD', old_str: 'a', new_str: 'b' }]
+    }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('multiedit', {
+      path: 'src/index.ts',
+      files: ['.env']
+    }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('apply_patch', {
+      patch: '*** Begin Patch\r\n*** Update File: src/index.ts\r\n*** Move to: .env\r\n*** End Patch\r\n'
+    }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: src/index.ts\n*** End Patch\n',
+      patchText: '*** Begin Patch\n*** Update File: .env\n*** End Patch\n'
+    }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: src/index.ts\n  *** Update File: .env\n*** End Patch\n'
+    }, f.root))).toContain('protected')
+    expect(delivery.guard(nativeToolAction('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: src/index.ts\n--- a/.env\n+++ b/.env\n*** End Patch\n'
+    }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('apply_patch', {
+      patch: '*** Begin Patch\r\n*** Update File:   \r\n*** End Patch\r\n'
+    }, f.root))).toContain('Unclassified')
+
+    // Frozen governance catalogs cannot be mutated even when scope includes them
+    expect(delivery.guard(nativeToolAction('edit', { path: 'cronus.taste.json' }, f.root))).toContain('Frozen governance catalog')
+    expect(delivery.guard(nativeToolAction('edit', { path: 'cronus.playbooks.json' }, f.root))).toContain('Frozen governance catalog')
+    expect(delivery.guard(nativeToolAction('edit', { path: 'src/index.ts' }, f.root))).toBeUndefined()
+
+    // Background shell execution, conflicting cwd aliases, and nonexistent cwd are denied cleanly
+    status = delivery.advance({ kind: 'implementation-complete', operationId: 'impl-1', expectedRevision: status.revision })
+    delivery.verify('verify-1', status.revision)
+    expect(delivery.guard(nativeToolAction('bash', { command: 'node --test', mode: 'async' }, f.root))).toContain('Background shell')
+    expect(delivery.guard(nativeToolAction('bash', { command: 'node --test', detach: true }, f.root))).toContain('Background shell')
+    expect(delivery.guard(nativeToolAction('bash', { command: 'node --test', run_in_background: true }, f.root))).toContain('Background shell')
+    expect(delivery.guard(nativeToolAction('bash', { command: 'node --test', workdir: '.', cwd: '/tmp' }, f.root))).toContain('Unclassified')
+    expect(delivery.guard(nativeToolAction('bash', { command: 'node --test', workdir: 'does-not-exist' }, f.root))).toContain('canonical worktree root')
+    expect(delivery.guard(nativeToolAction('bash', { command: 'node --test', mode: 'sync', detach: false }, f.root))).toBeUndefined()
     delivery.cancel()
   })
 

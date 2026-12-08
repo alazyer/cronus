@@ -78,7 +78,6 @@ export default function cronus(pi: ExtensionAPI): void {
     if (!managed.active) return undefined
     try {
       const action = nativeToolAction(event.toolName, event.input, ctx.cwd)
-      if (action.kind === 'shell') action.cwd = ctx.cwd
       const denied = managed.before(event.toolCallId, action)
       return denied ? { block: true, reason: denied } : undefined
     } catch (error) {

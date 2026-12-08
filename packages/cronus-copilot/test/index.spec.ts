@@ -243,3 +243,44 @@ it('enforces playbook minLevel and plan sections through the Copilot CLI extensi
   expect(isRecord(started) && isRecord(started.playbook) && started.playbook.id).toBe('bug-fix')
   extension.hooks.onSessionEnd({ sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, reason: 'user_exit' })
 })
+
+it('denies async/detached shell, protected glob paths, and escaping paths gracefully in Copilot onPreToolUse', () => {
+  const { root, command } = fixture()
+  const extension = createCronusExtension(root)
+  extension.hooks.onUserPromptSubmitted({
+    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
+  })
+
+  const asyncDenied = extension.hooks.onPreToolUse({
+    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-async',
+    toolName: 'bash', toolArgs: { command, mode: 'async' }
+  })
+  expect(isRecord(asyncDenied) && asyncDenied.permissionDecision).toBe('deny')
+
+  const detachDenied = extension.hooks.onPreToolUse({
+    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-detach',
+    toolName: 'bash', toolArgs: { command, detach: true }
+  })
+  expect(isRecord(detachDenied) && detachDenied.permissionDecision).toBe('deny')
+
+  const globDenied = extension.hooks.onPreToolUse({
+    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-glob',
+    toolName: 'glob', toolArgs: { pattern: '*', paths: ['.env'] }
+  })
+  expect(isRecord(globDenied) && globDenied.permissionDecision).toBe('deny')
+
+  const escapeDenied = extension.hooks.onPreToolUse({
+    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-escape',
+    toolName: 'view', toolArgs: { path: '../outside.txt' }
+  })
+  expect(isRecord(escapeDenied) && escapeDenied.permissionDecision).toBe('deny')
+  expect(isRecord(escapeDenied) && String(escapeDenied.permissionDecisionReason)).toMatch(/escapes/i)
+
+  const subDirEscape = extension.hooks.onPreToolUse({
+    sessionId: 's-guard', timestamp: new Date(), workingDirectory: path.join(root, 'src'), toolCallId: 't-sub-env',
+    toolName: 'view', toolArgs: { path: '../.env' }
+  })
+  expect(isRecord(subDirEscape) && subDirEscape.permissionDecision).toBe('deny')
+
+  extension.hooks.onSessionEnd({ sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, reason: 'user_exit' })
+})

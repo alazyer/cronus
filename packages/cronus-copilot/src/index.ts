@@ -96,20 +96,23 @@ export default function createCronusExtension(directory: string): CronusExtensio
   const onPreToolUse: CronusExtension['hooks']['onPreToolUse'] = input => {
     const managed = session(input.sessionId)
     if (!managed.active) return undefined
-    const action = nativeToolAction(input.toolName, input.toolArgs, directory)
-    if (action.kind === 'shell') action.cwd = input.workingDirectory
-    const invocationId = input.toolCallId ?? ''
-    const denied = managed.before(invocationId, action)
-    if (denied?.startsWith(GUARD_BLOCK_PREFIX)) {
-      // Copilot CLI never fires onPostToolUseFailure/tool.execution_complete for a
-      // "denied" tool result (unlike Pi/OpenCode, whose hosts still deliver a
-      // terminal event when blocked), so the activation-guard probe's expected
-      // denial observation must be synthesized here or it would wait forever.
-      managed.after(invocationId, { passed: false, output: denied, observedCommand: action.command! })
-    } else if (action.kind === 'shell' && action.command && input.toolCallId) {
-      pendingShell.set(input.toolCallId, { sessionId: input.sessionId, command: action.command })
+    try {
+      const action = nativeToolAction(input.toolName, input.toolArgs, input.workingDirectory || directory)
+      const invocationId = input.toolCallId ?? ''
+      const denied = managed.before(invocationId, action)
+      if (denied?.startsWith(GUARD_BLOCK_PREFIX)) {
+        // Copilot CLI never fires onPostToolUseFailure/tool.execution_complete for a
+        // "denied" tool result (unlike Pi/OpenCode, whose hosts still deliver a
+        // terminal event when blocked), so the activation-guard probe's expected
+        // denial observation must be synthesized here or it would wait forever.
+        managed.after(invocationId, { passed: false, output: denied, observedCommand: action.command! })
+      } else if (!denied && action.kind === 'shell' && action.command && input.toolCallId) {
+        pendingShell.set(input.toolCallId, { sessionId: input.sessionId, command: action.command })
+      }
+      return denied ? { permissionDecision: 'deny', permissionDecisionReason: denied } : undefined
+    } catch (error) {
+      return { permissionDecision: 'deny', permissionDecisionReason: error instanceof Error ? error.message : String(error) }
     }
-    return denied ? { permissionDecision: 'deny', permissionDecisionReason: denied } : undefined
   }
 
   // Only "failure" tool results reach this hook; successful shell results are

@@ -47,6 +47,15 @@ export interface HostToolAction {
   recursive?: boolean
   command?: string
   cwd?: string
+  background?: boolean
+}
+
+function safeRealpath(target: string): string | undefined {
+  try {
+    return fs.realpathSync(target)
+  } catch {
+    return undefined
+  }
 }
 
 function enumeration<T extends string>(value: unknown, values: readonly T[], name: string): T {
@@ -617,7 +626,8 @@ export class NativeDelivery {
     if (!activationReady(state.activation) && action.kind !== 'read') {
       const activation = state.activation
       if (action.kind === 'shell' && activation && state.outcome === 'active'
-        && (!action.cwd || fs.realpathSync(action.cwd) === this.root)
+        && !action.background
+        && (!action.cwd || safeRealpath(action.cwd) === this.root)
         && inputDigest(this.root, state.policy) === activation.baselineInputDigest) {
         const guard = activation.probes[0]!
         const inventory = activation.probes[1]!
@@ -629,8 +639,9 @@ export class NativeDelivery {
       return 'Native activation probes and the initial Git inventory are required before implementation'
     }
     if (action.kind === 'shell') {
+      if (action.background) return 'Background shell execution cannot establish terminal Cronus check evidence'
       if (this.checkDigest(state.policy) !== state.approvedCheckDigest) return 'Check executable inputs changed; renewed human approval required'
-      if (action.cwd && fs.realpathSync(action.cwd) !== this.root) return 'Checks must run at the canonical worktree root'
+      if (action.cwd && safeRealpath(action.cwd) !== this.root) return 'Checks must run at the canonical worktree root'
       const approved = state.outcome === 'active' && state.stage === 'verify' && state.checks.some(c =>
         c.status === 'pending' && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
       return approved ? undefined : 'Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools'
@@ -655,6 +666,10 @@ export class NativeDelivery {
           || (state.policyPath && resolved === scopedPath(this.root, state.policyPath))) {
           return 'Frozen requirement/policy changes require a new approved run'
         }
+        if ((state.taste && resolved === scopedPath(this.root, state.taste.catalogPath))
+          || (state.playbook && resolved === scopedPath(this.root, state.playbook.catalogPath ?? 'cronus.playbooks.json'))) {
+          return 'Frozen governance catalog changes require a new approved run'
+        }
         if (!state.plan?.approved || state.stage === 'plan') return 'Approve the plan before editing'
         if (!state.policy.scope.some(p => within(scopedPath(this.root, p), resolved))) return 'Write is outside the approved product scope'
         if (state.checks.some(c => c.status === 'running')) return 'Do not edit product inputs while verification runs'
@@ -671,7 +686,7 @@ export class NativeDelivery {
     }
     if (!activationReady(state.activation) && state.activation) {
       this.reconciled(state)
-      if (fs.realpathSync(cwd) !== this.root || state.outcome !== 'active'
+      if (safeRealpath(cwd) !== this.root || state.outcome !== 'active'
         || inputDigest(this.root, state.policy) !== state.activation.baselineInputDigest) return false
       if (state.activation.probes.some(p => p.invocationId === invocationId)) {
         throw new NativeDeliveryError('DUPLICATE_INVOCATION', 'Activation invocation was already claimed')
@@ -684,7 +699,7 @@ export class NativeDelivery {
       this.save(state)
       return true
     }
-    if (fs.realpathSync(cwd) !== this.root || state.stage !== 'verify' || state.outcome !== 'active') return false
+    if (safeRealpath(cwd) !== this.root || state.stage !== 'verify' || state.outcome !== 'active') return false
     if (this.executionRecords(state).some(c => c.invocationId === invocationId)) {
       throw new NativeDeliveryError('DUPLICATE_INVOCATION', 'A native invocation may be claimed only once')
     }
@@ -709,7 +724,7 @@ export class NativeDelivery {
     const check: BoundCheckRecord | undefined = state.checks.find(c => c.invocationId === observation.invocationId)
     const definition = state.policy.checks.find(c => c.id === check?.id)
     if (!check || !definition || definition.command !== observation.command
-      || fs.realpathSync(observation.cwd) !== this.root) {
+      || safeRealpath(observation.cwd) !== this.root) {
       throw new NativeDeliveryError('UNBOUND_RESULT', 'No matching native check invocation')
     }
     if (check.status !== 'running') return this.view(state)
@@ -773,7 +788,7 @@ export class NativeDelivery {
 
   private observeActivation(state: NativeRunState, probe: NonNullable<NativeRunState['activation']>['probes'][number], observation: CheckObservation): NativeStatus {
     const activation = state.activation!
-    if (probe.command !== observation.command || fs.realpathSync(observation.cwd) !== this.root) {
+    if (probe.command !== observation.command || safeRealpath(observation.cwd) !== this.root) {
       throw new NativeDeliveryError('UNBOUND_RESULT', 'No matching native activation invocation')
     }
     if (probe.status !== 'running') return this.view(state)
