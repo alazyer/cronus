@@ -8,6 +8,8 @@ import { AutoRepairEngine } from '../src/auto-repair.js'
 import { CronusDashboardServer } from '../src/dashboard.js'
 import { GitHookManager } from '../src/git-hook.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
+import { WorkspaceStatusInspector, hasActiveSignoff } from '../src/status.js'
+import { CronusDoctor } from '../src/doctor.js'
 
 describe('Cronus Advanced Feature Extensions', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -296,6 +298,59 @@ export function getRoute() { return 200; }
         expect(fs.readFileSync(original, 'utf8')).toBe('user hook')
         expect(fs.lstatSync(path.join(hooks, 'pre-push')).isSymbolicLink()).toBe(true)
       } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  describe('Signoff Status & Dashboard Safety', () => {
+    it('ignores symlinked signoff files in dashboard/status and rejects spoofed PASSED text in failed signoff reports', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-signoff-safety-'))
+      const evidenceDir = path.join(dir, '.cronus-evidence')
+      fs.mkdirSync(evidenceDir, { recursive: true })
+      const secretFile = path.join(dir, 'outside-secret.txt')
+      fs.writeFileSync(secretFile, 'TOP_SECRET_OUTSIDE_CONTENT')
+      const signoffPath = path.join(evidenceDir, 'DELIVERY_SIGNOFF.md')
+      fs.symlinkSync(secretFile, signoffPath)
+
+      const kernel = await createCronusKernel()
+      vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue({
+        branch: 'main',
+        commitSha: '12345678',
+        files: [],
+        totalInsertions: 0,
+        totalDeletions: 0,
+        rawDiff: '',
+        summary: ''
+      })
+      const running = await new CronusDashboardServer(kernel, dir).start(0)
+      try {
+        // Dashboard must not read symlinked DELIVERY_SIGNOFF.md
+        const res = await fetch(`${running.url}/api/status`)
+        expect(res.status).toBe(200)
+        const payload = await res.json() as { signoffExists: boolean; signoffSummary: string }
+        expect(payload.signoffExists).toBe(false)
+        expect(payload.signoffSummary).not.toContain('TOP_SECRET_OUTSIDE_CONTENT')
+
+        // Status inspector, doctor & hasActiveSignoff ignore symlinked signoff
+        expect(hasActiveSignoff(dir)).toBe(false)
+        const inspector = new WorkspaceStatusInspector(kernel)
+        const symlinkStatus = await inspector.inspect(dir)
+        expect(symlinkStatus.lastSignoffTime).toBeUndefined()
+        const doctorReport = await new CronusDoctor(kernel).diagnose(dir)
+        expect(doctorReport.items.find(i => i.name === 'Client Signoff Pack')?.status).toBe('warn')
+
+        // Failed report mentioning PASSED in goal must not be marked lastSignoffPassed=true
+        fs.unlinkSync(signoffPath)
+        fs.writeFileSync(
+          signoffPath,
+          '# Cronus Delivery Signoff Package\n\n**Mission / Goal:** Fix PASSED badge\n**Delivery Status:** 🔴 VERIFICATION FAILED\n'
+        )
+        expect(hasActiveSignoff(dir)).toBe(true)
+        const failedStatus = await inspector.inspect(dir)
+        expect(failedStatus.lastSignoffPassed).toBe(false)
+      } finally {
+        await running.close()
         fs.rmSync(dir, { recursive: true, force: true })
       }
     })

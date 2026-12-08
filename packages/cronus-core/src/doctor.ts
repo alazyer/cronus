@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { loadCronusConfig } from './config.js'
 
@@ -267,14 +268,13 @@ export class CronusDoctor {
 
     // 8. Evidence Store & Signoff
     const evidenceDir = path.join(resolvedTarget, loadedConfig.config.evidenceDir || '.cronus-evidence')
-    const signoffFile = path.join(evidenceDir, 'DELIVERY_SIGNOFF.md')
-    if (fs.existsSync(signoffFile)) {
-      const stats = fs.statSync(signoffFile)
+    const signoff = readSafeSignoffFile(evidenceDir)
+    if (signoff) {
       items.push({
         category: 'Evidence',
         name: 'Client Signoff Pack',
         status: 'ok',
-        detail: `DELIVERY_SIGNOFF.md present (Updated: ${stats.mtime.toLocaleDateString()})`
+        detail: `DELIVERY_SIGNOFF.md present (Updated: ${signoff.mtime.toLocaleDateString()})`
       })
     } else {
       items.push({

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { hasSignoffFile, isSignoffReportClean, readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { loadCronusConfig, AUTONOMY_LEVELS, AutonomyLevel } from './config.js'
 
@@ -53,15 +54,13 @@ export class WorkspaceStatusInspector {
 
     // 3. Last signoff
     const evidenceDir = path.join(resolvedTarget, config.evidenceDir || '.cronus-evidence')
-    const signoffFile = path.join(evidenceDir, 'DELIVERY_SIGNOFF.md')
     let lastSignoffTime: string | undefined
     let lastSignoffPassed: boolean | undefined
 
-    if (fs.existsSync(signoffFile)) {
-      const stats = fs.statSync(signoffFile)
-      lastSignoffTime = stats.mtime.toISOString()
-      const content = fs.readFileSync(signoffFile, 'utf-8')
-      lastSignoffPassed = content.includes('PASSED') || content.includes('100% Passed')
+    const signoff = readSafeSignoffFile(evidenceDir)
+    if (signoff) {
+      lastSignoffTime = signoff.mtime.toISOString()
+      lastSignoffPassed = isSignoffReportClean(signoff.content)
     }
 
     // 4. Hook status
@@ -175,8 +174,7 @@ export class WorkspaceStatusInspector {
 }
 
 export function hasActiveSignoff(targetDir: string = process.cwd()): boolean {
-  const signoffPath = path.join(path.resolve(targetDir), '.cronus-evidence', 'DELIVERY_SIGNOFF.md')
-  return fs.existsSync(signoffPath)
+  return hasSignoffFile(targetDir)
 }
 
 export function formatStatusJson(status: WorkspaceStatus): string {

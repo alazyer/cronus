@@ -1,6 +1,6 @@
 import http from 'node:http'
 import path from 'node:path'
-import fs from 'node:fs'
+import { readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { DeliveryPipeline } from './delivery-pipeline.js'
 
@@ -53,11 +53,8 @@ export class CronusDashboardServer {
         if (url.pathname === '/api/status' && req.method === 'GET') {
           try {
             const report = this.ctx.intel.scanDirectory(this.targetDir)
-            let signoffContent = ''
-            const signoffPath = path.join(this.targetDir, '.cronus-evidence', 'DELIVERY_SIGNOFF.md')
-            if (fs.existsSync(signoffPath)) {
-              signoffContent = fs.readFileSync(signoffPath, 'utf-8')
-            }
+            const signoff = readSafeSignoffFile(path.join(this.targetDir, '.cronus-evidence'))
+            const signoffContent = signoff?.content ?? ''
 
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({
