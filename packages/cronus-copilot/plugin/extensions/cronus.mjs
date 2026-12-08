@@ -617,9 +617,25 @@ function readProjectCatalog(root) {
   }
   return { playbooks, sha256: raw.sha256 };
 }
-function projectCatalogExists(root) {
+function canonicalRoot(root) {
+  if (typeof root !== "string" || !root.trim() || root.includes("\0")) {
+    invalid2("Playbook target directory must be an existing directory");
+  }
   try {
-    fs2.lstatSync(path2.join(fs2.realpathSync(root), catalogPath2));
+    const resolved = fs2.realpathSync(root);
+    if (!fs2.statSync(resolved).isDirectory()) {
+      invalid2("Playbook target directory must be an existing directory");
+    }
+    return resolved;
+  } catch (error) {
+    if (error instanceof PlaybookError)
+      throw error;
+    invalid2("Playbook target directory does not exist or is unreadable");
+  }
+}
+function projectCatalogExists(canonical) {
+  try {
+    fs2.lstatSync(path2.join(canonical, catalogPath2));
     return true;
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
@@ -632,13 +648,14 @@ function resolvePlaybook(root, value) {
   if (value === void 0)
     return void 0;
   const selection = parsePlaybookSelection(value);
+  const canonical = canonicalRoot(root);
   if (isBuiltinPlaybookId(selection.id)) {
-    if (projectCatalogExists(root)) {
-      readProjectCatalog(root);
+    if (projectCatalogExists(canonical)) {
+      readProjectCatalog(canonical);
     }
     return BUILTIN_SNAPSHOTS[selection.id];
   }
-  const catalog = readProjectCatalog(root);
+  const catalog = readProjectCatalog(canonical);
   const definition = catalog.playbooks.get(selection.id);
   if (!definition)
     invalid2(`Selected playbook "${selection.id}" is not built-in or present in ${catalogPath2}`);
