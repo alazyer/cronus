@@ -67,15 +67,15 @@ export default function cronus(pi: ExtensionAPI): void {
   })
 
   pi.on('before_agent_start', (event, ctx) => {
-    if (session(ctx.cwd, ctx.sessionManager.getSessionId()).active) {
+    if (sessions.get(ctx.sessionManager.getSessionId())?.active) {
       return { systemPrompt: event.systemPrompt + '\n' + NATIVE_WORKFLOW }
     }
     return undefined
   })
 
   pi.on('tool_call', (event, ctx) => {
-    const managed = session(ctx.cwd, ctx.sessionManager.getSessionId())
-    if (!managed.active) return undefined
+    const managed = sessions.get(ctx.sessionManager.getSessionId())
+    if (!managed?.active) return undefined
     try {
       const action = nativeToolAction(event.toolName, event.input, ctx.cwd)
       const denied = managed.before(event.toolCallId, action)
@@ -86,19 +86,23 @@ export default function cronus(pi: ExtensionAPI): void {
   })
 
   pi.on('tool_result', (event, ctx) => {
-    if (event.toolName === 'bash' && isRecord(event.input) && typeof event.input.command === 'string') {
-      finalCommands.set(`${ctx.sessionManager.getSessionId()}:${event.toolCallId}`, event.input.command)
+    const id = ctx.sessionManager.getSessionId()
+    if (event.toolName === 'bash' && sessions.get(id)?.active
+      && isRecord(event.input) && typeof event.input.command === 'string') {
+      finalCommands.set(`${id}:${event.toolCallId}`, event.input.command)
     }
   })
 
   pi.on('tool_execution_end', (event, ctx) => {
     if (event.toolName !== 'bash') return
     const id = ctx.sessionManager.getSessionId()
-    const result = isRecord(event.result) ? event.result : {}
-    const structured = isRecord(result.structuredContent) ? result.structuredContent : {}
     const command = finalCommands.get(`${id}:${event.toolCallId}`)
     finalCommands.delete(`${id}:${event.toolCallId}`)
-    session(ctx.cwd, id).after(event.toolCallId, {
+    const managed = sessions.get(id)
+    if (!managed?.active) return
+    const result = isRecord(event.result) ? event.result : {}
+    const structured = isRecord(result.structuredContent) ? result.structuredContent : {}
+    managed.after(event.toolCallId, {
       passed: !event.isError && structured.exit_code === 0 && command !== undefined,
       output: nativeText(result),
       ...(command !== undefined ? { observedCommand: command } : {})
@@ -106,8 +110,23 @@ export default function cronus(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', () => {
-    for (const managed of sessions.values()) managed.shutdown()
-    sessions.clear()
-    finalCommands.clear()
+    let hasError = false
+    let firstError: unknown
+    try {
+      for (const managed of sessions.values()) {
+        try {
+          managed.shutdown()
+        } catch (error) {
+          if (!hasError) {
+            hasError = true
+            firstError = error
+          }
+        }
+      }
+    } finally {
+      sessions.clear()
+      finalCommands.clear()
+    }
+    if (hasError) throw firstError
   })
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord,
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, GUARD_BLOCK_PREFIX, isRecord,
   nativeText, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
@@ -168,13 +168,12 @@ export function apply(ctx: DshHost): void {
     if (!session?.active) return undefined
     try {
       const action = nativeToolAction(execution.name, execution.arguments, session.directory)
-      if (isRecord(execution.arguments) && execution.arguments.run_in_background === true) {
-        return 'Background dispatch cannot establish terminal Cronus check evidence'
-      }
       if (execution.token === undefined) return 'DSH execution identity is required for governed calls'
       const id = randomUUID()
       const denied = session.before(id, action)
-      if (action.kind === 'shell') invocations.set(execution.token, { id, session })
+      if (action.kind === 'shell' && (!denied || denied.startsWith(GUARD_BLOCK_PREFIX))) {
+        invocations.set(execution.token, { id, session })
+      }
       return denied
     } catch (error) {
       return String(error)
@@ -184,6 +183,7 @@ export function apply(ctx: DshHost): void {
   ctx.on('tools/result', (execution, result) => {
     const invocation = invocations.get(execution.token)
     if (!invocation) return
+    invocations.delete(execution.token)
     if (!isRecord(result)) throw new Error('DSH supplied an invalid canonical result')
     const value = isRecord(result.value) ? result.value : {}
     const sandbox = isRecord(value.sandbox) ? value.sandbox : {}
@@ -197,12 +197,26 @@ export function apply(ctx: DshHost): void {
       output: stdout + stderr || (typeof error.message === 'string' ? error.message : nativeText(result)),
       ...(typeof args.command === 'string' ? { observedCommand: args.command } : {})
     })
-    invocations.delete(execution.token)
   })
 
   ctx.effect(() => () => {
-    for (const session of sessions) session.shutdown()
-    sessions.clear()
-    invocations.clear()
+    let hasError = false
+    let firstError: unknown
+    try {
+      for (const session of sessions) {
+        try {
+          session.shutdown()
+        } catch (error) {
+          if (!hasError) {
+            hasError = true
+            firstError = error
+          }
+        }
+      }
+    } finally {
+      sessions.clear()
+      invocations.clear()
+    }
+    if (hasError) throw firstError
   })
 }

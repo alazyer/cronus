@@ -94,8 +94,8 @@ export default function createCronusExtension(directory: string): CronusExtensio
   }
 
   const onPreToolUse: CronusExtension['hooks']['onPreToolUse'] = input => {
-    const managed = session(input.sessionId)
-    if (!managed.active) return undefined
+    const managed = sessions.get(input.sessionId)
+    if (!managed?.active) return undefined
     try {
       const action = nativeToolAction(input.toolName, input.toolArgs, input.workingDirectory || directory)
       const invocationId = input.toolCallId ?? ''
@@ -123,7 +123,7 @@ export default function createCronusExtension(directory: string): CronusExtensio
     const pending = toolCallId ? pendingShell.get(toolCallId) : undefined
     if (!toolCallId || !pending) return undefined
     pendingShell.delete(toolCallId)
-    session(pending.sessionId).after(toolCallId, { passed: false, output: input.error, observedCommand: pending.command })
+    sessions.get(pending.sessionId)?.after(toolCallId, { passed: false, output: input.error, observedCommand: pending.command })
     return undefined
   }
 
@@ -135,7 +135,7 @@ export default function createCronusExtension(directory: string): CronusExtensio
       pendingShell.delete(toolCallId)
       const passed = event.data.success && event.data.shellExecution?.exitCode === 0
       const output = event.data.result?.content ?? event.data.error?.message ?? 'Native shell result recorded'
-      session(pending.sessionId).after(toolCallId, { passed, output, observedCommand: pending.command })
+      sessions.get(pending.sessionId)?.after(toolCallId, { passed, output, observedCommand: pending.command })
     })
   }
 

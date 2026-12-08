@@ -226,3 +226,65 @@ it('enforces playbook minLevel and required plan sections through DSH host flow'
   expect(final.playbook?.id).toBe('bug-fix')
   f.dispose()
 })
+
+it('denies async/detach shells without leaking invocation tokens and drains all sessions on disposal', async () => {
+  const f = fixture()
+  await f.ready()
+  const asyncExec = f.execution('bash', { command: 'rtk proxy node --test', mode: 'async' })
+  expect(f.guard(asyncExec)).toContain('Background')
+  // Spurious result for a non-guard denied shell must be ignored even if payload is non-record
+  expect(() => f.result(asyncExec, null)).not.toThrow()
+
+  // Claim a real check on primary session, then attach a second idle session on another workspace
+  const runningExec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root })
+  expect(f.guard(runningExec)).toBeUndefined()
+
+  const secondRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-dsh-second-')))
+  roots.push(secondRoot)
+  fs.mkdirSync(path.join(secondRoot, '.git'))
+  fs.mkdirSync(path.join(secondRoot, 'src'))
+  fs.writeFileSync(path.join(secondRoot, 'SPEC.md'), 'AC1')
+  fs.writeFileSync(path.join(secondRoot, 'package.json'), '{}')
+  fs.writeFileSync(path.join(secondRoot, 'cronus.native.json'), JSON.stringify({
+    requirements: 'SPEC.md', scope: ['src'], checkInputs: ['package.json'],
+    checks: [{ id: 'test', description: 'AC1', command: 'rtk proxy node --test' }],
+    criteria: [{ id: 'AC1', description: 'AC1', checkIds: ['test'] }]
+  }))
+  // Start throwing session (agent3) BEFORE idle session (agent2) on the same host
+  // so Set iteration hits the throwing shutdown() first and proves drain-all continuation
+  const thirdRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-dsh-third-')))
+  roots.push(thirdRoot)
+  fs.mkdirSync(path.join(thirdRoot, '.git'))
+  fs.mkdirSync(path.join(thirdRoot, 'src'))
+  fs.writeFileSync(path.join(thirdRoot, 'SPEC.md'), 'AC1')
+  fs.writeFileSync(path.join(thirdRoot, 'package.json'), '{}')
+  fs.writeFileSync(path.join(thirdRoot, 'cronus.native.json'), JSON.stringify({
+    requirements: 'SPEC.md', scope: ['src'], checkInputs: ['package.json'],
+    checks: [{ id: 'test', description: 'AC1', command: 'rtk proxy node --test' }],
+    criteria: [{ id: 'AC1', description: 'AC1', checkIds: ['test'] }]
+  }))
+  const tools = new Map<string, Tool>()
+  let cmd: Command | undefined
+  let guardFn: Guard = () => undefined
+  let disposeBoth = () => {}
+  apply({
+    tools: { register: t => tools.set(t.name, t), guard: fn => { guardFn = fn } },
+    commands: { register: c => { cmd = c } },
+    on() {},
+    effect: fn => { disposeBoth = fn() }
+  })
+  const agent3 = { session: { header: { cwd: thirdRoot } } }
+  const agent2 = { session: { header: { cwd: secondRoot } } }
+  expect(cmd!.handler({ agent: agent3, rawInput: 'start L1' }).kind).toBe('success')
+  expect(cmd!.handler({ agent: agent2, rawInput: 'start L1' }).kind).toBe('success')
+  const status3 = JSON.parse(await tools.get('cronus_status')!.execute({}, { name: 'cronus_status', arguments: {}, callId: 'c1', token: {}, agent: agent3 })) as NativeStatus
+  // Claim activation-guard probe on agent3 so agent3 throws HOST_WORK_PENDING on dispose
+  const guardProbe = status3.activation!.probes[0]!
+  expect(guardFn({ name: 'bash', arguments: { command: guardProbe.command, workdir: thirdRoot }, callId: 'c2', token: {}, agent: agent3 })).toContain('CRONUS_GUARD_BLOCK')
+  // Dispose f (throws HOST_WORK_PENDING because runningExec is still pending)
+  expect(() => f.dispose()).toThrow('not settled')
+  expect(() => disposeBoth()).toThrow('not settled')
+  // Crucially, agent2's idle lock must have been detached even though agent3 threw first
+  const owner2 = JSON.parse(fs.readFileSync(path.join(secondRoot, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
+  expect(owner2.released).toBe(true)
+})

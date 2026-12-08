@@ -58,6 +58,14 @@ export type NativeControlResult = NativeStatus | KnowledgeResult
   | ReturnType<KnowledgeStore['preview']>
   | { outcome: 'maintenance-opened' | 'maintenance-closed'; source?: KnowledgeSource }
 
+const HUMAN_COMMAND_ALIASES: Record<string, string> = {
+  s: 'status',
+  h: 'help',
+  r: 'resume',
+  c: 'cancel',
+  a: 'approve'
+}
+
 export const NATIVE_TOOLS = [
   { name: 'cronus_status', description: `Read authoritative delivery state and required next work.
 PRD drafting outside managed delivery uses this host session's selected model.
@@ -117,14 +125,7 @@ export class NativeSession {
   /** Requires native human authority, never a model's claimed approval. */
   humanCommand(text: string): NativeControlResult {
     const [rawCommand = 'status', ...args] = text.trim() ? text.trim().split(/\s+/) : ['status']
-    const aliasMap: Record<string, string> = {
-      s: 'status',
-      h: 'help',
-      r: 'resume',
-      c: 'cancel',
-      a: 'approve'
-    }
-    const command = aliasMap[rawCommand] ?? rawCommand
+    const command = HUMAN_COMMAND_ALIASES[rawCommand] ?? rawCommand
     const kernel = this.kernel()
     switch (command) {
       case 'knowledge':
@@ -239,7 +240,9 @@ export class NativeSession {
   }
 
   previewHumanCommand(text: string): unknown {
-    const [command, ...args] = text.trim().split(/\s+/)
+    const [rawCommand = 'status', ...args] = text.trim() ? text.trim().split(/\s+/) : ['status']
+    const command = HUMAN_COMMAND_ALIASES[rawCommand] ?? rawCommand
+    if (command === 'help') return { command: 'help' }
     if (command !== 'knowledge') return this.kernel().status()
     if (args[0] === 'open') {
       if (this.managed) throw new NativeDeliveryError('CONFLICT', 'Release managed work before opening knowledge maintenance')

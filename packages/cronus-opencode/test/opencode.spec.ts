@@ -329,3 +329,63 @@ it('binds playbook preview into OpenCode permission scope and rejects mid-approv
   expect(seenPlaybook).toMatchObject({ id: 'bug-fix', source: 'builtin' })
   expect(started.playbook).toMatchObject({ id: 'bug-fix', activeStage: 'understand' })
 })
+
+it('handles whitespace-tokenized start/help previews, missing shell.env cwd, and session.deleted cleanup', async () => {
+  const f = await fixture()
+  // help preview works even before any run exists
+  const helpResult = await f.control('h')
+  expect(helpResult).toMatchObject({ runId: 'cronus-help' })
+  // tab-separated start command previews cleanly
+  const started = await f.control('start\tL1')
+  expect(started).toMatchObject({ revision: 0, stage: 'understand' })
+
+  // Finish activation and verify missing/nonexistent cwd in shell.env fails closed with canonical message
+  const activation = (await f.run('cronus_status', {})).activation!
+  for (const probe of activation.probes) {
+    const callID = `act-${probe.id}`
+    const args = { command: probe.command, workdir: f.root }
+    if (probe.id === 'activation-guard') {
+      await expect(f.hooks['tool.execute.before']?.({ tool: 'bash', sessionID: 'session', callID }, { args })).rejects.toThrow('CRONUS_GUARD_BLOCK')
+      await f.event('message.part.updated', {
+        part: { type: 'tool', tool: 'bash', sessionID: 'session', callID, state: { status: 'error', error: `CRONUS_GUARD_BLOCK:${activation.nonce}` } }
+      })
+    } else {
+      await f.hooks['tool.execute.before']?.({ tool: 'bash', sessionID: 'session', callID }, { args })
+      await expect(f.cwd(path.join(f.root, 'does-not-exist-dir'))).resolves.toBeUndefined()
+      await expect(f.hooks['shell.env']?.({ sessionID: 'session', callID, cwd: path.join(f.root, 'does-not-exist-dir') }, { env: {} }))
+        .rejects.toThrow('Resolved native shell cwd does not match')
+      await f.hooks['shell.env']?.({ sessionID: 'session', callID, cwd: f.root }, { env: {} })
+      await f.hooks['tool.execute.after']?.(
+        { tool: 'bash', sessionID: 'session', callID, args },
+        { title: 'Git inventory', output: inventoryOutput(activation.nonce, f.root), metadata: { exit: 0 } })
+    }
+  }
+
+  // Non-guard denied shell must not register in bashCalls
+  await expect(f.hooks['tool.execute.before']?.(
+    { tool: 'bash', sessionID: 'session', callID: 'denied-shell' },
+    { args: { command: 'echo blocked', workdir: f.root } }
+  )).rejects.toThrow('exact pending verification commands')
+  await expect(f.hooks['shell.env']?.({ sessionID: 'session', callID: 'denied-shell', cwd: '/nonexistent' }, { env: {} }))
+    .resolves.toBeUndefined()
+
+  // Pending control receipt wakes immediately and rejects when session.deleted fires
+  let askStarted!: () => void
+  const asked = new Promise<void>(resolve => { askStarted = resolve })
+  const pending = f.control('status', async () => { askStarted() })
+  await asked
+  await f.event('session.deleted', { info: { id: 'session' } })
+  await expect(pending).rejects.toThrow('manual allow-once')
+  const owner = JSON.parse(fs.readFileSync(path.join(f.root, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
+  expect(owner.released).toBe(true)
+
+  // Verify server.instance.disposed cleans internal maps even when a session throws HOST_WORK_PENDING
+  const resumed = await f.control('resume')
+  const guardProbe = resumed.activation!.probes[0]!
+  await expect(f.hooks['tool.execute.before']?.(
+    { tool: 'bash', sessionID: 'session', callID: 'resumed-guard' },
+    { args: { command: guardProbe.command, workdir: f.root } }
+  )).rejects.toThrow('CRONUS_GUARD_BLOCK')
+  await expect(f.dispose()).rejects.toThrow('not settled')
+  await expect(f.dispose()).resolves.toBeUndefined()
+})

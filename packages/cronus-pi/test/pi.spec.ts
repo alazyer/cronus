@@ -205,3 +205,46 @@ it.each([
     session.dispose()
   }
 })
+
+it('drains remaining Pi sessions on session_shutdown even when one session has pending checks', async () => {
+  const { default: cronusPi } = await import('../src/index.js')
+  const makeWorkspace = (label: string) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `cronus-pi-${label}-`)))
+    roots.push(dir)
+    fs.mkdirSync(path.join(dir, '.git'))
+    fs.mkdirSync(path.join(dir, 'src'))
+    fs.writeFileSync(path.join(dir, 'SPEC.md'), 'AC1')
+    fs.writeFileSync(path.join(dir, 'package.json'), '{}')
+    fs.writeFileSync(path.join(dir, 'cronus.native.json'), JSON.stringify({
+      requirements: 'SPEC.md', scope: ['src'], checkInputs: ['package.json'],
+      checks: [{ id: 'test', description: 'AC1', command: 'rtk proxy node --test' }],
+      criteria: [{ id: 'AC1', description: 'AC1', checkIds: ['test'] }]
+    }))
+    return dir
+  }
+  const root1 = makeWorkspace('pending')
+  const root2 = makeWorkspace('idle')
+  const handlers = new Map<string, (...args: any[]) => any>()
+  const tools = new Map<string, any>()
+  let cronusCmd: any
+  cronusPi({
+    on: (name: string, fn: any) => handlers.set(name, fn),
+    registerTool: (def: any) => tools.set(def.name, def),
+    registerCommand: (_name: string, def: any) => { cronusCmd = def },
+    sendMessage: () => {}
+  } as any)
+  const ctx1 = { cwd: root1, sessionManager: { getSessionId: () => 's1' } }
+  const ctx2 = { cwd: root2, sessionManager: { getSessionId: () => 's2' } }
+  await cronusCmd.handler('start L1', ctx1)
+  await cronusCmd.handler('start L1', ctx2)
+  const status1 = (await tools.get('cronus_status').execute('call-1', {}, undefined, undefined, ctx1)).details
+  const guardProbe = status1.activation.probes[0]
+  // Claim guard probe on s1 so s1 has pending work at shutdown
+  const blocked = handlers.get('tool_call')!({ toolName: 'bash', toolCallId: 'probe-1', input: { command: guardProbe.command } }, ctx1)
+  expect(blocked.block).toBe(true)
+  expect(blocked.reason).toContain('CRONUS_GUARD_BLOCK')
+  expect(() => handlers.get('session_shutdown')!()).toThrow('not settled')
+  // s2 must still have been cleanly detached
+  const owner2 = JSON.parse(fs.readFileSync(path.join(root2, '.cronus-evidence/control/writer/owner.json'), 'utf8'))
+  expect(owner2.released).toBe(true)
+})

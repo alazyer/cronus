@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { tool, type Plugin, type Hooks } from '@opencode-ai/plugin'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord,
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, GUARD_BLOCK_PREFIX, isRecord,
   nativeToolAction, previewNativeStart
 } from '@cronus/core/native'
 
@@ -49,7 +49,7 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
   const sessions = new Map<string, NativeSession>()
   const controlCalls = new Map<string, { callID: string; argumentsDigest: string }>()
   const receipts = new Map<string, HumanReceipt>()
-  const bashCalls = new Map<string, { command: string; cwdVerified: boolean }>()
+  const bashCalls = new Map<string, { sessionID: string; command: string; cwdVerified: boolean }>()
   const clearControl = (sessionID: string, callID: string) => {
     if (controlCalls.get(sessionID)?.callID === callID) controlCalls.delete(sessionID)
   }
@@ -95,8 +95,9 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       if (!call || call.argumentsDigest !== hash({ command })) throw new Error('Canonical native control invocation is required')
       if (receipts.has(ctx.sessionID)) throw new Error('Another Cronus control request is awaiting a human')
       const managed = session(ctx.sessionID)
-      const snapshot = () => command.trim().startsWith('start ')
-        ? previewNativeStart(directory, command.trim().split(/\s+/)[2] ?? 'cronus.native.json')
+      const commandTokens = command.trim().split(/\s+/)
+      const snapshot = () => commandTokens[0] === 'start'
+        ? previewNativeStart(directory, commandTokens[2] ?? 'cronus.native.json')
         : managed.previewHumanCommand(command)
       const before = snapshot()
       const receipt: HumanReceipt = {
@@ -137,18 +138,25 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
         controlCalls.set(input.sessionID, { callID: input.callID, argumentsDigest: hash(output.args) })
         return
       }
-      const managed = session(input.sessionID)
-      if (!managed.active) return
+      const managed = sessions.get(input.sessionID)
+      if (!managed?.active) return
       const action = nativeToolAction(input.tool, output.args, directory)
       const denied = managed.before(input.callID, action)
-      if (action.kind === 'shell' && action.command) {
-        bashCalls.set(`${input.sessionID}:${input.callID}`, { command: action.command, cwdVerified: false })
+      if (action.kind === 'shell' && action.command && (!denied || denied.startsWith(GUARD_BLOCK_PREFIX))) {
+        bashCalls.set(`${input.sessionID}:${input.callID}`, { sessionID: input.sessionID, command: action.command, cwdVerified: false })
       }
       if (denied) throw new Error(denied)
     },
     'shell.env': async ({ cwd, sessionID, callID }) => {
       if (!sessionID || !callID || !bashCalls.has(`${sessionID}:${callID}`)) return
-      if (fs.realpathSync(cwd) !== session(sessionID).worktreeRoot) {
+      const managed = sessions.get(sessionID)
+      let resolvedCwd: string | undefined
+      try {
+        resolvedCwd = fs.realpathSync(cwd)
+      } catch {
+        resolvedCwd = undefined
+      }
+      if (!managed || resolvedCwd !== managed.worktreeRoot) {
         throw new Error('Resolved native shell cwd does not match the approved check worktree')
       }
       const call = bashCalls.get(`${sessionID}:${callID}`)
@@ -159,15 +167,17 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
       if (input.tool === 'cronus_control') clearControl(input.sessionID, input.callID)
       const call = bashCalls.get(key)
       if (!call) return
+      bashCalls.delete(key)
+      const managed = sessions.get(call.sessionID)
+      if (!managed) return
       const metadata = isRecord(output.metadata) ? output.metadata : {}
       const actual = isRecord(input.args) ? input.args : {}
-      session(input.sessionID).after(input.callID, {
+      managed.after(input.callID, {
         passed: metadata.exit === 0 && call.cwdVerified && typeof actual.command === 'string',
         output: !call.cwdVerified || typeof actual.command !== 'string'
           ? 'Native shell command/cwd proof is missing; check not verified\n' + output.output : output.output,
         ...(typeof actual.command === 'string' ? { observedCommand: actual.command } : {})
       })
-      bashCalls.delete(key)
     },
     // The pinned plugin package still types legacy events; validate actual v2 events at this boundary.
     event: async (input: unknown) => {
@@ -197,25 +207,55 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
         const state = isRecord(part.state) ? part.state : {}
         if (part.tool === 'cronus_control' && state.status === 'error') clearControl(part.sessionID, part.callID)
         const key = `${part.sessionID}:${part.callID}`
-        if (bashCalls.has(key) && state.status === 'error') {
-          session(part.sessionID).after(part.callID, { passed: false, output: String(state.error) })
+        const call = bashCalls.get(key)
+        if (call && state.status === 'error') {
           bashCalls.delete(key)
+          sessions.get(call.sessionID)?.after(part.callID, { passed: false, output: String(state.error) })
         }
       }
       if (event.type === 'session.deleted' && isRecord(props.info) && typeof props.info.id === 'string') {
         const id = props.info.id
-        sessions.get(id)?.shutdown()
-        sessions.delete(id)
+        const receipt = receipts.get(id)
+        if (receipt) {
+          receipt.reply = 'deleted'
+          receipt.wake?.()
+          receipts.delete(id)
+        }
+        try {
+          sessions.get(id)?.shutdown()
+        } finally {
+          sessions.delete(id)
+          controlCalls.delete(id)
+          for (const [key, call] of bashCalls) {
+            if (call.sessionID === id) bashCalls.delete(key)
+          }
+        }
       }
       if (event.type === 'server.instance.disposed' && props.directory === directory) {
         for (const receipt of receipts.values()) {
           receipt.reply = 'disposed'
           receipt.wake?.()
         }
-        for (const managed of sessions.values()) managed.shutdown()
-        sessions.clear()
-        controlCalls.clear()
-        bashCalls.clear()
+        let hasError = false
+        let firstError: unknown
+        try {
+          for (const managed of sessions.values()) {
+            try {
+              managed.shutdown()
+            } catch (error) {
+              if (!hasError) {
+                hasError = true
+                firstError = error
+              }
+            }
+          }
+        } finally {
+          receipts.clear()
+          sessions.clear()
+          controlCalls.clear()
+          bashCalls.clear()
+        }
+        if (hasError) throw firstError
       }
     }
   }
