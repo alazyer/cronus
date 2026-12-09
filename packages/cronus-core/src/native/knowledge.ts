@@ -359,7 +359,7 @@ export class KnowledgeStore {
     const filename = this.safePath(relative)
     let descriptor: number | undefined
     try {
-      descriptor = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+      descriptor = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
       const stat = fs.fstatSync(descriptor)
       if (!stat.isFile() || stat.size > maximum || fs.realpathSync(filename) !== filename) fail('INVALID_RECORD', 'Source/store artifact must be a safe regular file')
       return fs.readFileSync(descriptor)

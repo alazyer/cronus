@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { KnowledgeStore } from '../src/native/knowledge.js'
 import type { KnowledgeCandidate } from '../src/native/knowledge.js'
@@ -604,6 +605,40 @@ describe('project reference knowledge', () => {
         }
       })
       expect(() => f.store.lookup({ query: 'verification', paths: ['src'] })).toThrow()
+    }
+  )
+
+  it.skipIf(process.platform === 'win32').each(['store', 'source', 'artifact'])(
+    'rejects writerless %s FIFOs without blocking or modifying peer files', kind => {
+      const f = verified()
+      if (kind === 'store') f.store.propose(f.source, f.candidate, 'fifo-propose')
+      const filename = kind === 'store' ? path.join(f.root, '.cronus-evidence/knowledge/records.json')
+        : kind === 'source' ? statePath(f) : path.join(f.root, f.candidate.evidenceRefs[0]!)
+      const peer = kind === 'source' ? path.join(f.root, f.candidate.evidenceRefs[0]!) : statePath(f)
+      const before = fs.readFileSync(peer)
+      fs.unlinkSync(filename)
+      execFileSync('mkfifo', [filename])
+      const fifo = fs.lstatSync(filename)
+      const script = `
+        const { KnowledgeStore } = await import(${JSON.stringify(new URL('../dist/native/knowledge.js', import.meta.url).href)})
+        const store = new KnowledgeStore(process.argv[1])
+        try {
+          if (process.argv[3] === 'store') store.lookup({ query: 'verification', paths: ['src'] })
+          else store.source(JSON.parse(process.argv[2]))
+        } catch (error) {
+          process.stdout.write(JSON.stringify({ code: error.code, message: error.message }))
+        }
+      `
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, f.root, JSON.stringify(f.source), kind], {
+        timeout: 1200, encoding: 'utf8', maxBuffer: 10_000
+      })
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(0)
+      expect(result.stderr).toBe('')
+      expect(result.stdout).toBe(JSON.stringify({ code: 'INVALID_RECORD', message: 'Source/store artifact must be a safe regular file' }))
+      expect(fs.lstatSync(filename).isFIFO()).toBe(true)
+      expect(fs.lstatSync(filename).ino).toBe(fifo.ino)
+      expect(fs.readFileSync(peer).equals(before)).toBe(true)
     }
   )
 

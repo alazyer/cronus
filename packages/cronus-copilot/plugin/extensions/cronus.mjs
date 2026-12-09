@@ -1734,7 +1734,7 @@ var KnowledgeStore = class {
     const filename = this.safePath(relative);
     let descriptor;
     try {
-      descriptor = fs4.openSync(filename, fs4.constants.O_RDONLY | fs4.constants.O_NOFOLLOW);
+      descriptor = fs4.openSync(filename, fs4.constants.O_RDONLY | fs4.constants.O_NOFOLLOW | fs4.constants.O_NONBLOCK);
       const stat = fs4.fstatSync(descriptor);
       if (!stat.isFile() || stat.size > maximum || fs4.realpathSync(filename) !== filename)
         fail("INVALID_RECORD", "Source/store artifact must be a safe regular file");
