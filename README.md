@@ -252,6 +252,8 @@ plugin capabilities or evidence of remote delivery actions:
   blockers and decision card escalations from historical runs.
   Average history latency remains finite for accepted finite durations without
   changing ordinary rounding.
+  Formatted history strips ANSI and other terminal controls except tabs and
+  line feeds; stored records remain unchanged.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
   Requirement discovery rejects linked/nonregular files and linked docs directories.
   Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,

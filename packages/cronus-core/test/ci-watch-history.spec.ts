@@ -206,6 +206,30 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
     })
 
     it.each([
+      { name: 'CSI', controls: '\u001b[31m\u001b[0m' },
+      { name: 'OSC', controls: '\u001b]52;c;c2FmZQ==\u0007\u001b]0;title\u001b\\' },
+      { name: 'C0 and C1', controls: '\u0000\u0007\b\r\u001bZ\u007f\u0085\u009b2J\u009f' }
+    ])('removes $name controls from history display without changing records', ({ controls }) => {
+      DeliveryHistoryTracker.recordRun(tempDir, {
+        id: controls + 'visible-id', goal: controls + 'Visible \u754c\nline\tcolumn',
+        passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0,
+        decisionCardReason: controls + 'visible reason', blockers: [controls + 'visible blocker']
+      })
+      const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+      const before = fs.readFileSync(filename)
+      const summary = DeliveryHistoryTracker.getSummary(tempDir)
+      const detail = DeliveryHistoryTracker.formatRun(summary.records[0]!)
+      for (const text of [detail, DeliveryHistoryTracker.formatSummary(summary)]) {
+        expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(text)).toBe(false)
+        expect(text.includes('Visible \u754c\nline\tcolumn')).toBe(true)
+      }
+      expect(detail.includes('visible-id')).toBe(true)
+      expect(detail.includes('visible reason')).toBe(true)
+      expect(detail.includes('visible blocker')).toBe(true)
+      expect(before.equals(fs.readFileSync(filename))).toBe(true)
+    })
+
+    it.each([
       { name: 'overflowing totals', durations: [1e308, 1e308], expected: 1e308 },
       {
         name: 'maximum finite values',
