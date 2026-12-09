@@ -990,5 +990,69 @@ describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
         fs.rmSync(tempDir, { recursive: true, force: true })
       }
     })
+
+    it('verifies configured stages and proposed additionalStages during RsiReplayEngine holdout verification', async () => {
+      const kernel = await createCronusKernel()
+      const replay = new RsiReplayEngine(kernel)
+      const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-rsi-replay-stages-'))
+
+      try {
+        // Workspace only has typecheck script and configures stages: ['typecheck']
+        fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+          name: 'replay-stages-app',
+          scripts: { typecheck: 'node -e "process.exit(0)"' }
+        }))
+        fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({
+          name: 'replay-stages-app',
+          version: '1.0',
+          stages: ['typecheck']
+        }))
+
+        const promptProposal: RsiProposal = {
+          id: 'prop-prompt',
+          version: 1,
+          title: 'Prompt guidance',
+          rationale: 'Repair churn',
+          target: 'prompt_spec',
+          mutation: { promptGuidance: 'Verify types' },
+          evidenceRunIds: [],
+          status: 'draft',
+          createdAt: new Date().toISOString()
+        }
+
+        // Must pass because config.stages is ['typecheck'] (should not demand missing 'test' script)
+        const promptReplay = await replay.verifyProposal(tempDir, promptProposal)
+        expect(promptReplay.passed).toBe(true)
+
+        const lintProposal: RsiProposal = {
+          id: 'prop-lint',
+          version: 1,
+          title: 'Add lint stage',
+          rationale: 'Mandate lint verification',
+          target: 'config_check',
+          mutation: { additionalStages: ['lint'] },
+          evidenceRunIds: [],
+          status: 'draft',
+          createdAt: new Date().toISOString()
+        }
+
+        // Must fail because 'lint' stage is proposed in additionalStages but missing in package.json
+        const failedLintReplay = await replay.verifyProposal(tempDir, lintProposal)
+        expect(failedLintReplay.passed).toBe(false)
+
+        // Once a passing lint script is added to package.json, holdout replay passes
+        fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+          name: 'replay-stages-app',
+          scripts: {
+            typecheck: 'node -e "process.exit(0)"',
+            lint: 'node -e "process.exit(0)"'
+          }
+        }))
+        const passedLintReplay = await replay.verifyProposal(tempDir, lintProposal)
+        expect(passedLintReplay.passed).toBe(true)
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
   })
 })

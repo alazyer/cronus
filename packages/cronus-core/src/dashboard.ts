@@ -130,7 +130,11 @@ export class CronusDashboardServer {
             const gate1 = await this.pipeline.executeGate1(this.targetDir)
             json(200, { ok: true, report: gate1.report })
           } else {
-            json(200, await this.ctx.verifier.verify({ cwd: this.targetDir }))
+            const { config } = loadCronusConfig(this.targetDir)
+            json(200, await this.ctx.verifier.verify({
+              cwd: this.targetDir,
+              stages: config.stages ?? ['typecheck', 'test']
+            }))
           }
         } catch (err: unknown) {
           json(500, { ok: false, error: String(err) })

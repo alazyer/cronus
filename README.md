@@ -227,7 +227,10 @@ plugin capabilities or evidence of remote delivery actions:
   `blockedPatterns` are persisted in `cronus.config.json`, enforced across
   Gate 3 (`executeAudit`), Gate 3.5 (`AdversarialReviewEngine`), and
   `AutoRepairEngine`, and verified by holdout replay against existing repository
-  files. `DeliveryHistoryTracker` persists redacted `decisionCardReason` and
+  files. Configured `stages` and `autoRepairMaxRetries` govern `cronus verify`,
+  `cronus fix`, `AutoRepairEngine`, `DeliveryPipeline`, and `RsiReplayEngine`
+  holdout verification (including proposed `additionalStages`).
+  `DeliveryHistoryTracker` persists redacted `decisionCardReason` and
   `blockers` signals into `history.json` so `RsiTriageEngine` can detect review
   blockers and decision card escalations from historical runs.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.

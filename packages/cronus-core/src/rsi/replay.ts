@@ -2,7 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { RsiProposal } from './types.js'
 import { CronusKernelContext } from '../kernel.js'
-import { matchesConfiguredProtectedPath, findConfiguredBlockedPatterns } from '../config.js'
+import {
+  loadCronusConfig,
+  matchesConfiguredProtectedPath,
+  findConfiguredBlockedPatterns
+} from '../config.js'
 
 export interface ReplayResult {
   passed: boolean
@@ -43,7 +47,14 @@ export class RsiReplayEngine {
 
     // 2. Baseline holdout check: run verifier to ensure current workspace is green
     try {
-      const verifierResult = await this.ctx.verifier.verify({ cwd: targetDir })
+      const { config } = loadCronusConfig(targetDir)
+      const baseStages = config.stages ?? ['typecheck', 'test']
+      const additionalStages = proposal.mutation.additionalStages ?? []
+      const effectiveStages = Array.from(new Set([...baseStages, ...additionalStages]))
+      const verifierResult = await this.ctx.verifier.verify({
+        cwd: targetDir,
+        stages: effectiveStages
+      })
       if (!verifierResult.ok) {
         return {
           passed: false,

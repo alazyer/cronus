@@ -383,7 +383,11 @@ async function main() {
     case 'verify': {
       const targetDir = path.resolve(process.cwd(), args[1] || '.')
       console.log(`🧪 [Gate 4: Self-Verification] Verifying target: ${targetDir}`)
-      const res = await kernel.verifier.verify({ cwd: targetDir })
+      const { config } = loadCronusConfig(targetDir)
+      const res = await kernel.verifier.verify({
+        cwd: targetDir,
+        stages: config.stages ?? ['typecheck', 'test']
+      })
       if (res.ok) {
         console.log(`\n✅ ${res.summary}`)
         process.exit(0)
@@ -397,7 +401,7 @@ async function main() {
 
     case 'fix': {
       const targetDir = path.resolve(process.cwd(), args[1] || '.')
-      const maxRetries = parseInt(args[2] || '3', 10)
+      const maxRetries = args[2] !== undefined ? Number(args[2]) : undefined
       console.log(`🔧 [Auto-Repair Engine] Starting autonomous repair loop for: ${targetDir}`)
       const engine = new AutoRepairEngine(kernel)
       const res = await engine.repair({

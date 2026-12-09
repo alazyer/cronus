@@ -288,6 +288,7 @@ function collectMissingParentDirs(targetDir: string, filePath: string): string[]
 export interface AutoRepairOptions {
   targetDir?: string
   maxRetries?: number
+  stages?: ('typecheck' | 'lint' | 'test')[]
   onIteration?: (iteration: number, message: string) => void
   taste?: TasteSnapshot
   onStateTransition?: (event: StateTransitionEvent<AutoRepairLifecycleState, AutoRepairLifecycleContext>) => void
@@ -330,10 +331,10 @@ export class AutoRepairEngine {
    */
   async repair(options: AutoRepairOptions = {}): Promise<AutoRepairResult> {
     const rawTargetDir = options.targetDir ?? process.cwd()
-    const maxRetries = options.maxRetries ?? 3
+    const initialMaxRetries = options.maxRetries ?? 3
     this.stateMachine = createAutoRepairStateMachine(
       typeof rawTargetDir === 'string' && rawTargetDir.trim() ? rawTargetDir : process.cwd(),
-      typeof maxRetries === 'number' && Number.isFinite(maxRetries) ? maxRetries : 0
+      typeof initialMaxRetries === 'number' && Number.isFinite(initialMaxRetries) ? initialMaxRetries : 0
     )
     if (options.onStateTransition) {
       this.stateMachine.onTransition(options.onStateTransition)
@@ -343,7 +344,7 @@ export class AutoRepairEngine {
       if (typeof rawTargetDir !== 'string' || !rawTargetDir.trim() || rawTargetDir.includes('\0')) {
         throw new Error('AutoRepair targetDir must be a non-empty path')
       }
-      if (!Number.isInteger(maxRetries) || maxRetries < 0) {
+      if (options.maxRetries !== undefined && (!Number.isInteger(options.maxRetries) || options.maxRetries < 0)) {
         throw new Error('AutoRepair maxRetries must be a non-negative integer')
       }
       const validatedTaste = options.taste ? validateTasteSnapshot(options.taste) : undefined
@@ -360,11 +361,13 @@ export class AutoRepairEngine {
         }
         throw new Error('AutoRepair targetDir must be an existing directory', { cause: error })
       }
+      const { config } = loadCronusConfig(targetDir)
+      const maxRetries = options.maxRetries ?? config.autoRepairMaxRetries ?? 3
+      const configuredStages = options.stages ?? config.stages ?? ['typecheck', 'test']
       this.stateMachine = createAutoRepairStateMachine(targetDir, maxRetries)
       if (options.onStateTransition) {
         this.stateMachine.onTransition(options.onStateTransition)
       }
-      const { config } = loadCronusConfig(targetDir)
       const configuredProtectedPaths = config.protectedPaths ?? []
       const configuredBlockedPatterns = config.blockedPatterns ?? []
       const notify = options.onIteration ?? ((iter, msg) => console.log(`🔧 [Repair Loop ${iter}] ${msg}`))
@@ -372,7 +375,7 @@ export class AutoRepairEngine {
       // Initial Gate 4 check
       this.stateMachine.transition('diagnosing', 'Running baseline verification', { iteration: 0 })
       notify(0, `Running baseline verification on ${targetDir}...`)
-      let currentVerify = await this.ctx.verifier.verify({ cwd: targetDir })
+      let currentVerify = await this.ctx.verifier.verify({ cwd: targetDir, stages: configuredStages })
 
       if (currentVerify.ok) {
         this.stateMachine.transition('resolved', 'Target is already clean; no repairs needed.')
@@ -558,7 +561,7 @@ export class AutoRepairEngine {
         // Re-verify
         this.stateMachine.transition('verifying', `Re-running verification (${iter}/${maxRetries})`, { iteration: iter })
         notify(iter, `Re-running verification...`)
-        currentVerify = await this.ctx.verifier.verify({ cwd: targetDir })
+        currentVerify = await this.ctx.verifier.verify({ cwd: targetDir, stages: configuredStages })
 
         if (currentVerify.ok) {
           this.stateMachine.transition('resolved', `Successfully auto-repaired in ${iter} iteration(s)`)

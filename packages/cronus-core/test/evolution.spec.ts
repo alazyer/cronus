@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import {
   createCronusKernel,
   DeliveryPipeline,
+  AutoRepairEngine,
   loadCronusConfig,
   saveCronusConfig,
   getCronusConfigPath,
@@ -339,6 +340,61 @@ export const fixed = true;
         expect(loopRes.autoRepaired).toBe(true)
         expect(loopRes.gate4.passed).toBe(true)
         expect(loopRes.success).toBe(true)
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
+
+    it('enforces configured stages and autoRepairMaxRetries across AutoRepairEngine and DeliveryPipeline', async () => {
+      const kernel = await createCronusKernel()
+      const pipeline = new DeliveryPipeline(kernel)
+      const repairEngine = new AutoRepairEngine(kernel)
+      const tempDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-config-stages-retries-'))
+
+      try {
+        execFileSync('git', ['init', '-q'], { cwd: tempDir })
+        // Workspace only defines typecheck (no test script) and configures stages=['typecheck'], autoRepairMaxRetries=1
+        fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+          name: 'typecheck-only-app',
+          scripts: {
+            typecheck: 'node -e "const s=require(\\"fs\\").readFileSync(\\"src/app.ts\\",\\"utf8\\"); if(s.includes(\\"BROKEN\\")){console.error(\\"src/app.ts(1,1): error TS2322: broken\\");process.exit(1)}"'
+          }
+        }))
+        fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({
+          name: 'typecheck-only-app',
+          version: '1.0',
+          stages: ['typecheck'],
+          autoRepairMaxRetries: 1
+        }))
+        fs.mkdirSync(path.join(tempDir, 'src'), { recursive: true })
+        fs.writeFileSync(path.join(tempDir, 'src', 'app.ts'), 'export const v = "BROKEN"\n')
+
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValueOnce(
+          'FILE: src/app.ts\n```typescript\nexport const v = "FIXED"\n```'
+        )
+
+        // 1. AutoRepairEngine.repair() with no explicit stages or maxRetries must respect config.stages=['typecheck'] and config.autoRepairMaxRetries=1
+        const repairRes = await repairEngine.repair({ targetDir: tempDir })
+        expect(repairRes.fixed).toBe(true)
+        expect(repairRes.iterations).toBe(1)
+        expect(repairEngine.stateMachine.context.maxRetries).toBe(1)
+
+        // 2. When repair fails in runFullDeliveryLoop with maxRetries omitted, it must stop after config.autoRepairMaxRetries (1) and report 1 in the DecisionCard
+        fs.writeFileSync(path.join(tempDir, 'src', 'app.ts'), 'export const v = "BROKEN"\n')
+        const llmSpy = vi.spyOn(kernel.llm, 'generateText').mockResolvedValue(
+          'FILE: src/app.ts\n```typescript\nexport const v = "STILL_BROKEN"\n```'
+        )
+        llmSpy.mockClear()
+
+        const failedLoop = await pipeline.runFullDeliveryLoop({
+          goal: 'Verify Configured Max Retries',
+          targetDir: tempDir,
+          autoRepair: true
+        })
+        expect(failedLoop.success).toBe(false)
+        expect(llmSpy).toHaveBeenCalledTimes(1)
+        expect(failedLoop.decisionCard?.reason).toBe('exhausted_repair')
+        expect(failedLoop.decisionCard?.situation).toContain('Auto-repair loop executed 1 iterations')
       } finally {
         fs.rmSync(tempDir, { recursive: true, force: true })
       }

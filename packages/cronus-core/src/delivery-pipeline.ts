@@ -177,6 +177,7 @@ export interface DeliveryRunOptions {
   clientName?: string
   targetDir?: string
   level?: AutonomyLevel
+  stages?: ('typecheck' | 'lint' | 'test')[]
   acceptanceCriteria?: string[]
   acceptanceEvidence?: AcceptanceCriterionEvidence[]
   synthesisSteps?: ((context: DeliveryInvocationContext) => void)[]
@@ -715,11 +716,14 @@ export class DeliveryPipeline {
       }
 
       // Final artifacts are deferred until every level-specific prerequisite passes.
+      const effectiveStages = options.stages ?? config.stages ?? ['typecheck', 'test']
+      const effectiveMaxRetries = options.maxRetries ?? config.autoRepairMaxRetries ?? 3
       this.stateMachine.transition('verifying', 'Executing Gate 4 Self-Verification')
       gate4 = await this.executeGate4({
         goal: options.goal,
         clientName: options.clientName,
         targetDir,
+        stages: effectiveStages,
         acceptanceCriteria: effectiveAcs,
         acceptanceEvidence: options.acceptanceEvidence,
         deferSignoff: true
@@ -730,7 +734,8 @@ export class DeliveryPipeline {
         const repairEngine = new AutoRepairEngine(this.ctx)
         const repairResult = await repairEngine.repair({
           targetDir,
-          maxRetries: options.maxRetries ?? 3,
+          maxRetries: effectiveMaxRetries,
+          stages: effectiveStages,
           taste: invocation.taste,
           onIteration: options.onRepairIteration
         })
@@ -741,6 +746,7 @@ export class DeliveryPipeline {
             goal: options.goal,
             clientName: options.clientName,
             targetDir,
+            stages: effectiveStages,
             acceptanceCriteria: effectiveAcs,
             acceptanceEvidence: options.acceptanceEvidence,
             deferSignoff: true
@@ -754,7 +760,7 @@ export class DeliveryPipeline {
       if (!gate4.passed) {
         return stop('SDLC delivery cycle failed verification gate', 'failed', DecisionCardGenerator.createExhaustedRepairCard({
           targetDir,
-          retriesExhausted: options.maxRetries ?? 3,
+          retriesExhausted: effectiveMaxRetries,
           tsErrorsCount: gate4.verification.tsDiagnostics.length,
           testFailuresCount: gate4.verification.testFailures.length,
           lastErrorMessage: gate4.verification.summary
