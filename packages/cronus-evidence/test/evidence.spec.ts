@@ -3,6 +3,7 @@ import { Context } from 'cordis'
 import { execFileSync } from 'node:child_process'
 import { SecretRedactor } from '@cronus/guard'
 import fs from 'node:fs'
+import * as fsPromises from 'node:fs/promises'
 import path from 'node:path'
 import {
   CronusEvidenceService,
@@ -13,6 +14,11 @@ import {
   isSignoffReportClean,
   writeFileAtomically
 } from '../src/index.js'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, lstat: vi.fn(actual.lstat), open: vi.fn(actual.open) }
+})
 
 const gitFixtures: string[] = []
 function gitFixture(): string {
@@ -227,6 +233,46 @@ describe('GitDiffCollector', () => {
     fs.writeFileSync(source, 'x'.repeat(6 * 1024 * 1024))
     fs.writeFileSync(path.join(cwd, 'second.txt'), 'x'.repeat(6 * 1024 * 1024))
     await expect(collector.captureSnapshot(cwd)).rejects.toThrow('10 MiB limit')
+  })
+
+  it.each(['fifo', 'directory'])('rejects a final untracked %s swap before reading and closes the handle', async kind => {
+    const cwd = gitFixture()
+    const source = path.join(cwd, 'source.txt')
+    fs.writeFileSync(source, 'required\n')
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let writerOpened = false
+    let handle: Awaited<ReturnType<typeof fsPromises.open>> | undefined
+    vi.mocked(fsPromises.lstat).mockImplementationOnce(async (...args: Parameters<typeof fsPromises.lstat>) => {
+      const stat = await actual.lstat(...args)
+      fs.unlinkSync(source)
+      if (kind === 'directory') fs.mkdirSync(source)
+      else {
+        execFileSync('mkfifo', [source])
+        timer = setTimeout(() => {
+          const fd = fs.openSync(source, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK)
+          writerOpened = true
+          fs.closeSync(fd)
+        }, 500)
+      }
+      return stat
+    })
+    vi.mocked(fsPromises.open).mockImplementationOnce(async (...args: Parameters<typeof fsPromises.open>) => {
+      handle = await actual.open(...args)
+      vi.spyOn(handle, 'read')
+      return handle
+    })
+    try {
+      await expect(collector.captureSnapshot(cwd)).rejects.toThrow('not a regular file')
+      expect(writerOpened).toBe(false)
+      expect(handle).toBeDefined()
+      expect(vi.mocked(handle!.read)).not.toHaveBeenCalled()
+      await expect(handle!.stat()).rejects.toThrow()
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      vi.mocked(fsPromises.lstat).mockReset().mockImplementation(actual.lstat)
+      vi.mocked(fsPromises.open).mockReset().mockImplementation(actual.open)
+    }
   })
 
   it('surfaces tracked diff command output limits instead of returning an empty snapshot', async () => {

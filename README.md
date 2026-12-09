@@ -209,6 +209,11 @@ files. Both reads and writes enforce a 4 MiB limit; oversized publication fails
 without replacing prior history. Only a missing history file means no records;
 malformed or unreadable history fails explicitly.
 
+Git snapshots read untracked sources through no-follow, nonblocking descriptors,
+rechecking file type and the 10 MiB source limit after opening. Nonregular
+replacements fail before body reads; symlink changes still capture link text,
+not target content.
+
 ---
 
 ## L1–L5 Delivery Autonomy Levels

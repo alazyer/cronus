@@ -108,8 +108,11 @@ export class GitDiffCollector {
       } else {
         if (!stat.isFile()) throw new Error('Git snapshot source is not a regular file')
         if (stat.size > MAX_BYTES) throw new Error('Git snapshot source exceeds 10 MiB limit')
-        const handle = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW)
+        const handle = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
         try {
+          const openedStat = await handle.stat()
+          if (!openedStat.isFile()) throw new Error('Git snapshot source is not a regular file')
+          if (openedStat.size > MAX_BYTES) throw new Error('Git snapshot source exceeds 10 MiB limit')
           const buffer = Buffer.alloc(MAX_BYTES + 1)
           let bytesRead = 0
           while (bytesRead < buffer.length) {
