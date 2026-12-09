@@ -778,7 +778,7 @@ function checkPlanSections(content, requiredSections) {
         populated.add(currentHeading);
       continue;
     }
-    const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(rawLine);
+    const headingMatch = /^ {0,3}(#{1,6})[ \t]\s*(.+?)\s*#*\s*$/.exec(rawLine);
     if (headingMatch) {
       const level = headingMatch[1].length;
       currentHeading = level === 2 || level === 3 ? normalizeHeading(headingMatch[2]) : void 0;

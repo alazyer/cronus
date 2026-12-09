@@ -209,6 +209,29 @@ it('preserves valid fence info and active-fence closing boundaries', () => {
   expect(checkPlanSections('## Root Cause\n```lang`info', required)).toEqual([])
 })
 
+it.each(['\u00a0', '\u000b', '\u000c', '\u2003'])('ignores invalid ATX heading separators %j', separator => {
+  const required = ['Root Cause']
+  const realPlan = '## Root Cause\nObserved cause.'
+  for (const hashes of ['##', '###']) {
+    for (const suffix of ['', ' \t']) {
+      const fake = hashes + separator + suffix + 'Root Cause\nObserved cause.'
+      expect(checkPlanSections(fake, required)).toEqual(required)
+      expect(checkPlanSections([fake, realPlan].join('\n'), required)).toEqual([])
+    }
+  }
+})
+
+it('preserves ASCII heading separators, Unicode title normalization and literal body lines', () => {
+  const required = ['Root Cause']
+  for (const separator of [' ', '\t', ' \t', '\t ']) {
+    for (const padding of ['\u00a0', '\u2028', '\u2029']) {
+      const content = '###' + separator + padding + 'Root\u2003Cause ##\r\nObserved cause.'
+      expect(checkPlanSections(content, required)).toEqual([])
+    }
+  }
+  expect(checkPlanSections('## Root Cause\n###\u00a0Literal body', required)).toEqual([])
+})
+
 it.each(['`', '~'])('keeps headings fenced after a shorter %s closing delimiter', marker => {
   const required = ['Root Cause', 'Fix Plan']
   const realPlan = '## Root Cause\nObserved cause.\n## Fix Plan\nMinimal fix.'

@@ -216,6 +216,31 @@ it('accepts genuine native plan sections following invalid backtick fence info',
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
 })
 
+it.each(['\u00a0', '\u000b'])('rejects invalid native heading separator %j without publishing a plan', separator => {
+  const f = fixture({ playbookId: 'bug-fix' })
+  f.start()
+  const ready = activateDelivery(f.delivery)
+  const runDir = path.join(f.root, '.cronus-evidence/runs', ready.runId)
+  const stateFile = path.join(runDir, 'state.json')
+  const before = fs.readFileSync(stateFile, 'utf8')
+  const entries = fs.readdirSync(runDir, { recursive: true }).sort()
+  const fake = VALID_BUG_FIX_PLAN.replace(/^## /gm, '##' + separator)
+  let thrown: unknown
+  try {
+    f.submitPlan(fake, 'fake-heading-plan')
+  } catch (error) {
+    thrown = error
+  }
+  expect(thrown).toBeInstanceOf(NativeDeliveryError)
+  expect(thrown).toMatchObject({ code: 'PLAN_INCOMPLETE' })
+  expect(fs.readFileSync(stateFile, 'utf8')).toBe(before)
+  expect(fs.readdirSync(runDir, { recursive: true }).sort()).toEqual(entries)
+
+  const planned = f.submitPlan(VALID_BUG_FIX_PLAN.replace('## Reproduction', '###\tReproduction'), 'real-plan')
+  expect(planned.stage).toBe('plan')
+  expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
+})
+
 it.each(['`', '~'])('rejects a shorter %s fence before publishing a native plan', marker => {
   const f = fixture({ playbookId: 'bug-fix' })
   f.start()

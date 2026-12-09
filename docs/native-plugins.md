@@ -299,6 +299,7 @@ snapshot and enforce three runtime invariants in the host-neutral kernel:
    contain backticks; tilde fence info strings may. Headings and fence delimiters allow at
    most three leading ASCII spaces; four-space or tab-indented markers are
    body text, not section headings or fence delimiters.
+   Section text must follow the opening hashes after an ASCII space or tab.
    Top-level HTML comment blocks do not form section or fence delimiters.
    This structural check preserves non-empty source-body counting; it is not a full HTML parser.
 3. **`maxConsecutiveVerifyFailures`**: Consecutive failed verification waves
