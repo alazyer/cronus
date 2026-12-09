@@ -182,6 +182,12 @@ URL to inspect topology and run one action at a time. Action requests require
 Responses are secret-redacted and not cached; signoff uses configured
 `evidenceDir` and distinguishes report presence from a passed delivery.
 
+Status and doctor recognize only unmodified, executable Cronus-owned hooks at
+Git's effective hooks path, including `core.hooksPath` and linked worktrees.
+Inspection is read-only and bounded; unsafe or unreadable hooks report inactive.
+With a custom `core.hooksPath`, place the owned hook there or restore the default
+path before using `cronus hook install` (installation still targets `.git/hooks`).
+
 ---
 
 ## L1–L5 Delivery Autonomy Levels

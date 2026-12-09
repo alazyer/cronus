@@ -3,6 +3,7 @@ import path from 'node:path'
 import { hasSignoffFile, isSignoffReportClean, readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { loadCronusConfig, AUTONOMY_LEVELS, AutonomyLevel } from './config.js'
+import { GitHookManager } from './git-hook.js'
 
 export interface WorkspaceStatus {
   projectName: string
@@ -64,8 +65,7 @@ export class WorkspaceStatusInspector {
     }
 
     // 4. Hook status
-    const prePushHook = path.join(resolvedTarget, '.git', 'hooks', 'pre-push')
-    const gitHookActive = fs.existsSync(prePushHook) && fs.readFileSync(prePushHook, 'utf-8').includes('cronus verify')
+    const gitHookActive = GitHookManager.isHookInstalled(resolvedTarget)
 
     // 5. Decision cards check
     let pendingDecisionsCount = 0

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { loadCronusConfig } from './config.js'
+import { GitHookManager } from './git-hook.js'
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail'
 
@@ -244,25 +245,23 @@ export class CronusDoctor {
     }
 
     // 7. Git Quality Gate Hooks
-    const prePushHook = path.join(resolvedTarget, '.git', 'hooks', 'pre-push')
-    const preCommitHook = path.join(resolvedTarget, '.git', 'hooks', 'pre-commit')
-    const hookInstalled = (fs.existsSync(prePushHook) && fs.readFileSync(prePushHook, 'utf-8').includes('cronus verify')) ||
-      (fs.existsSync(preCommitHook) && fs.readFileSync(preCommitHook, 'utf-8').includes('cronus verify'))
+    const hookInstalled = GitHookManager.isHookInstalled(resolvedTarget) ||
+      GitHookManager.isHookInstalled(resolvedTarget, 'pre-commit')
 
     if (hookInstalled) {
       items.push({
         category: 'Quality Gate',
         name: 'Git Hooks',
         status: 'ok',
-        detail: 'Cronus pre-push quality gate hook active'
+        detail: 'Cronus-owned executable quality gate hook detected'
       })
     } else {
       items.push({
         category: 'Quality Gate',
         name: 'Git Hooks',
         status: 'warn',
-        detail: 'No Cronus quality gate hook detected',
-        recommendation: 'Run "cronus hook install" to enforce pre-push verification'
+        detail: 'No readable, unmodified, executable Cronus hook at the effective Git hooks path',
+        recommendation: 'Run "cronus hook install" with the default hooks path, or install at the configured core.hooksPath'
       })
     }
 

@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { resolveSafeDirectory } from '@cronus/evidence'
 
 export interface GitHookResult {
   success: boolean
@@ -103,12 +105,43 @@ exit 0
     targetDir: string = process.cwd(),
     hookType: 'pre-push' | 'pre-commit' = 'pre-push'
   ): boolean {
+    if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) {
+      throw new Error('[Cronus Hook] Target directory must be a non-empty path')
+    }
+    if (hookType !== 'pre-push' && hookType !== 'pre-commit') {
+      throw new Error('[Cronus Hook] Unsupported hook type')
+    }
+    let fd: number | undefined
     try {
-      const hookPath = path.join(targetDir, '.git', 'hooks', hookType)
-      return fs.lstatSync(hookPath, { throwIfNoEntry: false })?.isFile() === true &&
-        fs.readFileSync(hookPath, 'utf8') === this.hookContent(hookType)
+      const root = path.resolve(targetDir)
+      const gitPath = execFileSync('git', [
+        '-C', root, 'rev-parse', '--git-path', `hooks/${hookType}`
+      ], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: 16 * 1024
+      }).replace(/\n$/, '')
+      if (!gitPath) return false
+      // --path-format resolves symlinks, hiding the unsafe path before inspection.
+      const hookPath = path.resolve(root, gitPath)
+      resolveSafeDirectory(path.dirname(hookPath) + path.sep)
+      const expected = Buffer.from(this.hookContent(hookType), 'utf8')
+      const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
+      if (!existing?.isFile() || existing.size !== expected.length || (existing.mode & 0o111) === 0) return false
+      fd = fs.openSync(hookPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size !== expected.length || (stat.mode & 0o111) === 0) return false
+      fs.accessSync(hookPath, fs.constants.X_OK)
+      const buffer = Buffer.alloc(expected.length + 1)
+      let bytes = 0
+      while (bytes < buffer.length) {
+        const read = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null)
+        if (read === 0) break
+        bytes += read
+      }
+      return bytes === expected.length && buffer.subarray(0, bytes).equals(expected)
     } catch {
       return false
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
     }
   }
 }
