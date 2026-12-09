@@ -8,7 +8,7 @@ export interface SafeCatalogBytes {
   readonly sha256: string
 }
 
-/** Reads a single project-root JSON catalog with no-follow, nonblocking, bounded UTF-8 checks. */
+/** Reads a project file with no-follow, nonblocking, bounded UTF-8 checks. */
 export function readSafeCatalog(
   root: string,
   filename: string,

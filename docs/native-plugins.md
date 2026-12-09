@@ -24,6 +24,9 @@ fields are item arrays. Each item has `text` and `sourceIds` from the facts;
 unsourced proposals use an empty `sourceIds` array. The agent then runs
 `cronus prd draft <brief.md>` to validate and save an unapproved draft.
 Cronus does not call a model or approve business decisions in this flow.
+Briefs use no-follow, nonblocking reads of regular UTF-8 files, bounded to
+32,000 bytes. Final symlink replacements and oversized growth fail before
+grounding; existing product-path and sensitive-content checks still apply.
 
 ## Installation
 

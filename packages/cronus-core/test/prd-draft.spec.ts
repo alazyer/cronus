@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -47,15 +47,21 @@ describe('Session-hosted PRD drafting', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     fs.rmSync(directory, { recursive: true, force: true })
   })
 
-  it('grounds a host-authored draft, keeps explicit unknowns, and never claims approval', () => {
-    const result = writePrdDraft(directory, 'brief.md', candidate(), services)
+  it.each(['brief.md', 'docs/brief.md'])('grounds %s, keeps explicit unknowns, and never claims approval', briefPath => {
+    if (briefPath !== 'brief.md') {
+      fs.mkdirSync(path.join(directory, 'docs'))
+      fs.renameSync(path.join(directory, 'brief.md'), path.join(directory, briefPath))
+    }
+    context = preparePrdDraft(directory, briefPath, services)
+    const result = writePrdDraft(directory, briefPath, candidate(), services)
     const markdown = fs.readFileSync(result.path, 'utf8')
     expect(result.path).toBe(output())
     expect(context.facts).toContainEqual({
-      id: 'B3', location: 'brief.md:3', text: 'Should inactive users count?'
+      id: 'B3', location: `${briefPath}:3`, text: 'Should inactive users count?'
     })
     expect(markdown).toContain('DRAFT — NOT APPROVED')
     expect(markdown).toContain('Should inactive users count? [B3]')
@@ -113,6 +119,68 @@ describe('Session-hosted PRD drafting', () => {
     expect(() => preparePrdDraft(directory, 'linked.md', services)).toThrow('Symlinked')
     fs.writeFileSync(path.join(directory, 'brief.md'), 'Use password="do-not-send"')
     expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('sensitive brief')
+    expect(fs.existsSync(output())).toBe(false)
+  })
+
+  it('rejects a final brief symlink replacement after the initial size check', () => {
+    const input = path.join(fs.realpathSync(directory), 'brief.md')
+    const peer = directory + '.peer.md'
+    fs.writeFileSync(peer, '# Peer brief must not enter context\n', { flag: 'wx' })
+    try {
+      const stat = fs.statSync
+      let swapped = false
+      vi.spyOn(fs, 'statSync').mockImplementation((filename, options) => {
+        const snapshot = stat(filename, options)
+        if (filename === input && !swapped) {
+          swapped = true
+          fs.unlinkSync(input)
+          fs.symlinkSync(peer, input)
+        }
+        return snapshot
+      })
+      const scan = vi.spyOn(services.intel, 'scanDirectory')
+      expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('[Cronus PRD Draft]')
+      expect(scan).not.toHaveBeenCalled()
+      expect(fs.readFileSync(peer, 'utf8')).toBe('# Peer brief must not enter context\n')
+      expect(fs.existsSync(output())).toBe(false)
+    } finally {
+      fs.unlinkSync(peer)
+    }
+  })
+
+  it('rejects brief growth after the initial size check before returning context', () => {
+    const input = path.join(fs.realpathSync(directory), 'brief.md')
+    const stat = fs.statSync
+    let grown = false
+    vi.spyOn(fs, 'statSync').mockImplementation((filename, options) => {
+      const snapshot = stat(filename, options)
+      if (filename === input && !grown) {
+        grown = true
+        fs.writeFileSync(input, 'Requirement sentence.\n'.repeat(1600))
+      }
+      return snapshot
+    })
+    const scan = vi.spyOn(services.intel, 'scanDirectory')
+    expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('[Cronus PRD Draft]')
+    expect(scan).not.toHaveBeenCalled()
+    expect(fs.existsSync(output())).toBe(false)
+  })
+
+  it('bounds growth after descriptor inspection and closes the brief descriptor', () => {
+    const input = path.join(fs.realpathSync(directory), 'brief.md')
+    const stat = fs.fstatSync
+    let opened: number | undefined
+    const inspect = vi.spyOn(fs, 'fstatSync').mockImplementation(fd => {
+      opened = fd
+      const snapshot = stat(fd)
+      fs.writeFileSync(input, 'Requirement sentence.\n'.repeat(1600))
+      return snapshot
+    })
+    expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('[Cronus PRD Draft]')
+    inspect.mockRestore()
+    const fd = opened
+    if (fd === undefined) throw new Error('Brief descriptor was not inspected')
+    expect(() => fs.fstatSync(fd)).toThrow(/EBADF/)
     expect(fs.existsSync(output())).toBe(false)
   })
 })

@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto'
 import type { CronusKernelContext } from './kernel.js'
 import { isRecord } from './native/contracts.js'
 import { productInputPath, scopedPath } from './native/storage.js'
+import { readSafeCatalog } from './safe-catalog.js'
+
+const briefLimit = 32_000
 
 export interface PrdDraftFact {
   id: string
@@ -166,10 +169,12 @@ export function preparePrdDraft(
   const input = productInputPath(directory, briefPath)
   ctx.guard.assertSafePath(input)
   const stat = fs.statSync(input)
-  if (!stat.isFile() || stat.size > 32_000 || stat.size === 0) {
+  if (!stat.isFile() || stat.size > briefLimit || stat.size === 0) {
     throw new Error('[Cronus PRD Draft] Brief must be a non-empty file of at most 32 KB')
   }
-  const brief = fs.readFileSync(input, 'utf8')
+  const brief = readSafeCatalog(directory, path.relative(directory, input), briefLimit, message => {
+    throw new Error(`[Cronus PRD Draft] Brief read failed: ${message}`)
+  }).text
   if (!brief.trim() || brief.includes('\ufffd') || ctx.guard.containsSecrets(brief)) {
     throw new Error('[Cronus PRD Draft] Empty, invalid, or sensitive brief')
   }
