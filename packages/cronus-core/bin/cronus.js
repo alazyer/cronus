@@ -22,6 +22,7 @@ import { CronusWatcher } from '../dist/watcher.js'
 import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
 import { decomposePrd, formatPrdContractMarkdown } from '../dist/prd-decomposer.js'
 import { preparePrdDraft, writePrdDraft } from '../dist/prd-draft.js'
+import { readSafeCatalog } from '../dist/safe-catalog.js'
 import { productInputPath, scopedPath } from '../dist/native/storage.js'
 import { RsiEvolutionEngine } from '../dist/rsi/index.js'
 
@@ -215,11 +216,14 @@ async function runPrdCommand(args) {
     try {
       const root = fs.realpathSync(process.cwd())
       const candidatePath = scopedPath(root, '.cronus-evidence/prd-candidate.json')
+      const candidateLimit = 100_000
       const stat = fs.statSync(candidatePath)
-      if (!stat.isFile() || stat.size > 100_000) {
+      if (!stat.isFile() || stat.size > candidateLimit) {
         throw new Error('[Cronus PRD Draft] Candidate must be a JSON file of at most 100 KB')
       }
-      const raw = fs.readFileSync(candidatePath, 'utf8')
+      const raw = readSafeCatalog(root, path.relative(root, candidatePath), candidateLimit, message => {
+        throw new Error(`[Cronus PRD Draft] Candidate read failed: ${message}`)
+      }).text
       let candidate
       try {
         candidate = JSON.parse(raw)

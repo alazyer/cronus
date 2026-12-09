@@ -27,6 +27,8 @@ Cronus does not call a model or approve business decisions in this flow.
 Briefs use no-follow, nonblocking reads of regular UTF-8 files, bounded to
 32,000 bytes. Final symlink replacements and oversized growth fail before
 grounding; existing product-path and sensitive-content checks still apply.
+Candidate JSON uses the same descriptor and UTF-8 read safeguards, with a
+100,000-byte limit, before context validation or draft publication.
 
 ## Installation
 

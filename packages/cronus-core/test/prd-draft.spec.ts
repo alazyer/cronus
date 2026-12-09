@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { PathProtector, SecretRedactor } from '@cronus/guard'
 import { AstScanner } from '@cronus/repo-intel'
 import { preparePrdDraft, writePrdDraft, type PrdDraftContext, type PrdDraftServices } from '../src/prd-draft.js'
@@ -27,6 +29,34 @@ describe('Session-hosted PRD drafting', () => {
       openQuestions: []
     }
   })
+
+  const runDraftCli = (payload: string | Buffer, mutation?: string) => {
+    const input = path.join(fs.realpathSync(directory), '.cronus-evidence', 'prd-candidate.json')
+    fs.mkdirSync(path.dirname(input))
+    fs.writeFileSync(input, payload)
+    const args: string[] = []
+    if (mutation) {
+      const preload = path.join(path.dirname(input), 'prd-race.mjs')
+      fs.writeFileSync(preload, `
+        import fs from 'node:fs'
+        const stat = fs.statSync
+        let changed = false
+        fs.statSync = (filename, options) => {
+          const snapshot = stat(filename, options)
+          if (filename === ${JSON.stringify(input)} && !changed) {
+            changed = true
+            ${mutation}
+          }
+          return snapshot
+        }
+      `)
+      args.push('--import', preload)
+    }
+    const cli = fileURLToPath(new URL('../bin/cronus.js', import.meta.url))
+    return spawnSync(process.execPath, [...args, cli, 'prd', 'draft', 'brief.md'], {
+      cwd: directory, encoding: 'utf8'
+    })
+  }
 
   beforeEach(() => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-prd-draft-'))
@@ -119,6 +149,48 @@ describe('Session-hosted PRD drafting', () => {
     expect(() => preparePrdDraft(directory, 'linked.md', services)).toThrow('Symlinked')
     fs.writeFileSync(path.join(directory, 'brief.md'), 'Use password="do-not-send"')
     expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('sensitive brief')
+    expect(fs.existsSync(output())).toBe(false)
+  })
+
+  it('drafts valid non-ASCII candidate JSON at the exact byte limit through the CLI', () => {
+    const valid = candidate()
+    valid.draft.title = 'User statistics \u7edf\u8ba1'
+    const json = JSON.stringify(valid)
+    const result = runDraftCli(json + ' '.repeat(100_000 - Buffer.byteLength(json, 'utf8')))
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('Draft saved:')
+    expect(fs.readFileSync(output(), 'utf8')).toContain(`# ${valid.draft.title}`)
+  })
+
+  it('rejects invalid UTF-8 inside otherwise valid candidate JSON through the CLI', () => {
+    const bytes = Buffer.from(JSON.stringify(candidate()), 'utf8')
+    bytes[bytes.indexOf('User statistics')] = 0xff
+    const result = runDraftCli(bytes)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('[Cronus PRD Draft] Candidate read failed:')
+    expect(fs.existsSync(output())).toBe(false)
+  })
+
+  it('rejects candidate symlink replacement after the CLI size check', () => {
+    const peer = directory + '.candidate-peer.json'
+    const payload = JSON.stringify(candidate())
+    fs.writeFileSync(peer, payload, { flag: 'wx' })
+    try {
+      const result = runDraftCli(payload,
+        `fs.unlinkSync(filename); fs.symlinkSync(${JSON.stringify(peer)}, filename);`)
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('[Cronus PRD Draft] Candidate read failed:')
+      expect(fs.readFileSync(peer, 'utf8')).toBe(payload)
+      expect(fs.existsSync(output())).toBe(false)
+    } finally {
+      fs.unlinkSync(peer)
+    }
+  })
+
+  it('rejects candidate JSON growth after the CLI size check', () => {
+    const result = runDraftCli(JSON.stringify(candidate()), "fs.appendFileSync(filename, ' '.repeat(100_000));")
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('[Cronus PRD Draft] Candidate read failed:')
     expect(fs.existsSync(output())).toBe(false)
   })
 
