@@ -21,6 +21,7 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllEnvs()
     try {
       fs.rmSync(tempDir, { recursive: true, force: true })
     } catch {
@@ -122,6 +123,101 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
   })
 
   describe('CronusCiRunner', () => {
+    it.each([false, true])('refuses a linked CI report target (dangling=%s)', async dangling => {
+      const kernel = await createCronusKernel()
+      const runner = new CronusCiRunner(kernel)
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+        ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+        testFailures: [], feedbackPrompt: '', summary: 'Clean'
+      })
+      const evidenceDir = path.join(tempDir, '.cronus-evidence')
+      const peer = path.join(tempDir, 'peer.json')
+      fs.mkdirSync(evidenceDir)
+      if (!dangling) fs.writeFileSync(peer, '{"original":true}')
+      const reportPath = path.join(evidenceDir, 'ci-report.json')
+      fs.symlinkSync(peer, reportPath)
+
+      await expect(runner.run(tempDir)).rejects.toThrow('not a regular file')
+      expect(fs.lstatSync(reportPath).isSymbolicLink()).toBe(true)
+      if (dangling) expect(fs.existsSync(peer)).toBe(false)
+      else expect(fs.readFileSync(peer, 'utf8')).toBe('{"original":true}')
+    })
+
+    it('atomically replaces a hardlinked CI report without changing its peer', async () => {
+      const kernel = await createCronusKernel()
+      const runner = new CronusCiRunner(kernel)
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+        ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+        testFailures: [], feedbackPrompt: '', summary: 'Clean'
+      })
+      const evidenceDir = path.join(tempDir, '.cronus-evidence')
+      const peer = path.join(tempDir, 'peer.json')
+      fs.mkdirSync(evidenceDir)
+      fs.writeFileSync(peer, '{"original":true}', { mode: 0o644 })
+      fs.linkSync(peer, path.join(evidenceDir, 'ci-report.json'))
+
+      const result = await runner.run(tempDir)
+      expect(fs.readFileSync(peer, 'utf8')).toBe('{"original":true}')
+      expect(fs.statSync(peer).mode & 0o777).toBe(0o644)
+      expect(fs.statSync(result.reportPath).mode & 0o777).toBe(0o600)
+      expect(JSON.parse(fs.readFileSync(result.reportPath, 'utf8')).verification.summary).toBe('Clean')
+    })
+
+    it.each(['write', 'rename'])('preserves prior CI evidence on %s failure without publishing summary', async fault => {
+      const kernel = await createCronusKernel()
+      const runner = new CronusCiRunner(kernel)
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+        ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+        testFailures: [], feedbackPrompt: '', summary: 'Clean'
+      })
+      const evidenceDir = path.join(tempDir, '.cronus-evidence')
+      const reportPath = path.join(evidenceDir, 'ci-report.json')
+      const summaryPath = path.join(tempDir, 'step-summary.md')
+      fs.mkdirSync(evidenceDir)
+      fs.writeFileSync(reportPath, '{"previous":true}')
+      fs.writeFileSync(summaryPath, 'Previous summary')
+      vi.stubEnv('GITHUB_STEP_SUMMARY', summaryPath)
+      const failure = new Error(`CI ${fault} interrupted`)
+      if (fault === 'write') {
+        const write = fs.writeFileSync
+        vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+          if (typeof data === 'string' && data.includes('"verification"')) {
+            write(file, '{"partial":', options)
+            throw failure
+          }
+          return write(file, data, options)
+        })
+      } else {
+        const rename = fs.renameSync
+        vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          if (to === reportPath) throw failure
+          return rename(from, to)
+        })
+      }
+
+      await expect(runner.run(tempDir)).rejects.toBe(failure)
+      expect(fs.readFileSync(reportPath, 'utf8')).toBe('{"previous":true}')
+      expect(fs.readFileSync(summaryPath, 'utf8')).toBe('Previous summary')
+      expect(fs.readdirSync(evidenceDir).sort()).toEqual(['ci-report.json', 'history.json'])
+    })
+
+    it('publishes CI evidence to the configured absolute directory', async () => {
+      const evidenceDir = path.join(tempDir, 'custom-evidence')
+      fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({ evidenceDir }))
+      const kernel = await createCronusKernel()
+      const runner = new CronusCiRunner(kernel)
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+        ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+        testFailures: [], feedbackPrompt: '', summary: 'Configured'
+      })
+
+      const result = await runner.run(tempDir)
+      expect(result.reportPath).toBe(path.join(evidenceDir, 'ci-report.json'))
+      expect(fs.statSync(result.reportPath).mode & 0o777).toBe(0o600)
+      expect(fs.existsSync(path.join(tempDir, '.cronus-evidence', 'ci-report.json'))).toBe(false)
+      expect(JSON.parse(fs.readFileSync(result.reportPath, 'utf8')).verification.summary).toBe('Configured')
+    })
+
     it('executes CI gate and writes structured ci-report.json', async () => {
       const kernel = await createCronusKernel()
       const ciRunner = new CronusCiRunner(kernel)
@@ -158,6 +254,7 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
         const reportJson = JSON.parse(fs.readFileSync(result.reportPath, 'utf-8'))
         expect(reportJson.passed).toBe(true)
         expect(reportJson.verification.ok).toBe(true)
+        expect(fs.statSync(result.reportPath).mode & 0o777).toBe(0o600)
       } finally {
         delete process.env['GITHUB_STEP_SUMMARY']
       }

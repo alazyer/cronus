@@ -3,6 +3,7 @@ import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { DeliveryPipeline, AuditResult } from './delivery-pipeline.js'
 import { VerificationReport } from '@cronus/self-verifier'
+import { writeFileAtomically } from '@cronus/evidence'
 import { loadCronusConfig } from './config.js'
 import { DeliveryHistoryTracker } from './history.js'
 
@@ -81,9 +82,6 @@ export class CronusCiRunner {
     const evidenceDir = path.isAbsolute(config.evidenceDir || '.cronus-evidence')
       ? config.evidenceDir!
       : path.resolve(resolvedTarget, config.evidenceDir || '.cronus-evidence')
-    fs.mkdirSync(evidenceDir, { recursive: true })
-    const reportPath = path.join(evidenceDir, 'ci-report.json')
-
     const ciReport = {
       passed,
       timestamp: new Date().toISOString(),
@@ -104,7 +102,7 @@ export class CronusCiRunner {
       }
     }
 
-    fs.writeFileSync(reportPath, JSON.stringify(ciReport, null, 2) + '\n', 'utf-8')
+    const reportPath = writeFileAtomically(evidenceDir, 'ci-report.json', JSON.stringify(ciReport, null, 2) + '\n', { mode: 0o600 })
 
     // 5. Write to $GITHUB_STEP_SUMMARY if available
     let githubSummaryWritten = false
