@@ -182,6 +182,37 @@ it.each(['`', '~'])('matches %s closing fences by type, length and whitespace-on
     .join('\n'), required)).toEqual([])
 })
 
+it.each(['    ', '\t', ' \t', '   \t'])('ignores code headings indented with %j', indent => {
+  const required = ['Root Cause', 'Fix Plan']
+  const code = ['## Root Cause', 'Observed cause.', '## Fix Plan', 'Minimal fix.']
+    .map(line => indent + line).join('\n')
+  expect(checkPlanSections(code, required)).toEqual(required)
+})
+
+it.each(['`', '~'])('ignores over-indented %s fence delimiters', marker => {
+  const required = ['Root Cause']
+  const realPlan = '## Root Cause\nObserved cause.'
+  for (const indent of ['    ', '\t']) {
+    const pseudoFence = indent + marker.repeat(3)
+    expect(checkPlanSections([marker.repeat(3), pseudoFence, realPlan].join('\n'), required))
+      .toEqual(required)
+    expect(checkPlanSections([pseudoFence, '', realPlan].join('\n'), required)).toEqual([])
+  }
+})
+
+it.each([0, 1, 2, 3])('accepts plan delimiters with %i leading spaces', spaces => {
+  const indent = ' '.repeat(spaces)
+  const content = [
+    indent + '###\tRoot Cause ##',
+    '    ## Literal code heading',
+    indent + '## Fix Plan',
+    indent + '~~~ts',
+    'Evidence code.',
+    indent + '~~~'
+  ].join('\r\n')
+  expect(checkPlanSections(content, ['Root Cause', 'Fix Plan'])).toEqual([])
+})
+
 it('projects compact stage-scoped playbook view and formats human summary', () => {
   const bugFix = listBuiltinPlaybooks().find(p => p.id === 'bug-fix')!
   const planView = projectPlaybookView(bugFix, 'plan', 1)

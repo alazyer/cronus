@@ -198,6 +198,28 @@ it.each(['`', '~'])('rejects a shorter %s fence before publishing a native plan'
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
 })
 
+it.each(['    ', '\t'])('rejects native code headings indented with %j without publishing a plan', indent => {
+  const f = fixture({ playbookId: 'bug-fix' })
+  f.start()
+  const ready = activateDelivery(f.delivery)
+  const stateFile = path.join(f.root, '.cronus-evidence/runs', ready.runId, 'state.json')
+  const before = fs.readFileSync(stateFile, 'utf8')
+  const code = VALID_BUG_FIX_PLAN.split('\n').map(line => indent + line).join('\n')
+  let thrown: unknown
+  try {
+    f.submitPlan(code, 'indented-plan')
+  } catch (error) {
+    thrown = error
+  }
+  expect(thrown).toBeInstanceOf(NativeDeliveryError)
+  expect(thrown).toMatchObject({ code: 'PLAN_INCOMPLETE' })
+  expect(fs.readFileSync(stateFile, 'utf8')).toBe(before)
+
+  const planned = f.submitPlan(VALID_BUG_FIX_PLAN, 'real-plan')
+  expect(planned.stage).toBe('plan')
+  expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
+})
+
 it('counts consecutive failed verify waves (not individual checks) and halts back to plan after limit', () => {
   const f = fixture({ playbookId: 'bug-fix', twoChecks: true })
   f.start()

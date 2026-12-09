@@ -295,7 +295,9 @@ snapshot and enforce three runtime invariants in the host-neutral kernel:
 2. **`requiredPlanSections`**: `cronus_plan` rejects plans missing any required
    non-empty `##`/`###` Markdown heading (`PLAN_INCOMPLETE`, ignoring fenced
    code blocks). Closing fences must use the opening marker and be at least
-   as long as the opening delimiter.
+   as long as the opening delimiter. Headings and fence delimiters allow at
+   most three leading ASCII spaces; four-space or tab-indented markers are
+   body text, not section headings or fence delimiters.
 3. **`maxConsecutiveVerifyFailures`**: Consecutive failed verification waves
    (one increment per failed wave, not per individual check) halt the run back
    to `plan`, clearing the previous plan until the agent submits a revised

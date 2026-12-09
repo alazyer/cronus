@@ -526,7 +526,7 @@ export function checkPlanSections(content: string, requiredSections: readonly st
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim()
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed)
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine)
     if (fenceMatch) {
       const marker = fenceMatch[1]!
       if (!inFence) {
@@ -544,7 +544,7 @@ export function checkPlanSections(content: string, requiredSections: readonly st
       if (currentHeading && trimmed.length > 0) populated.add(currentHeading)
       continue
     }
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed)
+    const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(rawLine)
     if (headingMatch) {
       const level = headingMatch[1]!.length
       currentHeading = level === 2 || level === 3 ? normalizeHeading(headingMatch[2]!) : undefined
