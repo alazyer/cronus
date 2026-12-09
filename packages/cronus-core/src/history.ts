@@ -186,7 +186,14 @@ export class DeliveryHistoryTracker {
     const failedRuns = totalRuns - passedRuns
     const passRatePercent = totalRuns > 0 ? Math.round((passedRuns / totalRuns) * 100) : 100
     const totalDuration = records.reduce((acc, r) => acc + (r.totalDurationMs || 0), 0)
-    const avgDurationMs = totalRuns > 0 ? Math.round(totalDuration / totalRuns) : 0
+    let averageDuration = totalRuns > 0 ? totalDuration / totalRuns : 0
+    if (!Number.isFinite(averageDuration)) {
+      // Normalize only overflowing totals to preserve ordinary rounding.
+      const maxDuration = records.reduce((max, r) => Math.max(max, r.totalDurationMs), 0)
+      const normalizedTotal = records.reduce((sum, r) => sum + r.totalDurationMs / maxDuration, 0)
+      averageDuration = maxDuration * (normalizedTotal / totalRuns)
+    }
+    const avgDurationMs = Math.round(averageDuration)
 
     return {
       totalRuns,

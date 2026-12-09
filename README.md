@@ -250,6 +250,8 @@ plugin capabilities or evidence of remote delivery actions:
   `DeliveryHistoryTracker` persists redacted `decisionCardReason` and
   `blockers` signals into `history.json` so `RsiTriageEngine` can detect review
   blockers and decision card escalations from historical runs.
+  Average history latency remains finite for accepted finite durations without
+  changing ordinary rounding.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
   Requirement discovery rejects linked/nonregular files and linked docs directories.
   Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,

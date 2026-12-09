@@ -204,6 +204,35 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
       expect(runMd).toContain('Feature 1')
       expect(runMd).toContain('PASSED ✅')
     })
+
+    it.each([
+      { name: 'overflowing totals', durations: [1e308, 1e308], expected: 1e308 },
+      {
+        name: 'maximum finite values',
+        durations: [Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE],
+        expected: Number.MAX_VALUE
+      },
+      {
+        name: 'unequal overflowing values',
+        durations: [Number.MAX_VALUE, Number.MAX_VALUE / 2],
+        expected: Number.MAX_VALUE * 0.75
+      },
+      {
+        name: 'ordinary half-ms rounding',
+        durations: [2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 2, 2],
+        expected: 2
+      }
+    ])('keeps history averages finite for $name', ({ durations, expected }) => {
+      durations.forEach((totalDurationMs, index) => {
+        DeliveryHistoryTracker.recordRun(tempDir, {
+          id: `average-${index}`, goal: 'Average latency', passed: true,
+          totalDurationMs, tsErrorsCount: 0, testFailuresCount: 0
+        })
+      })
+      const summary = DeliveryHistoryTracker.getSummary(tempDir)
+      expect(summary.avgDurationMs).toBe(expected)
+      expect(DeliveryHistoryTracker.formatSummary(summary)).toContain(`Average Latency   : ${expected}ms`)
+    })
   })
 
   describe('CronusCiRunner', () => {
