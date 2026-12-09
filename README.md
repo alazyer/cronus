@@ -207,6 +207,10 @@ plugin capabilities or evidence of remote delivery actions:
   Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,
   and 4096 entries under `docs` (including non-spec assets). Unsafe or oversized
   inputs fail explicitly rather than reporting freshness.
+  Baselines use configured `evidenceDir`: private (0600) immutable archives in
+  `spec-baselines/` and an atomically replaced `spec-fingerprint.json` pointer.
+  Existing archives must match the requirement binding; corrupt or unsafe
+  records fail capture without replacing the previous pointer.
 * **Legacy Review Engine (`AdversarialReviewEngine`):** Heuristic plan/changed-scope checks across requirement, correctness and security dimensions. Its class name is not an independent-review guarantee.
 * **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval.
 

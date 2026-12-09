@@ -6,6 +6,184 @@ import { createCronusKernel } from '../src/kernel.js'
 import { SpecFreshnessEngine } from '../src/spec-freshness.js'
 
 describe('Cronus Spec Freshness Engine', () => {
+  it('publishes private baselines in configured evidenceDir and retains the first archive', async () => {
+    const engine = new SpecFreshnessEngine(await createCronusKernel())
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-config-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: path.join(dir, 'proof') }))
+      fs.writeFileSync(path.join(dir, 'model.ts'), 'export interface Initial { id: string }')
+      const first = engine.captureFingerprint(dir, 'Add model')
+      const archive = path.join(dir, 'proof', 'spec-baselines', `${first.combinedHash}.json`)
+      const original = fs.readFileSync(archive)
+      fs.chmodSync(archive, 0o644)
+      fs.writeFileSync(path.join(dir, 'model.ts'), 'export interface Changed { name: string }')
+      const next = engine.captureFingerprint(dir, 'Add model')
+      expect(next.combinedHash).toBe(first.combinedHash)
+      expect(next.astTopologyHash).not.toBe(first.astTopologyHash)
+      expect(fs.readFileSync(archive)).toEqual(original)
+      const pointer = path.join(dir, 'proof', 'spec-fingerprint.json')
+      expect(JSON.parse(fs.readFileSync(pointer, 'utf8'))).toEqual(next)
+      expect(fs.statSync(pointer).mode & 0o077).toBe(0)
+      expect(fs.statSync(archive).mode & 0o077).toBe(0)
+      expect(fs.existsSync(path.join(dir, '.cronus-evidence'))).toBe(false)
+      fs.linkSync(archive, path.join(dir, 'legacy-copy'))
+      fs.chmodSync(archive, 0o644)
+      const savedPointer = fs.readFileSync(pointer)
+      expect(() => engine.captureFingerprint(dir, 'Add model')).toThrow('hardlinked requirement archive')
+      expect(fs.statSync(path.join(dir, 'legacy-copy')).mode & 0o777).toBe(0o644)
+      expect(fs.readFileSync(pointer)).toEqual(savedPointer)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects linked evidence directories, archives and pointer files without changing outside data', async () => {
+    const engine = new SpecFreshnessEngine(await createCronusKernel())
+    for (const kind of ['evidence', 'archive-directory', 'archive-file', 'pointer']) {
+      const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-link-'))
+      const outside = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-outside-'))
+      try {
+        const secret = path.join(outside, 'original')
+        fs.writeFileSync(secret, 'Outside original')
+        const evidence = path.join(dir, '.cronus-evidence')
+        if (kind === 'evidence') fs.symlinkSync(outside, evidence)
+        else {
+          fs.mkdirSync(evidence)
+          if (kind === 'archive-directory') fs.symlinkSync(outside, path.join(evidence, 'spec-baselines'))
+          else if (kind === 'pointer') fs.symlinkSync(secret, path.join(evidence, 'spec-fingerprint.json'))
+          else {
+            const baseline = engine.captureFingerprint(dir)
+            const archive = path.join(evidence, 'spec-baselines', `${baseline.combinedHash}.json`)
+            fs.unlinkSync(archive)
+            fs.symlinkSync(secret, archive)
+          }
+        }
+        expect(() => engine.captureFingerprint(dir)).toThrow('Cannot save requirement baseline')
+        expect(fs.readFileSync(secret, 'utf8')).toBe('Outside original')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(outside, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('atomically replaces a hardlinked pointer without overwriting its other name', async () => {
+    const engine = new SpecFreshnessEngine(await createCronusKernel())
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-hardlink-'))
+    try {
+      engine.captureFingerprint(dir)
+      const pointer = path.join(dir, '.cronus-evidence', 'spec-fingerprint.json')
+      const other = path.join(dir, 'other-copy')
+      fs.linkSync(pointer, other)
+      const original = fs.readFileSync(other)
+      fs.writeFileSync(path.join(dir, 'README.md'), 'Changed requirement')
+      const next = engine.captureFingerprint(dir)
+      expect(JSON.parse(fs.readFileSync(pointer, 'utf8'))).toEqual(next)
+      expect(fs.readFileSync(other)).toEqual(original)
+      expect(fs.statSync(pointer).ino).not.toBe(fs.statSync(other).ino)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects corrupt, oversized and differently bound archives before replacing the pointer', async () => {
+    const engine = new SpecFreshnessEngine(await createCronusKernel())
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-corrupt-'))
+    try {
+      const baseline = engine.captureFingerprint(dir)
+      const evidence = path.join(dir, '.cronus-evidence')
+      const archive = path.join(evidence, 'spec-baselines', `${baseline.combinedHash}.json`)
+      const pointer = path.join(evidence, 'spec-fingerprint.json')
+      const original = fs.readFileSync(pointer)
+      for (const content of [
+        '{broken',
+        '[]',
+        JSON.stringify({ ...baseline, goal: 'Different' }),
+        JSON.stringify({ ...baseline, combinedHash: '0'.repeat(64) }),
+        JSON.stringify({ ...baseline, targetDir: path.dirname(dir) }),
+        JSON.stringify({ ...baseline, specFilesHash: { 'README.md': 'tampered' } }),
+        JSON.stringify({ ...baseline, astTopologyHash: 'invalid' }),
+        JSON.stringify({ ...baseline, routesCount: -1 }),
+        JSON.stringify({ ...baseline, typesCount: -1 }),
+        JSON.stringify({ ...baseline, timestamp: 'invalid date' }),
+        Buffer.from([0xff, 0x7b, 0x7d]),
+        Buffer.alloc(2 * 1024 * 1024 + 1, 'x')
+      ]) {
+        fs.writeFileSync(archive, content)
+        expect(() => engine.captureFingerprint(dir)).toThrow('Cannot save requirement baseline')
+        expect(fs.readFileSync(pointer)).toEqual(original)
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('bounds baseline output and archive reads, including growth after open', async () => {
+    const engine = new SpecFreshnessEngine(await createCronusKernel())
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-size-'))
+    try {
+      const baseline = engine.captureFingerprint(dir)
+      const evidence = path.join(dir, '.cronus-evidence')
+      const pointer = path.join(evidence, 'spec-fingerprint.json')
+      const archive = path.join(evidence, 'spec-baselines', `${baseline.combinedHash}.json`)
+      const content = fs.readFileSync(archive)
+      fs.writeFileSync(archive, Buffer.concat([content, Buffer.alloc(2 * 1024 * 1024 - content.length, ' ')]))
+      expect(() => engine.captureFingerprint(dir)).not.toThrow()
+      const original = fs.readFileSync(pointer)
+      expect(() => engine.captureFingerprint(dir, 'x'.repeat(2 * 1024 * 1024))).toThrow('bytes limit')
+      expect(fs.readFileSync(pointer)).toEqual(original)
+      const read = fs.readSync
+      let grew = false
+      const spy = vi.spyOn(fs, 'readSync').mockImplementation((...args: Parameters<typeof fs.readSync>) => {
+        if (!grew) {
+          grew = true
+          fs.appendFileSync(archive, ' ')
+        }
+        return read(...args)
+      })
+      try {
+        expect(() => engine.captureFingerprint(dir)).toThrow('bytes limit')
+      } finally {
+        spy.mockRestore()
+      }
+      expect(grew).toBe(true)
+      expect(fs.readFileSync(pointer)).toEqual(original)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the old pointer and cleans owned temporaries when either publication fails', async () => {
+    const engine = new SpecFreshnessEngine(await createCronusKernel())
+    for (const phase of ['archive', 'pointer']) {
+      const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-baseline-failure-'))
+      try {
+        engine.captureFingerprint(dir)
+        const evidence = path.join(dir, '.cronus-evidence')
+        const pointer = path.join(evidence, 'spec-fingerprint.json')
+        const original = fs.readFileSync(pointer)
+        fs.writeFileSync(path.join(dir, 'README.md'), 'New requirement')
+        const rename = fs.renameSync
+        const spy = phase === 'archive'
+          ? vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('Disk full') })
+          : vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (to === pointer) throw new Error('Cannot publish pointer')
+            return rename(from, to)
+          })
+        try {
+          expect(() => engine.captureFingerprint(dir)).toThrow('Cannot save requirement baseline')
+        } finally {
+          spy.mockRestore()
+        }
+        expect(fs.readFileSync(pointer)).toEqual(original)
+        expect(fs.readdirSync(evidence).some(name => name.endsWith('.tmp'))).toBe(false)
+        expect(fs.readdirSync(path.join(evidence, 'spec-baselines')).some(name => name.endsWith('.tmp'))).toBe(false)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
   it('rejects linked requirement inputs instead of reading outside the workspace', async () => {
     const engine = new SpecFreshnessEngine(await createCronusKernel())
     const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-linked-spec-'))

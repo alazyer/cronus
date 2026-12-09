@@ -125,7 +125,17 @@ export function readSafeSignoffFile(
   }
 }
 
-function writeFileAtomically(canonicalDir: string, filename: string, content: string): string {
+export function writeFileAtomically(
+  canonicalDir: string,
+  filename: string,
+  content: string,
+  options: { replace?: boolean; mode?: number } = {}
+): string {
+  if (typeof canonicalDir !== 'string' || !canonicalDir.trim() || canonicalDir.includes('\0')) {
+    throw new Error('Evidence output directory must be a non-empty path')
+  }
+  if (!isSafeReportFilename(filename)) throw new Error('Evidence filename must be a safe basename')
+  canonicalDir = resolveSafeDirectory(canonicalDir + path.sep, true)
   const reportPath = path.join(canonicalDir, filename)
   try {
     const existing = fs.lstatSync(reportPath)
@@ -139,23 +149,30 @@ function writeFileAtomically(canonicalDir: string, filename: string, content: st
   }
   const tmpPath = path.join(canonicalDir, `.${filename}.${crypto.randomBytes(6).toString('hex')}.tmp`)
   let fd: number | undefined
+  let created = false
   try {
     fd = fs.openSync(
       tmpPath,
       fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
-      0o644
+      options.mode ?? 0o644
     )
+    created = true
     fs.writeFileSync(fd, content, 'utf-8')
+    fs.fsyncSync(fd)
     fs.closeSync(fd)
     fd = undefined
-    fs.renameSync(tmpPath, reportPath)
-    return reportPath
-  } catch (error) {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd) } catch { /* ignore */ }
+    if (options.replace === false) fs.linkSync(tmpPath, reportPath)
+    else {
+      fs.renameSync(tmpPath, reportPath)
+      created = false
     }
-    try { fs.rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
-    throw error
+    return reportPath
+  } finally {
+    try {
+      if (fd !== undefined) fs.closeSync(fd)
+    } finally {
+      if (created) fs.rmSync(tmpPath, { force: true })
+    }
   }
 }
 

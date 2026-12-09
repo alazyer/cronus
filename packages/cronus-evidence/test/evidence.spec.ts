@@ -10,7 +10,8 @@ import {
   SignoffGenerator,
   SignoffOptions,
   hasSignoffFile,
-  isSignoffReportClean
+  isSignoffReportClean,
+  writeFileAtomically
 } from '../src/index.js'
 
 const gitFixtures: string[] = []
@@ -30,6 +31,55 @@ function commit(cwd: string): void {
 afterEach(() => {
   vi.unstubAllEnvs()
   for (const cwd of gitFixtures.splice(0)) fs.rmSync(cwd, { recursive: true, force: true })
+})
+
+describe('Atomic evidence files', () => {
+  it('supports exclusive publication, private modes and default replacement', () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.test-atomic-evidence-'))
+    try {
+      const filename = 'baseline.json'
+      const target = writeFileAtomically(dir, filename, '{"first":true}', { replace: false, mode: 0o600 })
+      expect(fs.statSync(target).mode & 0o077).toBe(0)
+      expect(() => writeFileAtomically(dir, filename, '{"second":true}', { replace: false })).toThrow()
+      expect(fs.readFileSync(target, 'utf8')).toBe('{"first":true}')
+      expect(fs.readdirSync(dir)).toEqual([filename])
+      writeFileAtomically(dir, filename, '{"second":true}')
+      expect(fs.readFileSync(target, 'utf8')).toBe('{"second":true}')
+      for (const name of ['../outside.json', '.hidden', 'nested/file.json']) {
+        expect(() => writeFileAtomically(dir, name, 'unsafe')).toThrow('safe basename')
+      }
+      for (const invalidDir of ['', '   ', '\0']) {
+        expect(() => writeFileAtomically(invalidDir, filename, 'unsafe')).toThrow('non-empty path')
+      }
+      expect(fs.readdirSync(dir)).toEqual([filename])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('never removes a temporary file owned by a colliding writer', () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.test-atomic-collision-'))
+    let collision: string | undefined
+    const open = fs.openSync
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (typeof args[0] === 'string' && args[0].endsWith('.tmp')) {
+        collision = args[0]
+        const fd = open(collision, 'wx')
+        try { fs.writeFileSync(fd, 'Other writer') } finally { fs.closeSync(fd) }
+      }
+      return open(...args)
+    })
+    try {
+      expect(() => writeFileAtomically(dir, 'baseline.json', '{}')).toThrow()
+      spy.mockRestore()
+      expect(collision).toBeDefined()
+      expect(fs.readFileSync(collision!, 'utf8')).toBe('Other writer')
+      expect(fs.existsSync(path.join(dir, 'baseline.json'))).toBe(false)
+    } finally {
+      spy.mockRestore()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('GitDiffCollector', () => {

@@ -1,12 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { resolveSafeDirectory } from '@cronus/evidence'
+import { resolveSafeDirectory, writeFileAtomically } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
+import { loadCronusConfig } from './config.js'
 
 const MAX_SPEC_FILE_BYTES = 2 * 1024 * 1024
 const MAX_SPEC_TOTAL_BYTES = 16 * 1024 * 1024
 const MAX_DOCS_ENTRIES = 4096
+const MAX_BASELINE_BYTES = 2 * 1024 * 1024
 
 export interface SpecFingerprint {
   timestamp: string
@@ -122,19 +124,62 @@ export class SpecFreshnessEngine {
    */
   captureFingerprint(targetDir: string = process.cwd(), goal: string = 'Current Task'): SpecFingerprint {
     const fingerprint = this.computeFingerprint(targetDir, goal)
-    const evDir = path.join(fingerprint.targetDir, '.cronus-evidence')
     try {
-      fs.mkdirSync(evDir, { recursive: true })
-      const archive = path.join(evDir, 'spec-baselines')
-      fs.mkdirSync(archive, { recursive: true })
-      const archivedPath = path.join(archive, `${fingerprint.combinedHash}.json`)
       const content = JSON.stringify(fingerprint, null, 2) + '\n'
-      if (!fs.existsSync(archivedPath)) fs.writeFileSync(archivedPath, content, { flag: 'wx' })
-      fs.writeFileSync(path.join(evDir, 'spec-fingerprint.json'), content, 'utf-8')
+      if (Buffer.byteLength(content, 'utf8') > MAX_BASELINE_BYTES) throw new Error('Requirement baseline exceeds bytes limit')
+      const { config } = loadCronusConfig(fingerprint.targetDir)
+      const evDir = resolveSafeDirectory(path.resolve(fingerprint.targetDir, config.evidenceDir ?? '.cronus-evidence') + path.sep, true)
+      const archive = resolveSafeDirectory(path.join(evDir, 'spec-baselines') + path.sep, true)
+      const filename = `${fingerprint.combinedHash}.json`
+      try {
+        writeFileAtomically(archive, filename, content, { replace: false, mode: 0o600 })
+      } catch (err) {
+        if (!(typeof err === 'object' && err !== null && 'code' in err && err.code === 'EEXIST')) throw err
+        this.validateArchive(path.join(archive, filename), fingerprint)
+      }
+      writeFileAtomically(evDir, 'spec-fingerprint.json', content, { mode: 0o600 })
     } catch (err) {
       throw new Error(`[Cronus Spec Freshness] Cannot save requirement baseline: ${String(err)}`, { cause: err })
     }
     return fingerprint
+  }
+
+  private validateArchive(filePath: string, fingerprint: SpecFingerprint): void {
+    let fd: number | undefined
+    try {
+      resolveSafeDirectory(path.dirname(filePath) + path.sep)
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size > MAX_BASELINE_BYTES) throw new Error('Requirement archive must be a bounded regular file')
+      const buffer = Buffer.alloc(MAX_BASELINE_BYTES + 1)
+      let bytes = 0
+      while (bytes < buffer.length) {
+        const read = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null)
+        if (read === 0) break
+        bytes += read
+      }
+      if (bytes > MAX_BASELINE_BYTES) throw new Error('Requirement archive exceeds bytes limit')
+      const saved: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytes)))
+      if (typeof saved !== 'object' || saved === null || Array.isArray(saved) ||
+          !('goal' in saved) || saved.goal !== fingerprint.goal ||
+          !('targetDir' in saved) || saved.targetDir !== fingerprint.targetDir ||
+          !('combinedHash' in saved) || saved.combinedHash !== fingerprint.combinedHash ||
+          !('timestamp' in saved) || typeof saved.timestamp !== 'string' || !Number.isFinite(Date.parse(saved.timestamp)) ||
+          !('astTopologyHash' in saved) || typeof saved.astTopologyHash !== 'string' || !/^[a-f0-9]{64}$/.test(saved.astTopologyHash) ||
+          !('routesCount' in saved) || typeof saved.routesCount !== 'number' || !Number.isInteger(saved.routesCount) || saved.routesCount < 0 ||
+          !('typesCount' in saved) || typeof saved.typesCount !== 'number' || !Number.isInteger(saved.typesCount) || saved.typesCount < 0 ||
+          !('specFilesHash' in saved) || typeof saved.specFilesHash !== 'object' || saved.specFilesHash === null || Array.isArray(saved.specFilesHash) ||
+          JSON.stringify(Object.entries(saved.specFilesHash).sort(([a], [b]) => a.localeCompare(b))) !==
+            JSON.stringify(Object.entries(fingerprint.specFilesHash).sort(([a], [b]) => a.localeCompare(b)))) {
+        throw new Error('Requirement archive is invalid or belongs to a different baseline')
+      }
+      if ((stat.mode & 0o077) !== 0) {
+        if (stat.nlink !== 1) throw new Error('Cannot make a hardlinked requirement archive private')
+        fs.fchmodSync(fd, 0o600)
+      }
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
+    }
   }
 
   private computeFingerprint(targetDir: string, goal: string): SpecFingerprint {
