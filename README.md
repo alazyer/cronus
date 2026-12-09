@@ -217,6 +217,9 @@ plugin capabilities or evidence of remote delivery actions:
 ## Architectural Enhancements
 
 * **RSI Evolution Engine (`RsiEvolutionEngine`):** Engineering-grade closed loop (Triage -> Improver -> Holdout Replay -> Decision Card -> Rollback) that turns historical repair churn and review blockers into fortified Guard rules and prompt specifications without breaking baseline tests.
+  Verifier exceptions fail holdout replay: proposals record `replay_failed` and
+  recommend rejection, never certify an unavailable baseline. Replay notes omit
+  raw exception text; a later replay can retry verification normally.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
   Requirement discovery rejects linked/nonregular files and linked docs directories.
   Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,

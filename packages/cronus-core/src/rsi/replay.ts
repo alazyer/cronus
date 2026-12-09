@@ -50,7 +50,10 @@ export class RsiReplayEngine {
         }
       }
     } catch {
-      // In standalone tests or environments without runnable scripts, baseline holds
+      return {
+        passed: false,
+        notes: 'Replay rejected: Baseline verification could not complete. Mutation cannot be certified clean.'
+      }
     }
 
     return {

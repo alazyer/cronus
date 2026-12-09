@@ -9,8 +9,8 @@ import {
   RsiReplayEngine,
   RsiEvolutionEngine
 } from '../src/rsi/index.js'
-import { DeliveryRunRecord } from '../src/history.js'
-import type { RsiMutation } from '../src/rsi/types.js'
+import { DeliveryHistoryTracker, DeliveryRunRecord } from '../src/history.js'
+import type { RsiMutation, RsiProposal } from '../src/rsi/types.js'
 
 function createTempWorkspace(label: string): string {
   const dir = fs.mkdtempSync(path.join(process.cwd(), `.cronus-rsi-${label}-`))
@@ -178,6 +178,61 @@ describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
   })
 
   describe('RsiReplayEngine & RsiEvolutionEngine End-to-End Lifecycle', () => {
+    it.each(['spawn', 'timeout'])('does not certify a %s verifier error and allows a clean retry', async kind => {
+      const kernel = await createCronusKernel()
+      const replay = new RsiReplayEngine(kernel)
+      const secret = 'ghp_' + 'Q'.repeat(36)
+      const failure = Object.assign(new Error(`Verifier failed with ${secret}`), {
+        code: kind === 'spawn' ? 'ENOENT' : 'ETIMEDOUT'
+      })
+      const verify = vi.spyOn(kernel.verifier, 'verify')
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce({
+          ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+          testFailures: [], feedbackPrompt: '', summary: 'Clean baseline'
+        })
+      const proposal: RsiProposal = {
+        id: 'replay-error', version: 1, title: 'Guidance', rationale: 'Repair churn',
+        target: 'prompt_spec', mutation: { promptGuidance: 'Verify before delivery' },
+        evidenceRunIds: [], status: 'draft', createdAt: new Date().toISOString()
+      }
+
+      const result = await replay.verifyProposal(process.cwd(), proposal)
+      expect(result.passed).toBe(false)
+      expect(result.notes).toContain('Baseline verification could not complete')
+      expect(result.notes).not.toContain(secret)
+      expect((await replay.verifyProposal(process.cwd(), proposal)).passed).toBe(true)
+      expect(verify).toHaveBeenCalledTimes(2)
+    })
+
+    it('persists failed replay evidence and recommends rejection when the verifier throws', async () => {
+      const kernel = await createCronusKernel()
+      const rsi = new RsiEvolutionEngine(kernel)
+      const dir = createTempWorkspace('replay-error')
+      try {
+        DeliveryHistoryTracker.recordRun(dir, {
+          goal: 'Repair churn', passed: true, autoRepaired: true,
+          totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0
+        })
+        const configPath = path.join(dir, 'cronus.config.json')
+        const agentsPath = path.join(dir, 'AGENTS.md')
+        const before = [fs.readFileSync(configPath), fs.readFileSync(agentsPath)]
+        vi.spyOn(kernel.verifier, 'verify').mockRejectedValue(new Error('Baseline unavailable'))
+
+        const result = await rsi.evolve(dir)
+        expect(result.proposal?.status).toBe('replay_failed')
+        expect(result.proposal?.replayNotes).toContain('Baseline verification could not complete')
+        expect(result.decisionCard?.recommendedOptionId).toBe('reject_proposal')
+        const state = rsi.loadState(dir)
+        expect(state.proposals).toEqual([result.proposal])
+        expect(state.currentVersion).toBe(0)
+        expect(state.revisions).toEqual([])
+        expect([fs.readFileSync(configPath), fs.readFileSync(agentsPath)]).toEqual(before)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
     it('restores every revision from v2 to v0 and retains rollback material', async () => {
       const rsi = new RsiEvolutionEngine(await createCronusKernel())
       const dir = createTempWorkspace('multi-rollback')
