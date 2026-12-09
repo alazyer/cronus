@@ -186,6 +186,29 @@ it('preserves literal comment tokens and source-body counting outside comment de
   expect(checkPlanSections('## Root Cause\n`<!--`', ['Root Cause'])).toEqual([])
 })
 
+it.each([0, 1, 2, 3])('ignores invalid backtick fence info with %i leading spaces', spaces => {
+  const required = ['Root Cause', 'Fix Plan']
+  const realPlan = '## Root Cause\nObserved cause.\n## Fix Plan\nMinimal fix.'
+  for (const length of [3, 4, 7]) {
+    for (const info of ['lang`info', ' `only', ' lang ```', 'lang\\`info']) {
+      const opener = ' '.repeat(spaces) + '`'.repeat(length) + info
+      expect(checkPlanSections([opener, realPlan].join('\r\n'), required)).toEqual([])
+    }
+  }
+})
+
+it('preserves valid fence info and active-fence closing boundaries', () => {
+  const required = ['Root Cause']
+  const realPlan = '## Root Cause\nObserved cause.'
+  for (const opener of ['```lang', '````lang', '```lang&#96;info', '```lang\uff40info', '~~~lang`info']) {
+    expect(checkPlanSections([opener, realPlan].join('\n'), required)).toEqual(required)
+  }
+  const code = ['````lang', '````lang`info', realPlan].join('\n')
+  expect(checkPlanSections(code, required)).toEqual(required)
+  expect(checkPlanSections([code, '````', realPlan].join('\n'), required)).toEqual([])
+  expect(checkPlanSections('## Root Cause\n```lang`info', required)).toEqual([])
+})
+
 it.each(['`', '~'])('keeps headings fenced after a shorter %s closing delimiter', marker => {
   const required = ['Root Cause', 'Fix Plan']
   const realPlan = '## Root Cause\nObserved cause.\n## Fix Plan\nMinimal fix.'

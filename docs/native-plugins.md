@@ -295,7 +295,8 @@ snapshot and enforce three runtime invariants in the host-neutral kernel:
 2. **`requiredPlanSections`**: `cronus_plan` rejects plans missing any required
    non-empty `##`/`###` Markdown heading (`PLAN_INCOMPLETE`, ignoring fenced
    code blocks). Closing fences must use the opening marker and be at least
-   as long as the opening delimiter. Headings and fence delimiters allow at
+   as long as the opening delimiter. Backtick fence opener info strings cannot
+   contain backticks; tilde fence info strings may. Headings and fence delimiters allow at
    most three leading ASCII spaces; four-space or tab-indented markers are
    body text, not section headings or fence delimiters.
    Top-level HTML comment blocks do not form section or fence delimiters.

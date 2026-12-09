@@ -533,7 +533,8 @@ export function checkPlanSections(content: string, requiredSections: readonly st
       continue
     }
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine)
-    if (fenceMatch) {
+    if (fenceMatch && (inFence || fenceMatch[1]![0] === '~'
+      || !trimmed.slice(fenceMatch[1]!.length).includes('`'))) {
       const marker = fenceMatch[1]!
       if (!inFence) {
         inFence = true

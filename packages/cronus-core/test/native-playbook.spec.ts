@@ -202,6 +202,20 @@ it('rejects comment-contained sections before publishing a native plan', () => {
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
 })
 
+it('accepts genuine native plan sections following invalid backtick fence info', () => {
+  const f = fixture({ playbookId: 'bug-fix' })
+  f.start()
+  const ready = activateDelivery(f.delivery)
+  const stateFile = path.join(f.root, '.cronus-evidence/runs', ready.runId, 'state.json')
+  const before = fs.readFileSync(stateFile, 'utf8')
+  expect(() => f.submitPlan('```lang\n' + VALID_BUG_FIX_PLAN, 'fenced-plan')).toThrow(NativeDeliveryError)
+  expect(fs.readFileSync(stateFile, 'utf8')).toBe(before)
+
+  const planned = f.submitPlan('```lang`info\n' + VALID_BUG_FIX_PLAN, 'literal-plan')
+  expect(planned.stage).toBe('plan')
+  expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
+})
+
 it.each(['`', '~'])('rejects a shorter %s fence before publishing a native plan', marker => {
   const f = fixture({ playbookId: 'bug-fix' })
   f.start()
