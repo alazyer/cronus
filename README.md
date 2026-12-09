@@ -175,6 +175,10 @@ flowchart LR
 | `cronus run <goal> [targetDir] [--level L1..L5] [--fix]` | Execute complete SDLC delivery loop with autonomy level boundaries |
 | `cronus taste run <goal> [targetDir] --profile <name> [--overrides <json>] [--level L1..L5] [--fix]` | Explicit taste-aware legacy delivery; structured context digest and actual result |
 
+Watch mode blocks verification and auto-repair when Gate 3 detects secrets or
+protected-path changes, including with `--fix`. Resolve audit issues; the next
+watched change is audited again before checks run.
+
 Dashboard binds only to `127.0.0.1`; port `0` selects a free port. Open its printed
 URL to inspect topology and run one action at a time. Action requests require
 `POST` with a matching `Origin` header and no body (for example,

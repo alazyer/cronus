@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { AutoRepairEngine } from '../src/auto-repair.js'
+import { DeliveryPipeline } from '../src/delivery-pipeline.js'
 import {
   createCronusKernel,
   DeliveryHistoryTracker,
@@ -163,6 +165,68 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
   })
 
   describe('CronusWatcher', () => {
+    it.each([
+      { filename: '.env', autoFix: false },
+      { filename: '.env', autoFix: true },
+      { filename: 'credentials.ts', autoFix: false },
+      { filename: 'credentials.ts', autoFix: true }
+    ])('blocks unsafe $filename before checks or repair (autoFix=$autoFix)', async ({ filename, autoFix }) => {
+      const kernel = await createCronusKernel()
+      const watcher = new CronusWatcher(kernel, tempDir)
+      const secret = 'ghp_' + 'Q'.repeat(36)
+      fs.writeFileSync(path.join(tempDir, filename), `export const token = "${secret}"`)
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const verify = vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+        ok: !autoFix, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+        testFailures: [], feedbackPrompt: '', summary: 'Watch checks'
+      })
+      const repair = vi.spyOn(AutoRepairEngine.prototype, 'repair').mockRejectedValue(new Error('Unexpected repair'))
+
+      expect(await watcher.runCycle(autoFix)).toBe(false)
+      expect(verify).not.toHaveBeenCalled()
+      expect(repair).not.toHaveBeenCalled()
+      expect(watcher.stateMachine.state).toBe('idle')
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Verification and auto-repair blocked'))
+      expect(log.mock.calls.flat().join('\n')).not.toContain('[Gate 4: GREEN]')
+      expect(error.mock.calls.flat().join('\n')).not.toContain(secret)
+    })
+
+    it('allows a clean retry after an unsafe cycle', async () => {
+      const kernel = await createCronusKernel()
+      const watcher = new CronusWatcher(kernel, tempDir)
+      const protectedFile = path.join(tempDir, '.env')
+      fs.writeFileSync(protectedFile, 'UNSAFE=true')
+      vi.spyOn(console, 'log').mockImplementation(() => {})
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const verify = vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+        ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [],
+        testFailures: [], feedbackPrompt: '', summary: 'Clean retry'
+      })
+
+      expect(await watcher.runCycle()).toBe(false)
+      expect(verify).not.toHaveBeenCalled()
+      fs.unlinkSync(protectedFile)
+      expect(await watcher.runCycle()).toBe(true)
+      expect(verify).toHaveBeenCalledTimes(1)
+      expect(verify).toHaveBeenCalledWith({ cwd: tempDir, stages: ['typecheck', 'test'] })
+      expect(watcher.stateMachine.state).toBe('idle')
+    })
+
+    it('propagates audit errors without checks or repair', async () => {
+      const kernel = await createCronusKernel()
+      const watcher = new CronusWatcher(kernel, tempDir)
+      const failure = new Error('Cannot capture audit snapshot')
+      vi.spyOn(console, 'log').mockImplementation(() => {})
+      vi.spyOn(DeliveryPipeline.prototype, 'executeAudit').mockRejectedValue(failure)
+      const verify = vi.spyOn(kernel.verifier, 'verify')
+      const repair = vi.spyOn(AutoRepairEngine.prototype, 'repair')
+
+      await expect(watcher.runCycle(true)).rejects.toBe(failure)
+      expect(verify).not.toHaveBeenCalled()
+      expect(repair).not.toHaveBeenCalled()
+    })
+
     it('runs single verification cycle and cleans up properly', async () => {
       const kernel = await createCronusKernel()
       const watcher = new CronusWatcher(kernel, tempDir)

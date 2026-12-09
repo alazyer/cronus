@@ -73,6 +73,11 @@ export class CronusWatcher {
         for (const issue of audit.issues) {
           console.error(`  - ${issue}`)
         }
+        console.error(`🛡️  [Gate 3: BLOCKED] Verification and auto-repair blocked until audit issues are resolved.`)
+        if (this.stateMachine.canTransitionTo('idle')) {
+          this.stateMachine.transition('idle', 'Security audit failed; returning to idle watch')
+        }
+        return false
       }
 
       const verification = await this.ctx.verifier.verify({
