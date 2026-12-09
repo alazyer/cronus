@@ -204,6 +204,11 @@ Existing non-owned, modified, symlinked, or oversized hooks are never replaced
 or removed. Hook types other than `pre-push` and `pre-commit` are rejected.
 Uninstalling an absent hook does not create directories.
 
+Delivery history uses bounded no-follow, nonblocking reads of regular UTF-8
+files. Both reads and writes enforce a 4 MiB limit; oversized publication fails
+without replacing prior history. Only a missing history file means no records;
+malformed or unreadable history fails explicitly.
+
 ---
 
 ## L1–L5 Delivery Autonomy Levels

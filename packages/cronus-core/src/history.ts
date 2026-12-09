@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { SecretRedactor } from '@cronus/guard'
+import { resolveSafeDirectory } from '@cronus/evidence'
 import { loadCronusConfig } from './config.js'
 import { atomicJSON } from './native/storage.js'
 
@@ -92,6 +93,9 @@ export class DeliveryHistoryTracker {
     // Keep last 100 runs
     const capped = records.slice(-100)
     try {
+      if (Buffer.byteLength(JSON.stringify(capped, null, 2) + '\n', 'utf8') > MAX_HISTORY_BYTES) {
+        throw new Error('History file exceeds 4 MiB limit')
+      }
       const parentStat = fs.lstatSync(path.dirname(historyFile), { throwIfNoEntry: false })
       if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
         throw new Error('History directory must be a regular, non-symlink directory')
@@ -109,20 +113,32 @@ export class DeliveryHistoryTracker {
   static getRecords(targetDir: string = process.cwd()): DeliveryRunRecord[] {
     const historyFile = this.getHistoryFilePath(targetDir)
     let content: string
+    let fd: number | undefined
     try {
-      const parentStat = fs.lstatSync(path.dirname(historyFile), { throwIfNoEntry: false })
-      if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
-        throw new Error('History directory must be a regular, non-symlink directory')
+      resolveSafeDirectory(path.dirname(historyFile) + path.sep)
+      if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
+        throw new Error('No-follow nonblocking history reads are unsupported')
       }
-      const stat = fs.lstatSync(historyFile)
+      fd = fs.openSync(historyFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      const stat = fs.fstatSync(fd)
       if (!stat.isFile()) throw new Error('Expected a regular, non-symlink history file')
       if (stat.size > MAX_HISTORY_BYTES) throw new Error('History file exceeds 4 MiB limit')
-      const bytes = fs.readFileSync(historyFile)
+      const buffer = Buffer.alloc(MAX_HISTORY_BYTES + 1)
+      let length = 0
+      while (length < buffer.length) {
+        const count = fs.readSync(fd, buffer, length, buffer.length - length, null)
+        if (count === 0) break
+        length += count
+      }
+      if (length > MAX_HISTORY_BYTES) throw new Error('History file exceeds 4 MiB limit')
+      const bytes = buffer.subarray(0, length)
       content = bytes.toString('utf8')
       if (!bytes.equals(Buffer.from(content, 'utf8'))) throw new Error('Invalid UTF-8 history')
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return []
       throw new Error(`[Cronus History] Cannot read history ${historyFile}: ${String(error)}`, { cause: error })
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
     }
     try {
       const parsed: unknown = JSON.parse(content)

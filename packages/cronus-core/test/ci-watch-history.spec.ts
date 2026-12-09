@@ -63,6 +63,90 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
       expect(fs.readFileSync(filename)).toEqual(before)
     })
 
+    it.each([false, true])('refuses oversized history publication without losing prior bytes (existing=%s)', existing => {
+      const record = { goal: 'Recorded', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0 }
+      const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+      if (existing) DeliveryHistoryTracker.recordRun(tempDir, record)
+      const before = existing ? fs.readFileSync(filename) : undefined
+      expect(() => DeliveryHistoryTracker.recordRun(tempDir, {
+        ...record, goal: '界'.repeat(2 * 1024 * 1024)
+      })).toThrow('4 MiB')
+      if (before) {
+        expect(fs.readFileSync(filename)).toEqual(before)
+        expect(DeliveryHistoryTracker.getRecords(tempDir)).toHaveLength(1)
+      } else {
+        expect(fs.existsSync(path.dirname(filename))).toBe(false)
+      }
+    })
+
+    it('rejects a final history symlink swap instead of reading a peer workspace', () => {
+      const peer = fs.mkdtempSync(path.join(process.cwd(), '.cronus-history-peer-'))
+      try {
+        const record = DeliveryHistoryTracker.recordRun(tempDir, {
+          goal: 'Recorded', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0
+        })
+        const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+        const outside = path.join(peer, 'history.json')
+        const outsideBytes = JSON.stringify([{ ...record, goal: 'Outside workspace' }])
+        fs.writeFileSync(outside, outsideBytes)
+        let swapped = false
+        const swap = () => {
+          if (!swapped) {
+            swapped = true
+            fs.unlinkSync(filename)
+            fs.symlinkSync(outside, filename)
+          }
+        }
+        const readFile = fs.readFileSync
+        vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+          if (args[0] === filename) swap()
+          return readFile(...args)
+        })
+        const open = fs.openSync
+        vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+          if (args[0] === filename) swap()
+          return open(...args)
+        })
+        expect(() => DeliveryHistoryTracker.getRecords(tempDir)).toThrow('[Cronus History]')
+        expect(readFile(outside, 'utf8')).toBe(outsideBytes)
+        expect(fs.lstatSync(filename).isSymbolicLink()).toBe(true)
+      } finally {
+        fs.rmSync(peer, { recursive: true, force: true })
+      }
+    })
+
+    it('bounds history growth after stat and closes the read descriptor', () => {
+      DeliveryHistoryTracker.recordRun(tempDir, {
+        goal: 'Recorded', passed: true, totalDurationMs: 1, tsErrorsCount: 0, testFailuresCount: 0
+      })
+      const filename = DeliveryHistoryTracker.getHistoryFilePath(tempDir)
+      let grown = false
+      const grow = () => {
+        if (!grown) {
+          grown = true
+          fs.appendFileSync(filename, ' '.repeat(5 * 1024 * 1024))
+        }
+      }
+      const readFile = fs.readFileSync
+      vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+        if (args[0] === filename) grow()
+        return readFile(...args)
+      })
+      const read = fs.readSync
+      let descriptor: number | undefined
+      let bufferSize = 0
+      vi.spyOn(fs, 'readSync').mockImplementation((...args: Parameters<typeof fs.readSync>) => {
+        descriptor = args[0]
+        bufferSize = args[1].byteLength
+        grow()
+        return read(...args)
+      })
+      expect(() => DeliveryHistoryTracker.getRecords(tempDir)).toThrow('4 MiB')
+      expect(bufferSize).toBeLessThanOrEqual(4 * 1024 * 1024 + 1)
+      expect(descriptor).toBeDefined()
+      expect(() => fs.fstatSync(descriptor!)).toThrow()
+    })
+
     it('supports legacy absolute evidenceDir without native path policy constraints', () => {
       const evidenceDir = path.join(tempDir, 'custom-evidence')
       fs.writeFileSync(path.join(tempDir, 'cronus.config.json'), JSON.stringify({ evidenceDir }))
