@@ -47,6 +47,28 @@ it('refuses existing unowned files and subsequent user modifications', () => {
   expect(() => installPluginFiles(f.files, f.record, true)).toThrow('changed')
 })
 
+it.each([
+  { action: 'install', apply: false },
+  { action: 'install', apply: true },
+  { action: 'uninstall', apply: false },
+  { action: 'uninstall', apply: true }
+])('preserves byte-modified files during $action (apply=$apply)', ({ action, apply }) => {
+  const f = fixture()
+  f.files[0]!.content = '// \ufffd\n'
+  installPluginFiles(f.files, f.record, true)
+  const record = fs.readFileSync(f.record)
+  const modified = Buffer.from([0x2f, 0x2f, 0x20, 0xff, 0x0a])
+  fs.writeFileSync(f.target, modified)
+  expect(modified.toString('utf8')).toBe(f.files[0]!.content)
+  const operation = () => action === 'install'
+    ? installPluginFiles([{ path: f.target, content: '// new version' }], f.record, apply)
+    : uninstallPluginFiles(f.record, [f.target], apply)
+  expect(operation).toThrow('changed')
+  expect(fs.readFileSync(f.target)).toEqual(modified)
+  expect(fs.readFileSync(f.record)).toEqual(record)
+  expect(fs.existsSync(f.record + '.lock')).toBe(false)
+})
+
 it('updates an unchanged owned installation without touching other config', () => {
   const f = fixture()
   fs.writeFileSync(path.join(f.root, 'opencode.jsonc'), '// user settings\n{}')
@@ -68,6 +90,27 @@ it('rolls back files created before an installation error', () => {
   expect(fs.existsSync(f.target)).toBe(false)
   expect(fs.existsSync(other + '.cronus-install.tmp')).toBe(false)
   expect(fs.existsSync(f.record)).toBe(false)
+})
+
+it('preserves byte-modified created files when installation rolls back', () => {
+  const f = fixture()
+  f.files[0]!.content = '// \ufffd\n'
+  const other = path.join(f.root, '.pi/extensions/extra.ts')
+  const modified = Buffer.from([0x2f, 0x2f, 0x20, 0xff, 0x0a])
+  const rename = fs.renameSync
+  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === other) {
+      fs.writeFileSync(f.target, modified)
+      throw new Error('injected write failure')
+    }
+    rename(from, to)
+  })
+  expect(() => installPluginFiles([...f.files, { path: other, content: '// extra' }], f.record, true)).toThrow('injected')
+  expect(fs.existsSync(f.target)).toBe(true)
+  expect(fs.readFileSync(f.target)).toEqual(modified)
+  expect(fs.existsSync(other + '.cronus-install.tmp')).toBe(false)
+  expect(fs.existsSync(f.record)).toBe(false)
+  expect(fs.existsSync(f.record + '.lock')).toBe(false)
 })
 
 it('does not trust an installation record to authorize deleting arbitrary files', () => {

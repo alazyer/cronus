@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
-import { atomicJSON, readJSON } from './native/storage.js'
+import { atomicJSON, digest, fileDigest, readJSON } from './native/storage.js'
 import { isRecord, NativeDeliveryError, requireString } from './native/contracts.js'
 
 export interface PluginFile {
@@ -19,10 +18,6 @@ export interface InstallationPreview {
   apply: boolean
   files: string[]
   changed: boolean
-}
-
-function hash(content: string): string {
-  return createHash('sha256').update(content).digest('hex')
 }
 
 function readRecord(filename: string): InstallationRecord | undefined {
@@ -55,7 +50,7 @@ function noSymlink(filename: string): void {
 function assertOwned(files: InstallationRecord['files']): void {
   for (const file of files) {
     noSymlink(file.path)
-    if (!fs.existsSync(file.path) || hash(fs.readFileSync(file.path, 'utf8')) !== file.digest) {
+    if (!fs.existsSync(file.path) || fileDigest(file.path) !== file.digest) {
       throw new NativeDeliveryError('INSTALL_CONFLICT', `Installed file changed or disappeared: ${file.path}; preserve user changes and resolve manually`)
     }
   }
@@ -96,7 +91,7 @@ export function installPluginFiles(
     }
     return {
       previous,
-      changed: !previous || normalized.some(f => previous.files.find(p => p.path === f.path)?.digest !== hash(f.content))
+      changed: !previous || normalized.some(f => previous.files.find(p => p.path === f.path)?.digest !== digest(f.content))
     }
   }
   const inspected = inspect()
@@ -119,13 +114,13 @@ export function installPluginFiles(
       fs.renameSync(temp, file.path)
     }
     atomicJSON(recordPath, {
-      schemaVersion: 1, files: normalized.map(file => ({ path: file.path, digest: hash(file.content) }))
+      schemaVersion: 1, files: normalized.map(file => ({ path: file.path, digest: digest(file.content) }))
     })
     return preview
   } catch (error) {
     for (const temp of temps) if (fs.existsSync(temp)) fs.unlinkSync(temp)
     for (const file of normalized) {
-      if (!fs.existsSync(file.path) || hash(fs.readFileSync(file.path, 'utf8')) !== hash(file.content)) continue
+      if (!fs.existsSync(file.path) || fileDigest(file.path) !== digest(file.content)) continue
       const backup = backups.get(file.path)
       if (backup !== undefined) fs.writeFileSync(file.path, backup)
       else if (created.includes(file.path)) fs.unlinkSync(file.path)

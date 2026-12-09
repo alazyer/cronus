@@ -51,6 +51,8 @@ ownership records: unowned targets, symlinked discovery paths and subsequent
 user edits are conflicts, not permission to overwrite/delete. Failed writes
 roll back only files changed by that operation. Uninstall preserves other
 plugins, host settings and delivery evidence.
+Ownership and failed-write cleanup compare exact on-disk bytes, not decoded
+text; byte edits that decode identically still count as modifications.
 
 User scope is explicit and requires an **existing native directory**, not an
 inferred home location:
