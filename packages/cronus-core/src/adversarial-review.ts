@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { Gate2Result } from './delivery-pipeline.js'
+import { filterConfiguredProtectedPaths, loadCronusConfig } from './config.js'
 import { GitDiffSnapshot } from '@cronus/evidence'
 import type { NativeReview, ReviewDimension } from './native/contracts.js'
 import { isRecord } from './native/contracts.js'
@@ -545,10 +546,15 @@ export class AdversarialReviewEngine {
     // -------------------------------------------------------------
     // Angle 3: Security & Operations
     // -------------------------------------------------------------
+    const { config } = loadCronusConfig(targetDir)
     const changedPaths = diff.files.map(f => f.path)
     const pathCheck = this.ctx.guard.filterFiles(changedPaths)
+    const blockedPaths = new Set([
+      ...pathCheck.blocked,
+      ...filterConfiguredProtectedPaths(changedPaths, config.protectedPaths)
+    ])
 
-    for (const b of pathCheck.blocked) {
+    for (const b of blockedPaths) {
       findings.push({
         angle: 'security',
         file: b,

@@ -2,7 +2,9 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
+import { ProtectedPathViolationError } from '@cronus/guard'
 import { VerificationReport } from '@cronus/self-verifier'
+import { loadCronusConfig, matchesConfiguredProtectedPath } from './config.js'
 import { productInputPath } from './native/storage.js'
 import { formatTasteContext, validateTasteSnapshot, type TasteSnapshot } from './taste.js'
 import {
@@ -358,6 +360,8 @@ export class AutoRepairEngine {
       if (options.onStateTransition) {
         this.stateMachine.onTransition(options.onStateTransition)
       }
+      const { config } = loadCronusConfig(targetDir)
+      const configuredProtectedPaths = config.protectedPaths ?? []
       const notify = options.onIteration ?? ((iter, msg) => console.log(`🔧 [Repair Loop ${iter}] ${msg}`))
 
       // Initial Gate 4 check
@@ -408,10 +412,14 @@ export class AutoRepairEngine {
           if (seenDiagnosticPaths.has(absPath)) continue
           seenDiagnosticPaths.add(absPath)
           this.ctx.guard.assertSafePath(absPath)
+          const displayPath = path.relative(targetDir, absPath).replace(/\\/g, '/')
+          const matchedDiagnosticRule = matchesConfiguredProtectedPath(displayPath, configuredProtectedPaths)
+          if (matchedDiagnosticRule) {
+            throw new ProtectedPathViolationError(displayPath, matchedDiagnosticRule)
+          }
           const loaded = readBoundedRegularFileBytes(absPath, 'diagnostic file')
           if (loaded !== undefined) {
             const content = loaded.bytes.toString('utf-8')
-            const displayPath = path.relative(targetDir, absPath).replace(/\\/g, '/')
             if (this.ctx.guard.containsSecrets(content)) {
               throw new Error(`AutoRepair aborted: source file contains secret credentials: ${displayPath}`)
             }
@@ -466,6 +474,11 @@ export class AutoRepairEngine {
         const validatedRepairs = repairs.map(repair => {
           const absPath = resolveRepairPath(targetDir, repair.relativePath, 'repair target')
           this.ctx.guard.assertSafePath(absPath)
+          const normalizedRelativePath = path.relative(targetDir, absPath).replace(/\\/g, '/')
+          const matchedRepairRule = matchesConfiguredProtectedPath(normalizedRelativePath, configuredProtectedPaths)
+          if (matchedRepairRule) {
+            throw new ProtectedPathViolationError(normalizedRelativePath, matchedRepairRule)
+          }
           if (seenTargets.includes(absPath)) {
             throw new Error(`AutoRepair aborted: duplicate repair target in batch: ${repair.relativePath}`)
           }
@@ -483,7 +496,6 @@ export class AutoRepairEngine {
             throw new Error(`AutoRepair aborted: LLM output contained secret credentials`)
           }
           const original = readBoundedRegularFileBytes(absPath, 'repair target')
-          const normalizedRelativePath = path.relative(targetDir, absPath).replace(/\\/g, '/')
           return {
             relativePath: normalizedRelativePath,
             content: repair.content,

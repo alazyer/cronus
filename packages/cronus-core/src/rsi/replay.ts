@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { RsiProposal } from './types.js'
 import { CronusKernelContext } from '../kernel.js'
+import { matchesConfiguredProtectedPath } from '../config.js'
 
 export interface ReplayResult {
   passed: boolean
@@ -70,17 +71,29 @@ export class RsiReplayEngine {
     flagged: string[]
   ): void {
     const entries = fs.readdirSync(dir, { withFileTypes: true })
+    const activePatterns = blockedPatterns.filter(p => typeof p === 'string' && p.length > 0)
     for (const ent of entries) {
       if (ent.name === 'node_modules' || ent.name.startsWith('.')) continue
       const full = path.join(dir, ent.name)
       if (ent.isDirectory()) {
-        this.checkDirAgainstGuard(full, blockedPatterns, protectedPaths, rootDir, flagged)
+        this.checkDirAgainstGuard(full, activePatterns, protectedPaths, rootDir, flagged)
       } else if (ent.isFile() && (ent.name.endsWith('.ts') || ent.name.endsWith('.js') || ent.name.endsWith('.json'))) {
-        const rel = path.relative(rootDir, full)
-        // Check if a normal source file matched a sensitive protected path (e.g. accidentally matching *.ts)
-        for (const p of protectedPaths) {
-          if (p === rel || (p.endsWith('**') && rel.startsWith(p.slice(0, -2)))) {
-            flagged.push(rel)
+        const rel = path.relative(rootDir, full).replace(/\\/g, '/')
+        if (matchesConfiguredProtectedPath(rel, protectedPaths)) {
+          flagged.push(rel)
+          continue
+        }
+        if (activePatterns.length > 0) {
+          try {
+            const stat = fs.lstatSync(full)
+            if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
+              const content = fs.readFileSync(full, 'utf-8')
+              if (activePatterns.some(pat => content.includes(pat))) {
+                flagged.push(rel)
+              }
+            }
+          } catch {
+            // Ignore unreadable sample file during holdout scan
           }
         }
       }

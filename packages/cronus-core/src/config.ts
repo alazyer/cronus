@@ -539,3 +539,81 @@ export function hasCustomConfig(targetDir: string = process.cwd()): boolean {
   return getCronusConfigPath(targetDir) !== undefined
 }
 
+function normalizeProtectedPathInput(input: string): string {
+  const cleaned = input.trim().replace(/\\/g, '/')
+  if (!cleaned) return ''
+  const normalized = path.posix.normalize(cleaned).replace(/^(?:\.\/|\/)+/, '').replace(/\/+$/, '')
+  return normalized === '.' ? '' : normalized
+}
+
+function globRuleToRegExp(rule: string): RegExp {
+  let pattern = '^'
+  let i = 0
+  while (i < rule.length) {
+    if (rule.startsWith('/**/', i)) {
+      pattern += '(?:/|/.+/)'
+      i += 4
+    } else if (i === 0 && rule.startsWith('**/', i)) {
+      pattern += '(?:.+/)?'
+      i += 3
+    } else if (rule.startsWith('/**', i) && i + 3 === rule.length) {
+      pattern += '(?:/.*)?'
+      i += 3
+    } else if (rule.startsWith('**', i)) {
+      pattern += '.*'
+      i += 2
+    } else if (rule[i] === '*') {
+      pattern += '[^/]*'
+      i++
+    } else if (rule[i] === '?') {
+      pattern += '[^/]'
+      i++
+    } else {
+      pattern += rule[i]!.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      i++
+    }
+  }
+  pattern += '$'
+  return new RegExp(pattern, 'i')
+}
+
+export function matchesConfiguredProtectedPath(
+  targetPath: string,
+  protectedPaths: readonly string[] = []
+): string | undefined {
+  if (typeof targetPath !== 'string' || !Array.isArray(protectedPaths) || protectedPaths.length === 0) {
+    return undefined
+  }
+  const normalizedTarget = normalizeProtectedPathInput(targetPath)
+  if (!normalizedTarget) return undefined
+  const lowerTarget = normalizedTarget.toLowerCase()
+
+  for (const rawRule of protectedPaths) {
+    if (typeof rawRule !== 'string') continue
+    const rule = normalizeProtectedPathInput(rawRule)
+    if (!rule) continue
+    if (!rule.includes('*') && !rule.includes('?')) {
+      const lowerRule = rule.toLowerCase()
+      if (lowerTarget === lowerRule || lowerTarget.startsWith(`${lowerRule}/`)) {
+        return rawRule
+      }
+      continue
+    }
+    if (globRuleToRegExp(rule).test(normalizedTarget)) {
+      return rawRule
+    }
+  }
+  return undefined
+}
+
+export function filterConfiguredProtectedPaths(
+  paths: readonly string[],
+  protectedPaths: readonly string[] = []
+): string[] {
+  if (!Array.isArray(paths) || !Array.isArray(protectedPaths) || protectedPaths.length === 0) {
+    return []
+  }
+  return paths.filter(p => matchesConfiguredProtectedPath(p, protectedPaths) !== undefined)
+}
+
+

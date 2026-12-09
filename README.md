@@ -223,7 +223,11 @@ plugin capabilities or evidence of remote delivery actions:
   `applyProposal` only accepts proposals with `replay_passed` status (or returns
   idempotently when already `applied`), writes `AGENTS.md` and rollback
   restorations atomically without clobbering hardlinks, and rolls back workspace
-  files if state persistence fails during apply or rollback.
+  files if state persistence fails during apply or rollback. Configured and
+  RSI-evolved `protectedPaths` (including wildcard globs) are enforced across
+  Gate 3 (`executeAudit`), Gate 3.5 (`AdversarialReviewEngine`), and
+  `AutoRepairEngine`, and holdout replay checks both wildcard `protectedPaths`
+  and `blockedPatterns` against existing repository files.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
   Requirement discovery rejects linked/nonregular files and linked docs directories.
   Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,

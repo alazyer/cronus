@@ -5,7 +5,14 @@ import { ProjectIntelReport } from '@cronus/repo-intel'
 import { VerificationReport } from '@cronus/self-verifier'
 import { GitDiffSnapshot, AcceptanceCriterionEvidence } from '@cronus/evidence'
 import { GitHookManager } from './git-hook.js'
-import { loadCronusConfig, saveCronusConfig, assertAutonomyLevel, AutonomyLevel, AUTONOMY_LEVELS } from './config.js'
+import {
+  loadCronusConfig,
+  saveCronusConfig,
+  assertAutonomyLevel,
+  AutonomyLevel,
+  AUTONOMY_LEVELS,
+  filterConfiguredProtectedPaths
+} from './config.js'
 import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
 import { CronusCiRunner } from './ci.js'
@@ -271,12 +278,17 @@ export class DeliveryPipeline {
    * Pre-flight Audit: Checks uncommitted git changes for protected files and leaked secrets.
    */
   async executeAudit(targetDir: string = process.cwd()): Promise<AuditResult> {
+    const { config } = loadCronusConfig(targetDir)
     const diff = await this.ctx.evidence.captureSnapshot(targetDir)
     const changedPaths = diff.files.map(f => f.path)
     const pathCheck = this.ctx.guard.filterFiles(changedPaths)
+    const blockedPaths = new Set([
+      ...pathCheck.blocked,
+      ...filterConfiguredProtectedPaths(changedPaths, config.protectedPaths)
+    ])
     const issues: string[] = []
 
-    for (const b of pathCheck.blocked) {
+    for (const b of blockedPaths) {
       issues.push(`Access to protected path detected in changed files: ${b}`)
     }
 

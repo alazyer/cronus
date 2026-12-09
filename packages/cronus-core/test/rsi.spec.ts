@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createCronusKernel } from '../src/kernel.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
+import { AdversarialReviewEngine } from '../src/adversarial-review.js'
+import { AutoRepairEngine } from '../src/auto-repair.js'
 import {
   RsiTriageEngine,
   RsiImproverEngine,
@@ -730,6 +732,136 @@ describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
         expect(result.proposal).not.toBeNull()
         expect(result.proposal?.target).toBe('prompt_spec')
         expect(result.proposal?.status).toBe('replay_passed')
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
+
+    it.each([
+      {
+        label: 'wildcard protectedPaths glob',
+        mutation: { guardRules: { protectedPaths: ['src/**/config.*'], blockedPatterns: [] } }
+      },
+      {
+        label: 'blockedPatterns content match',
+        mutation: { guardRules: { protectedPaths: ['deploy/secrets/**'], blockedPatterns: ['PUBLIC_APP_CONSTANT='] } }
+      }
+    ])('rejects guard_rule replay when $label falsely flags existing source files', async ({ mutation }) => {
+      const kernel = await createCronusKernel()
+      const replay = new RsiReplayEngine(kernel)
+      const tempDir = createTempWorkspace('replay-guard-fp')
+      try {
+        fs.mkdirSync(path.join(tempDir, 'src', 'nested'), { recursive: true })
+        fs.writeFileSync(
+          path.join(tempDir, 'src', 'nested', 'config.ts'),
+          'export const PUBLIC_APP_CONSTANT="safe"\n'
+        )
+        const proposal: RsiProposal = {
+          id: 'fp-guard',
+          version: 1,
+          title: 'Overbroad guard rule',
+          rationale: 'Test false positive',
+          target: 'guard_rule',
+          mutation,
+          evidenceRunIds: [],
+          status: 'draft',
+          createdAt: new Date().toISOString()
+        }
+
+        const res = await replay.verifyProposal(tempDir, proposal)
+        expect(res.passed).toBe(false)
+        expect(res.blockedExistingFiles).toContain('src/nested/config.ts')
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
+
+    it('enforces configured and RSI-evolved protectedPaths across audit, code review, and auto-repair', async () => {
+      const kernel = await createCronusKernel()
+      const pipeline = new DeliveryPipeline(kernel)
+      const reviewer = new AdversarialReviewEngine(kernel)
+      const repairEngine = new AutoRepairEngine(kernel)
+      const rsi = new RsiEvolutionEngine(kernel)
+      const tempDir = createTempWorkspace('enforced-protected-paths')
+
+      try {
+        const snapshot = {
+          branch: 'main',
+          commitSha: 'abc1234',
+          files: [
+            { path: 'config/production.json', status: 'modified' as const, insertions: 1, deletions: 0 },
+            { path: 'private/ledger.ts', status: 'modified' as const, insertions: 2, deletions: 1 }
+          ],
+          rawDiff: 'diff --git a/config/production.json b/config/production.json\n+{"port":8080}\n',
+          totalInsertions: 3,
+          totalDeletions: 1
+        }
+        vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue(snapshot)
+
+        // Before applying RSI guard_rule mutation, config.protectedPaths only has ['.env']
+        expect((await pipeline.executeAudit(tempDir)).safe).toBe(true)
+        expect((await reviewer.reviewCode(tempDir, snapshot)).passed).toBe(true)
+
+        // Apply RSI guard_rule proposal adding config/production.* and private/**
+        stageProposal(rsi, tempDir, 'protect-prod', {
+          guardRules: { protectedPaths: ['config/production.*', 'private/**'] }
+        })
+        rsi.applyProposal(tempDir, 'protect-prod')
+
+        const auditAfter = await pipeline.executeAudit(tempDir)
+        expect(auditAfter.safe).toBe(false)
+        expect(auditAfter.issues).toEqual([
+          'Access to protected path detected in changed files: config/production.json',
+          'Access to protected path detected in changed files: private/ledger.ts'
+        ])
+
+        const reviewAfter = await reviewer.reviewCode(tempDir, snapshot)
+        expect(reviewAfter.passed).toBe(false)
+        expect(reviewAfter.hasBlockers).toBe(true)
+        expect(reviewAfter.findings.filter(f => f.severity === 'blocker').map(f => f.file)).toEqual([
+          'config/production.json',
+          'private/ledger.ts'
+        ])
+
+        // AutoRepair must also refuse to patch files matching configured protectedPaths
+        fs.mkdirSync(path.join(tempDir, 'private'), { recursive: true })
+        fs.writeFileSync(path.join(tempDir, 'private', 'ledger.ts'), 'export const x = 1\n')
+        vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+          ok: false,
+          totalDurationMs: 5,
+          stages: { typecheck: { stage: 'typecheck', ok: false, exitCode: 1, stdout: '', stderr: 'err', durationMs: 5 } },
+          tsDiagnostics: [{ file: 'src/app.ts', line: 1, column: 1, code: 'TS1005', message: 'err', severity: 'error' }],
+          testFailures: [],
+          feedbackPrompt: 'Fix error',
+          summary: '1 TS error'
+        })
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValue(
+          'FILE: private/ledger.ts\n```typescript\nexport const x = 2\n```'
+        )
+        await expect(repairEngine.repair({ targetDir: tempDir, maxRetries: 1 })).rejects.toThrow(
+          /Access denied to protected file or path: "private\/ledger\.ts"/
+        )
+
+        // AutoRepair must also refuse to read a configured protectedPath as a diagnostic file
+        fs.mkdirSync(path.join(tempDir, 'config'), { recursive: true })
+        fs.writeFileSync(path.join(tempDir, 'config', 'production.json'), '{"secret":1}\n')
+        vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+          ok: false,
+          totalDurationMs: 5,
+          stages: { typecheck: { stage: 'typecheck', ok: false, exitCode: 1, stdout: '', stderr: 'err', durationMs: 5 } },
+          tsDiagnostics: [{ file: 'config/production.json', line: 1, column: 1, code: 'TS1005', message: 'err', severity: 'error' }],
+          testFailures: [],
+          feedbackPrompt: 'Fix error',
+          summary: '1 TS error'
+        })
+        await expect(repairEngine.repair({ targetDir: tempDir, maxRetries: 1 })).rejects.toThrow(
+          /Access denied to protected file or path: "config\/production\.json"/
+        )
+
+        // Rolling back RSI revision restores previous protectedPaths behavior
+        rsi.rollback(tempDir)
+        expect((await pipeline.executeAudit(tempDir)).safe).toBe(true)
+        expect((await reviewer.reviewCode(tempDir, snapshot)).passed).toBe(true)
       } finally {
         fs.rmSync(tempDir, { recursive: true, force: true })
       }
