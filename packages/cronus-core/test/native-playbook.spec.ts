@@ -216,6 +216,39 @@ it('accepts genuine native plan sections following invalid backtick fence info',
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
 })
 
+it('publishes a custom C# section without accepting a different title', () => {
+  const f = fixture()
+  fs.writeFileSync(path.join(f.root, 'cronus.playbooks.json'), JSON.stringify({
+    schemaVersion: 1,
+    playbooks: {
+      csharp: {
+        title: 'C# Implementation',
+        summary: 'Bounded C# migration.',
+        minLevel: 'L1',
+        requiredPlanSections: ['Implementation in C#'],
+        stages: { understand: [], plan: [], implement: [], verify: [], review: [], finalize: [] },
+        stopRules: ['Keep changes within scope.'],
+        reviewFocus: []
+      }
+    }
+  }))
+  enablePlaybook(f.root, 'csharp')
+  const initial = f.start()
+  const ready = activateDelivery(f.delivery)
+  const runDir = path.join(f.root, '.cronus-evidence/runs', ready.runId)
+  const stateFile = path.join(runDir, 'state.json')
+  const before = fs.readFileSync(stateFile, 'utf8')
+  const entries = fs.readdirSync(runDir, { recursive: true }).sort()
+  expect(() => f.submitPlan('## Implementation in C\nMigration detail.', 'wrong-title')).toThrow('Implementation in C#')
+  expect(fs.readFileSync(stateFile, 'utf8')).toBe(before)
+  expect(fs.readdirSync(runDir, { recursive: true }).sort()).toEqual(entries)
+
+  const planned = f.submitPlan('## Implementation in C#\nMigration detail.', 'csharp-plan')
+  expect(planned.stage).toBe('plan')
+  expect(planned.playbook!.digest).toBe(initial.playbook!.digest)
+  expect(planned.plan?.playbookDigest).toBe(initial.playbook!.digest)
+})
+
 it.each(['\u00a0', '\u000b'])('rejects invalid native heading separator %j without publishing a plan', separator => {
   const f = fixture({ playbookId: 'bug-fix' })
   f.start()

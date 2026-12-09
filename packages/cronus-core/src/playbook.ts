@@ -551,10 +551,13 @@ export function checkPlanSections(content: string, requiredSections: readonly st
       if (currentHeading && trimmed.length > 0) populated.add(currentHeading)
       continue
     }
-    const headingMatch = /^ {0,3}(#{1,6})[ \t]\s*(.+?)\s*#*\s*$/.exec(rawLine)
+    // Preserve the match grammar, but validate closing hashes before trimming.
+    const headingMatch = /^ {0,3}(#{1,6})[ \t](\s*.+?\s*#*\s*)$/.exec(rawLine)
     if (headingMatch) {
       const level = headingMatch[1]!.length
-      currentHeading = level === 2 || level === 3 ? normalizeHeading(headingMatch[2]!) : undefined
+      currentHeading = level === 2 || level === 3
+        ? normalizeHeading(headingMatch[2]!.replace(/(?:^|[ \t])#+[ \t]*$/, ''))
+        : undefined
       continue
     }
     if (currentHeading && trimmed.length > 0) {

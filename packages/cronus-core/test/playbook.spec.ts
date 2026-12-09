@@ -209,6 +209,52 @@ it('preserves valid fence info and active-fence closing boundaries', () => {
   expect(checkPlanSections('## Root Cause\n```lang`info', required)).toEqual([])
 })
 
+it.each(['C#', 'Implementation in C#'])('preserves literal hash suffix in heading %s', title => {
+  for (const hashes of ['##', '###']) {
+    expect(checkPlanSections(hashes + ' ' + title + '\nMigration detail.', [title])).toEqual([])
+  }
+})
+
+it('bounds heading validation with a long hash-free ASCII whitespace tail', () => {
+  const script = [
+    `import { checkPlanSections } from ${JSON.stringify(new URL('../dist/playbook.js', import.meta.url).href)}`,
+    "console.log(JSON.stringify(checkPlanSections('## Root Cause' + ' \\t'.repeat(131072) + '\\nBody.', ['Root Cause'])))"
+  ].join('\n')
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 2000
+  })
+  expect(result.error).toBeUndefined()
+  expect(result.status).toBe(0)
+  expect(JSON.parse(result.stdout)).toEqual([])
+})
+
+it.each(['#', '###', '\u00a0#', '\u2003##', ' #\u00a0', ' #\u2028'])('keeps non-closing hash suffix %j in section names', suffix => {
+  const title = 'Root Cause' + suffix
+  const content = '## ' + title + '\nObserved cause.'
+  expect(checkPlanSections(content, ['Root Cause'])).toEqual(['Root Cause'])
+  expect(checkPlanSections(content, [title])).toEqual([])
+})
+
+it('preserves ASCII closing hashes and Unicode trailing title whitespace', () => {
+  const required = ['Root Cause']
+  for (const separator of [' ', '\t', ' \t', '\t ']) {
+    for (const marker of ['#', '###']) {
+      const content = '### Root Cause' + separator + marker + ' \t\nObserved cause.'
+      expect(checkPlanSections(content, required)).toEqual([])
+    }
+  }
+  expect(checkPlanSections('## Root Cause \u2029\nObserved cause.', required)).toEqual([])
+  expect(checkPlanSections('## Root Cause\n### Other\u2028#\nOther body.', required)).toEqual(required)
+})
+
+it('distinguishes empty closing hashes from Unicode-prefixed literal hash titles', () => {
+  for (const marker of ['#', '###']) {
+    expect(checkPlanSections('## ' + marker + '\nBody.', [marker])).toEqual([marker])
+    expect(checkPlanSections('## \u00a0' + marker + '\nBody.', [marker])).toEqual([])
+  }
+})
+
 it.each(['\u00a0', '\u000b', '\u000c', '\u2003'])('ignores invalid ATX heading separators %j', separator => {
   const required = ['Root Cause']
   const realPlan = '## Root Cause\nObserved cause.'

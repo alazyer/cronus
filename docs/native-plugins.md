@@ -300,6 +300,8 @@ snapshot and enforce three runtime invariants in the host-neutral kernel:
    most three leading ASCII spaces; four-space or tab-indented markers are
    body text, not section headings or fence delimiters.
    Section text must follow the opening hashes after an ASCII space or tab.
+   Optional closing hashes need an ASCII space or tab before them and only ASCII
+   spaces or tabs after them; unseparated suffixes such as `C#` remain title text.
    Top-level HTML comment blocks do not form section or fence delimiters.
    This structural check preserves non-empty source-body counting; it is not a full HTML parser.
 3. **`maxConsecutiveVerifyFailures`**: Consecutive failed verification waves
