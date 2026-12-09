@@ -114,14 +114,24 @@ export class WorkspaceStatusInspector {
       const safeWriterDir = resolveSafeDirectory(path.join(resolvedTarget, '.cronus-evidence', 'control', 'writer'), false)
       const ownerFile = path.join(safeWriterDir, 'owner.json')
       const stat = fs.lstatSync(ownerFile, { throwIfNoEntry: false })
-      if (stat && stat.isFile() && stat.size <= 64 * 1024) {
-        const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf-8'))
-        if (owner && !owner.released && typeof owner.runId === 'string') {
+      if (stat) {
+        const { text } = readSafeCatalog(safeWriterDir, 'owner.json', 64 * 1024, message => {
+          throw new Error(message)
+        })
+        const owner: unknown = JSON.parse(text)
+        if (!owner || typeof owner !== 'object' || Array.isArray(owner)
+          || !('runId' in owner) || typeof owner.runId !== 'string'
+          || ('released' in owner && typeof owner.released !== 'boolean')) {
+          throw new Error('Invalid owner metadata')
+        }
+        if (!('released' in owner) || !owner.released) {
           activeRunId = owner.runId
         }
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+        throw new Error('[Cronus Status] Cannot inspect owner.json')
+      }
     }
 
     return {

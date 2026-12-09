@@ -1150,6 +1150,95 @@ export function getRoute() { return 200; }
       return new WorkspaceStatusInspector(kernel).inspect(dir)
     }
 
+    it('preserves missing and exact-limit Unicode owner reads without creating metadata', async () => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-owner-')))
+      const folder = path.join(dir, '.cronus-evidence', 'control', 'writer')
+      try {
+        fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: 'proof' }))
+        expect((await inspect(dir)).activeRunId).toBeUndefined()
+        expect(fs.existsSync(folder)).toBe(false)
+        fs.mkdirSync(folder, { recursive: true })
+        expect((await inspect(dir)).activeRunId).toBeUndefined()
+        const filename = path.join(folder, 'owner.json')
+        const runId = '\u9a8c\u8bc1-\ufffd-\u{1f680}'
+        for (const released of [undefined, false, true]) {
+          const json = JSON.stringify({ runId, released })
+          const content = json + ' '.repeat(64 * 1024 - Buffer.byteLength(json))
+          fs.writeFileSync(filename, content)
+          expect((await inspect(dir)).activeRunId).toBe(released ? undefined : runId)
+          expect(fs.readFileSync(filename, 'utf8')).toBe(content)
+        }
+        expect(fs.existsSync(path.join(dir, 'proof'))).toBe(false)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['malformed', 'non-object', 'missing-id', 'released-type', 'utf8', 'symlink', 'directory', 'oversized'])(
+      'rejects %s owner metadata instead of reporting no active run',
+      async kind => {
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-owner-')))
+        const folder = path.join(dir, '.cronus-evidence', 'control', 'writer')
+        fs.mkdirSync(folder, { recursive: true })
+        const filename = path.join(folder, 'owner.json')
+        const peer = path.join(dir, 'peer.json')
+        const json = '{"runId":"run-active","released":false}'
+        try {
+          if (kind === 'symlink') {
+            fs.writeFileSync(peer, json)
+            fs.symlinkSync(peer, filename)
+          } else if (kind === 'directory') fs.mkdirSync(filename)
+          else if (kind === 'utf8') fs.writeFileSync(filename, Buffer.concat([
+            Buffer.from('{"runId":"'), Buffer.from([0xff]), Buffer.from('","released":false}')
+          ]))
+          else fs.writeFileSync(filename, kind === 'malformed' ? 'PRIVATE_INVALID_OWNER_JSON'
+            : kind === 'non-object' ? '[]'
+            : kind === 'missing-id' ? '{"released":false}'
+            : kind === 'released-type' ? '{"runId":"run-active","released":"false"}'
+            : json + ' '.repeat(64 * 1024))
+          const before = kind === 'directory' ? undefined : fs.readFileSync(filename)
+          await expect(inspect(dir)).rejects.toThrow('[Cronus Status] Cannot inspect owner.json')
+          if (before) expect(fs.readFileSync(filename)).toEqual(before)
+          if (kind === 'symlink') expect(fs.readFileSync(peer, 'utf8')).toBe(json)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    )
+
+    it.each(['symlink', 'growth', 'removal'])('rejects post-stat %s owner changes', async kind => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-owner-')))
+      const folder = path.join(dir, '.cronus-evidence', 'control', 'writer')
+      fs.mkdirSync(folder, { recursive: true })
+      const filename = path.join(folder, 'owner.json')
+      const json = '{"runId":"run-active","released":false}'
+      fs.writeFileSync(filename, json)
+      const peer = path.join(dir, 'peer.json')
+      fs.writeFileSync(peer, json)
+      const lstat = fs.lstatSync
+      let changed = false
+      vi.spyOn(fs, 'lstatSync').mockImplementation((...args: Parameters<typeof fs.lstatSync>) => {
+        const stat = lstat(...args)
+        if (args[0] === filename && !changed) {
+          changed = true
+          if (kind === 'symlink') {
+            fs.unlinkSync(filename)
+            fs.symlinkSync(peer, filename)
+          } else if (kind === 'growth') fs.writeFileSync(filename, json + ' '.repeat(64 * 1024))
+          else fs.unlinkSync(filename)
+        }
+        return stat
+      })
+      try {
+        await expect(inspect(dir)).rejects.toThrow('[Cronus Status] Cannot inspect owner.json')
+        expect(changed).toBe(true)
+        expect(fs.readFileSync(peer, 'utf8')).toBe(json)
+      } finally {
+        vi.restoreAllMocks()
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
     it('preserves missing and exact-limit Unicode decision-card counts in configured directories', async () => {
       const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-cards-')))
       try {

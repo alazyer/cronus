@@ -267,6 +267,8 @@ plugin capabilities or evidence of remote delivery actions:
 * **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval. Halted or failed delivery runs atomically persist redacted `decision-cards.json` (`0600`) and revoke stale `DELIVERY_SIGNOFF.md` / `PR_READY.md` artifacts; completed runs clear pending decision cards and publish redacted `PR_READY.md` / `spec-contract.json` (`0600`) only when authorized by the active autonomy level.
   Legacy `cronus status` counts a regular, no-follow UTF-8 JSON array capped at
   256 KiB; missing metadata means zero, but unreadable or invalid metadata fails explicitly.
+  Active-run reporting similarly reads regular, no-follow UTF-8 `owner.json` capped at
+  64 KiB: an object with string `runId` and optional boolean `released`. Missing means no active run; invalid or unreadable metadata fails explicitly.
 
 ---
 
