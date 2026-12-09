@@ -298,6 +298,8 @@ snapshot and enforce three runtime invariants in the host-neutral kernel:
    as long as the opening delimiter. Headings and fence delimiters allow at
    most three leading ASCII spaces; four-space or tab-indented markers are
    body text, not section headings or fence delimiters.
+   Top-level HTML comment blocks do not form section or fence delimiters.
+   This structural check preserves non-empty source-body counting; it is not a full HTML parser.
 3. **`maxConsecutiveVerifyFailures`**: Consecutive failed verification waves
    (one increment per failed wave, not per individual check) halt the run back
    to `plan`, clearing the previous plan until the agent submits a revised

@@ -521,11 +521,17 @@ export function checkPlanSections(content: string, requiredSections: readonly st
   const lines = content.replace(/\r\n/g, '\n').split('\n')
   const populated = new Set<string>()
   let inFence = false
+  let inComment = false
   let fenceMarker = ''
   let currentHeading: string | undefined
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim()
+    if (inComment || (!inFence && /^ {0,3}<!--/.test(rawLine))) {
+      inComment = !rawLine.includes('-->')
+      if (currentHeading && trimmed.length > 0) populated.add(currentHeading)
+      continue
+    }
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine)
     if (fenceMatch) {
       const marker = fenceMatch[1]!

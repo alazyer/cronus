@@ -177,6 +177,31 @@ it('enforces requiredPlanSections with PLAN_INCOMPLETE and names missing section
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
 })
 
+it('rejects comment-contained sections before publishing a native plan', () => {
+  const f = fixture({ playbookId: 'bug-fix' })
+  f.start()
+  const ready = activateDelivery(f.delivery)
+  const runDir = path.join(f.root, '.cronus-evidence/runs', ready.runId)
+  const stateFile = path.join(runDir, 'state.json')
+  const before = fs.readFileSync(stateFile, 'utf8')
+  const entries = fs.readdirSync(runDir, { recursive: true }).sort()
+  const commented = ['<!--', VALID_BUG_FIX_PLAN, '-->'].join('\n')
+  let thrown: unknown
+  try {
+    f.submitPlan(commented, 'comment-plan')
+  } catch (error) {
+    thrown = error
+  }
+  expect(thrown).toBeInstanceOf(NativeDeliveryError)
+  expect(thrown).toMatchObject({ code: 'PLAN_INCOMPLETE' })
+  expect(fs.readFileSync(stateFile, 'utf8')).toBe(before)
+  expect(fs.readdirSync(runDir, { recursive: true }).sort()).toEqual(entries)
+
+  const planned = f.submitPlan([commented, VALID_BUG_FIX_PLAN].join('\n'), 'real-plan')
+  expect(planned.stage).toBe('plan')
+  expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
+})
+
 it.each(['`', '~'])('rejects a shorter %s fence before publishing a native plan', marker => {
   const f = fixture({ playbookId: 'bug-fix' })
   f.start()

@@ -159,6 +159,33 @@ it('checks required Markdown plan sections while ignoring fenced code blocks and
   ])
 })
 
+it.each([0, 1, 2, 3])('ignores comment-contained plan headings with %i leading spaces', spaces => {
+  const required = ['Root Cause', 'Fix Plan']
+  const realPlan = '## Root Cause\nObserved cause.\n## Fix Plan\nMinimal fix.'
+  const opener = ' '.repeat(spaces) + '<!--'
+  const commented = [opener, realPlan, '-->'].join('\n')
+  expect(checkPlanSections(commented, required)).toEqual(required)
+  expect(checkPlanSections([opener, realPlan].join('\n'), required)).toEqual(required)
+  expect(checkPlanSections([opener, '-- >', realPlan].join('\n'), required)).toEqual(required)
+  expect(checkPlanSections([commented, realPlan].join('\n'), required)).toEqual([])
+})
+
+it.each(['`', '~'])('keeps comment-contained %s fences from hiding genuine plan headings', marker => {
+  const realPlan = '## Root Cause\nObserved cause.'
+  const commentedFence = ['<!--', marker.repeat(4) + 'md', '-->', realPlan].join('\r\n')
+  expect(checkPlanSections(commentedFence, ['Root Cause'])).toEqual([])
+})
+
+it('preserves literal comment tokens and source-body counting outside comment delimiters', () => {
+  const realPlan = '## Root Cause\nObserved cause.'
+  for (const prefix of ['    <!--', '\t<!--', '\\<!--', 'Paragraph <!--', '<!-- note -->']) {
+    expect(checkPlanSections([prefix, realPlan].join('\n'), ['Root Cause'])).toEqual([])
+  }
+  expect(checkPlanSections(['```md', '<!--', '```', realPlan].join('\n'), ['Root Cause'])).toEqual([])
+  expect(checkPlanSections('## Root Cause\n<!-- source note -->', ['Root Cause'])).toEqual([])
+  expect(checkPlanSections('## Root Cause\n`<!--`', ['Root Cause'])).toEqual([])
+})
+
 it.each(['`', '~'])('keeps headings fenced after a shorter %s closing delimiter', marker => {
   const required = ['Root Cause', 'Fix Plan']
   const realPlan = '## Root Cause\nObserved cause.\n## Fix Plan\nMinimal fix.'
