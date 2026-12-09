@@ -13,7 +13,7 @@ describe('Cronus Copilot CLI Plugin Package', () => {
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
     expect(manifest.name).toBe('cronus')
-    expect(manifest.version).toBe('0.2.1')
+    expect(manifest.version).toBe('0.2.2')
     expect(manifest.engines?.copilot).toBeDefined()
     expect(manifest.skills).toEqual(['./skills/cronus', './skills/cronus-rsi'])
     expect(manifest.agents).toEqual([

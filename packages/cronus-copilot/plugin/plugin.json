@@ -1,6 +1,6 @@
 {
   "name": "cronus",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Cronus Full-Chain SDLC Delivery & Engineering-Grade RSI Self-Evolution Governance Plugin for GitHub Copilot CLI",
   "keywords": [
     "sdlc",
