@@ -203,6 +203,10 @@ plugin capabilities or evidence of remote delivery actions:
 
 * **RSI Evolution Engine (`RsiEvolutionEngine`):** Engineering-grade closed loop (Triage -> Improver -> Holdout Replay -> Decision Card -> Rollback) that turns historical repair churn and review blockers into fortified Guard rules and prompt specifications without breaking baseline tests.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
+  Requirement discovery rejects linked/nonregular files and linked docs directories.
+  Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,
+  and 4096 entries under `docs` (including non-spec assets). Unsafe or oversized
+  inputs fail explicitly rather than reporting freshness.
 * **Legacy Review Engine (`AdversarialReviewEngine`):** Heuristic plan/changed-scope checks across requirement, correctness and security dimensions. Its class name is not an independent-review guarantee.
 * **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval.
 

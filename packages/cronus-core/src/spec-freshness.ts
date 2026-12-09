@@ -1,7 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { resolveSafeDirectory } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
+
+const MAX_SPEC_FILE_BYTES = 2 * 1024 * 1024
+const MAX_SPEC_TOTAL_BYTES = 16 * 1024 * 1024
+const MAX_DOCS_ENTRIES = 4096
 
 export interface SpecFingerprint {
   timestamp: string
@@ -43,35 +48,72 @@ export class SpecFreshnessEngine {
     const found: string[] = []
     for (const rel of candidates) {
       const full = path.join(targetDir, rel)
-      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false })
+      if (stat) {
+        if (!stat.isFile()) throw new Error(`[Cronus Spec Freshness] Required input must be a regular non-symlink file: ${rel}`)
         found.push(rel)
       }
     }
 
     const docsDir = path.join(targetDir, 'docs')
-    if (fs.existsSync(docsDir) && fs.statSync(docsDir).isDirectory()) {
-      const visit = (dir: string): void => {
-        for (const entry of fs.readdirSync(path.join(targetDir, dir), { withFileTypes: true })) {
-          const rel = path.join(dir, entry.name)
-          if (entry.isDirectory()) visit(rel)
-          else if (entry.name.endsWith('.md') || entry.name.endsWith('.txt')) found.push(rel)
+    const docsStat = fs.lstatSync(docsDir, { throwIfNoEntry: false })
+    if (docsStat) {
+      if (!docsStat.isDirectory()) throw new Error('[Cronus Spec Freshness] docs must be a non-symlink directory')
+      const pending = ['docs']
+      let entries = 0
+      while (pending.length > 0) {
+        const relativeDir = pending.pop()!
+        const dir = fs.opendirSync(resolveSafeDirectory(path.join(targetDir, relativeDir) + path.sep))
+        try {
+          for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+            if (++entries > MAX_DOCS_ENTRIES) throw new Error(`[Cronus Spec Freshness] Exceeds ${MAX_DOCS_ENTRIES} docs entry limit`)
+            const rel = path.join(relativeDir, entry.name)
+            if (entry.isSymbolicLink()) throw new Error(`[Cronus Spec Freshness] Symlinked docs inputs are unsupported: ${rel}`)
+            if (entry.isDirectory()) pending.push(rel)
+            else if (entry.name.endsWith('.md') || entry.name.endsWith('.txt')) {
+              if (!entry.isFile()) throw new Error(`[Cronus Spec Freshness] Required input must be a regular file: ${rel}`)
+              found.push(rel)
+            }
+          }
+        } finally {
+          dir.closeSync()
         }
       }
-      visit('docs')
     }
 
-    return found
+    return found.sort()
   }
 
   /**
    * Computes sha256 checksum of a file.
    */
-  private hashFile(filePath: string): string {
+  private hashFile(filePath: string, budget: { bytes: number }): string {
+    let fd: number | undefined
     try {
-      const content = fs.readFileSync(filePath)
-      return crypto.createHash('sha256').update(content).digest('hex')
+      resolveSafeDirectory(path.dirname(filePath) + path.sep)
+      if (!fs.lstatSync(filePath).isFile()) throw new Error('Required input must be a regular non-symlink file')
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile()) throw new Error('Required input must be a regular file')
+      if (stat.size > MAX_SPEC_FILE_BYTES) throw new Error(`Required input exceeds ${MAX_SPEC_FILE_BYTES} bytes limit`)
+      if (budget.bytes + stat.size > MAX_SPEC_TOTAL_BYTES) throw new Error(`Exceeds ${MAX_SPEC_TOTAL_BYTES} total input bytes limit`)
+      const hash = crypto.createHash('sha256')
+      const buffer = Buffer.alloc(64 * 1024)
+      let bytes = 0
+      for (;;) {
+        const read = fs.readSync(fd, buffer, 0, buffer.length, null)
+        if (read === 0) break
+        bytes += read
+        budget.bytes += read
+        if (bytes > MAX_SPEC_FILE_BYTES) throw new Error(`Required input exceeds ${MAX_SPEC_FILE_BYTES} bytes limit`)
+        if (budget.bytes > MAX_SPEC_TOTAL_BYTES) throw new Error(`Exceeds ${MAX_SPEC_TOTAL_BYTES} total input bytes limit`)
+        hash.update(buffer.subarray(0, read))
+      }
+      return hash.digest('hex')
     } catch (err) {
       throw new Error(`[Cronus Spec Freshness] Cannot read required input ${filePath}: ${String(err)}`, { cause: err })
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
     }
   }
 
@@ -96,12 +138,18 @@ export class SpecFreshnessEngine {
   }
 
   private computeFingerprint(targetDir: string, goal: string): SpecFingerprint {
+    if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) {
+      throw new Error('[Cronus Spec Freshness] Target directory must be a non-empty path')
+    }
     const resolvedDir = path.resolve(targetDir)
+    // The trailing separator preserves spaces in directory names through the helper's trim.
+    resolveSafeDirectory(resolvedDir + path.sep)
     const specFiles = this.findCandidateSpecFiles(resolvedDir)
     const specFilesHash: Record<string, string> = {}
+    const budget = { bytes: 0 }
 
     for (const rel of specFiles) {
-      specFilesHash[rel] = this.hashFile(path.join(resolvedDir, rel))
+      specFilesHash[rel] = this.hashFile(path.join(resolvedDir, rel), budget)
     }
 
     const intel = this.ctx.intel.scanDirectory(resolvedDir)
