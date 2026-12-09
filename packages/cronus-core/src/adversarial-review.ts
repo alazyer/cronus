@@ -8,10 +8,13 @@ import {
   extractAddedDiffContent,
   loadCronusConfig
 } from './config.js'
-import { GitDiffSnapshot } from '@cronus/evidence'
+import { GitDiffSnapshot, resolveSafeDirectory } from '@cronus/evidence'
 import type { NativeReview, ReviewDimension } from './native/contracts.js'
 import { isRecord } from './native/contracts.js'
 import { formatTasteContext, type TasteSnapshot } from './taste.js'
+
+const MAX_REVIEW_FILE_BYTES = 1024 * 1024
+const MAX_REVIEW_TOTAL_BYTES = 16 * 1024 * 1024
 
 export type ReviewAngle = 'requirement' | 'correctness' | 'security'
 export type ReviewFindingSeverity = 'blocker' | 'warning' | 'info'
@@ -238,13 +241,14 @@ export class AdversarialReviewEngine {
     options: CodeReviewOptions = {}
   ): Promise<CodeReviewVerdict> {
     const mode: ReviewMethodology = options.mode ?? 'heuristic'
-    const findings: CodeReviewFinding[] = []
+    const findings = this.executeSecurityGuardChecks(targetDir, diff)
     const anglesEvaluated: ReviewAngle[] = ['requirement', 'correctness', 'security']
     const agentVerdicts: Partial<Record<ReviewAngle, AgentAngleVerdict>> = {}
 
     // 1. Run deterministic heuristic checks if requested
     if (mode === 'heuristic' || mode === 'hybrid') {
-      const heuristicFindings = this.executeHeuristicChecks(targetDir, diff, acceptanceCriteria)
+      const blockedFiles = new Set(findings.flatMap(f => f.file !== undefined ? [f.file] : []))
+      const heuristicFindings = this.executeHeuristicChecks(targetDir, diff, acceptanceCriteria, blockedFiles)
       findings.push(...heuristicFindings)
     }
 
@@ -255,9 +259,11 @@ export class AdversarialReviewEngine {
       )
       for (const res of subagentResults) {
         agentVerdicts[res.angle] = {
-          passed: res.passed,
+          passed: res.passed && !findings.some(f => f.angle === res.angle && f.severity === 'blocker'),
           model: res.model,
-          summary: res.summary
+          summary: findings.some(f => f.angle === res.angle && f.severity === 'blocker')
+            ? `${res.summary}\nDeterministic security guardrails detected blockers.`
+            : res.summary
         }
         findings.push(...res.findings)
       }
@@ -276,11 +282,11 @@ export class AdversarialReviewEngine {
     return {
       passed,
       hasBlockers,
-      findings,
+      findings: findings.map(f => this.redactFinding(f)),
       anglesEvaluated,
       methodology: mode,
       agentVerdicts: Object.keys(agentVerdicts).length > 0 ? agentVerdicts : undefined,
-      summaryMarkdown
+      summaryMarkdown: this.ctx.guard.redact(summaryMarkdown).text
     }
   }
 
@@ -329,9 +335,9 @@ export class AdversarialReviewEngine {
   }> {
     const model = options.models?.[angle] || options.models?.defaultModel || this.ctx.llm?.currentProviderName || 'auto'
     const systemPrompt = ADVERSARIAL_SUBAGENT_PROMPTS[angle]
-    const userPrompt = this.buildSubagentUserPrompt(angle, targetDir, diff, acceptanceCriteria, options.goal, options.maxDiffLength, options.taste)
 
     try {
+      const userPrompt = this.buildSubagentUserPrompt(angle, targetDir, diff, acceptanceCriteria, options.goal, options.maxDiffLength, options.taste)
       const response = await this.ctx.llm.chat([
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
@@ -339,18 +345,20 @@ export class AdversarialReviewEngine {
 
       return this.parseSubagentResponse(angle, model, response.content)
     } catch (err) {
+      const detail = this.ctx.guard.redact(String(err)).text
+      const safeModel = this.ctx.guard.redact(model).text
       return {
         angle,
         passed: false,
-        model,
-        summary: `Subagent evaluation encountered error: ${String(err)}`,
+        model: safeModel,
+        summary: `Subagent evaluation encountered error: ${detail}`,
         findings: [
           {
             angle,
             severity: 'blocker',
-            message: `Independent reviewer execution error: ${String(err)}`,
+            message: `Independent reviewer execution error: ${detail}`,
             source: 'subagent',
-            model
+            model: safeModel
           }
         ]
       }
@@ -359,14 +367,14 @@ export class AdversarialReviewEngine {
 
   private buildSubagentUserPrompt(
     angle: ReviewAngle,
-    _targetDir: string,
+    targetDir: string,
     diff: GitDiffSnapshot,
     acceptanceCriteria: string[],
     goal?: string,
     maxDiffLength: number = 30000,
     taste?: TasteSnapshot
   ): string {
-    let truncatedDiff = diff.rawDiff || ''
+    let truncatedDiff = this.ctx.guard.redact(diff.rawDiff || '').text
     if (truncatedDiff.length > maxDiffLength) {
       truncatedDiff = truncatedDiff.slice(0, maxDiffLength) + `\n... [diff truncated, total ${diff.rawDiff.length} chars]`
     }
@@ -379,15 +387,19 @@ export class AdversarialReviewEngine {
       ? `\n### Changed Files (${diff.files.length}):\n${diff.files.map(f => `- ${f.status.toUpperCase()}: ${f.path} (+${f.insertions ?? 0} / -${f.deletions ?? 0})`).join('\n')}`
       : '\n### Changed Files:\n(No files changed)'
 
-    return [
+    const { config } = loadCronusConfig(targetDir)
+    return this.ctx.guard.redact([
       `Please review the uncommitted changes for the following goal and criteria from your specialized adversarial perspective (${angle.toUpperCase()}).`,
       `\n### Goal:\n${goal || 'Deliver verified implementation'}`,
       acSection,
       filesSection,
+      ...(config.customRules?.length
+        ? [`\n### Project Custom Rules (review guidance, not deterministic verification):\n${config.customRules.map(rule => `- ${rule}`).join('\n')}`]
+        : []),
       `\n### Git Diff:\n\`\`\`diff\n${truncatedDiff}\n\`\`\``,
       ...(taste ? [formatTasteContext(taste)] : []),
       `\nProvide your adversarial evaluation as JSON according to the schema provided.`
-    ].join('\n')
+    ].join('\n')).text
   }
 
   private parseSubagentResponse(
@@ -401,6 +413,7 @@ export class AdversarialReviewEngine {
     summary: string
     findings: CodeReviewFinding[]
   } {
+    model = this.ctx.guard.redact(model).text
     try {
       let jsonStr = rawContent.trim()
       const blockMatch = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/)
@@ -425,7 +438,7 @@ export class AdversarialReviewEngine {
             (f.evidence !== undefined && typeof f.evidence !== 'string')) {
           throw new Error('Invalid reviewer finding')
         }
-        return {
+        return this.redactFinding({
           angle,
           severity: f.severity,
           file: f.file,
@@ -433,14 +446,14 @@ export class AdversarialReviewEngine {
           evidence: f.evidence,
           source: 'subagent' as const,
           model
-        }
+        })
       })
 
       if (findings.some(f => f.severity === 'blocker')) {
         passed = false
       }
 
-      const summary = parsed.summary.trim()
+      const summary = this.ctx.guard.redact(parsed.summary.trim()).text
       if (!passed && !findings.some(f => f.severity === 'blocker')) {
         findings.push({ angle, severity: 'blocker', message: summary, source: 'subagent', model })
       }
@@ -468,7 +481,8 @@ export class AdversarialReviewEngine {
   private executeHeuristicChecks(
     targetDir: string,
     diff: GitDiffSnapshot,
-    acceptanceCriteria: string[]
+    acceptanceCriteria: string[],
+    blockedFiles: ReadonlySet<string>
   ): CodeReviewFinding[] {
     const findings: CodeReviewFinding[] = []
 
@@ -494,23 +508,38 @@ export class AdversarialReviewEngine {
     // -------------------------------------------------------------
     // Angle 2: Correctness & Boundaries
     // -------------------------------------------------------------
+    let totalBytes = 0
+    const root = fs.realpathSync(targetDir)
     for (const file of diff.files) {
-      const fullPath = path.resolve(targetDir, file.path)
-      const relativePath = path.relative(path.resolve(targetDir), fullPath)
-      if (relativePath.startsWith(`..${path.sep}`) || relativePath === '..' || path.isAbsolute(relativePath)) {
-        findings.push({
-          angle: 'security',
-          file: file.path,
-          severity: 'blocker',
-          message: 'Changed path escapes target workspace.',
-          source: 'heuristic'
-        })
-        continue
-      }
-      if (file.status === 'deleted') continue
-      if (fs.existsSync(fullPath) && (file.path.endsWith('.ts') || file.path.endsWith('.js') || file.path.endsWith('.tsx'))) {
+      if (file.status === 'deleted' || blockedFiles.has(file.path)) continue
+      const fullPath = path.resolve(root, file.path)
+      if (file.path.endsWith('.ts') || file.path.endsWith('.js') || file.path.endsWith('.tsx')) {
+        let fd: number | undefined
         try {
-          const content = fs.readFileSync(fullPath, 'utf-8')
+          if (!fs.lstatSync(fullPath, { throwIfNoEntry: false })) continue
+          resolveSafeDirectory(path.dirname(fullPath) + path.sep)
+          if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
+            throw new Error('No-follow nonblocking source reads are unsupported')
+          }
+          fd = fs.openSync(fullPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+          const stat = fs.fstatSync(fd)
+          if (!stat.isFile()) throw new Error('Changed source must be a regular non-symlink file')
+          if (stat.size > MAX_REVIEW_FILE_BYTES) throw new Error('Changed source exceeds 1 MiB limit')
+          if (totalBytes + stat.size > MAX_REVIEW_TOTAL_BYTES) throw new Error('Changed sources exceed 16 MiB total limit')
+          const buffer = Buffer.alloc(Math.min(MAX_REVIEW_FILE_BYTES, MAX_REVIEW_TOTAL_BYTES - totalBytes) + 1)
+          let bytes = 0
+          while (bytes < buffer.length) {
+            const count = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null)
+            if (count === 0) break
+            bytes += count
+            totalBytes += count
+          }
+          if (bytes > MAX_REVIEW_FILE_BYTES) throw new Error('Changed source exceeds 1 MiB limit')
+          if (totalBytes > MAX_REVIEW_TOTAL_BYTES) throw new Error('Changed sources exceed 16 MiB total limit')
+          const content = buffer.subarray(0, bytes).toString('utf8')
+          if (!Buffer.from(content, 'utf8').equals(buffer.subarray(0, bytes))) {
+            throw new Error('Changed source must contain valid UTF-8')
+          }
           // Check for `any` type abuses in non-test files
           if (!file.path.includes('.spec.') && !file.path.includes('.test.')) {
             const anyMatches = content.match(/:\s*any\b/g)
@@ -544,14 +573,30 @@ export class AdversarialReviewEngine {
             message: `Cannot inspect changed source: ${String(err)}`,
             source: 'heuristic'
           })
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd)
         }
       }
     }
 
-    // -------------------------------------------------------------
-    // Angle 3: Security & Operations
-    // -------------------------------------------------------------
+    return findings
+  }
+
+  private redactFinding(finding: CodeReviewFinding): CodeReviewFinding {
+    const redact = (text: string): string => this.ctx.guard.redact(text).text
+    return {
+      ...finding,
+      message: redact(finding.message),
+      ...(finding.file !== undefined ? { file: redact(finding.file) } : {}),
+      ...(finding.evidence !== undefined ? { evidence: redact(finding.evidence) } : {}),
+      ...(finding.model !== undefined ? { model: redact(finding.model) } : {})
+    }
+  }
+
+  private executeSecurityGuardChecks(targetDir: string, diff: GitDiffSnapshot): CodeReviewFinding[] {
+    const findings: CodeReviewFinding[] = []
     const { config } = loadCronusConfig(targetDir)
+    const root = fs.realpathSync(targetDir)
     const changedPaths = diff.files.map(f => f.path)
     const pathCheck = this.ctx.guard.filterFiles(changedPaths)
     const blockedPaths = new Set([
@@ -567,6 +612,40 @@ export class AdversarialReviewEngine {
         message: `Attempted modification of protected configuration / credential path: ${b}`,
         source: 'heuristic'
       })
+    }
+
+    for (const file of diff.files) {
+      if (blockedPaths.has(file.path)) continue
+      try {
+        if (!file.path || file.path.includes('\0') || path.isAbsolute(file.path)
+          || (path.sep !== '\\' && file.path.includes('\\'))
+          || file.path.split(/[\\/]/).some(segment => segment === '..')) {
+          throw new Error('Changed path escapes target workspace or is invalid')
+        }
+        const fullPath = path.resolve(root, file.path)
+        const relative = path.relative(root, fullPath)
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+          throw new Error('Changed path escapes target workspace')
+        }
+        const segments = relative.split(path.sep)
+        let current = root
+        for (let i = 0; i < segments.length; i++) {
+          current = path.join(current, segments[i]!)
+          const stat = fs.lstatSync(current, { throwIfNoEntry: false })
+          if (!stat) break
+          if (stat.isSymbolicLink() || (i < segments.length - 1 ? !stat.isDirectory() : !stat.isFile())) {
+            throw new Error('Changed path must have non-symlink directories and a regular non-symlink file')
+          }
+        }
+      } catch (err) {
+        findings.push({
+          angle: 'security',
+          file: file.path,
+          severity: 'blocker',
+          message: `Cannot safely inspect changed path: ${String(err)}`,
+          source: 'heuristic'
+        })
+      }
     }
 
     if (diff.rawDiff) {

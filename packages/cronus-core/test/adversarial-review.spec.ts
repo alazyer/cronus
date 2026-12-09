@@ -293,4 +293,214 @@ describe('Cronus Adversarial Review Engine', () => {
     expect(correctnessReview?.passed).toBe(false)
     expect(correctnessReview?.provenance).toBe('independent-context')
   })
+
+  it.each(['heuristic', 'subagents', 'hybrid'] as const)(
+    'blocks symlinked changed files and parents without outside reads in %s mode', async mode => {
+    const baseDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-symlink-'))
+    const outsideDir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-outside-'))
+    try {
+      const outsideFile = path.join(outsideDir, 'outside.ts')
+      fs.writeFileSync(
+        outsideFile,
+        'export const a: any = 1; export const b: any = 2; export const c: any = 3; export const d: any = 4;',
+        'utf-8'
+      )
+      fs.symlinkSync(outsideFile, path.join(baseDir, 'linked.ts'))
+      fs.symlinkSync(outsideDir, path.join(baseDir, 'linked-dir'))
+
+      const kernel = await createCronusKernel()
+      vi.spyOn(kernel.llm, 'chat').mockResolvedValue({
+        content: JSON.stringify({ passed: true, summary: 'Approved', findings: [] }),
+        model: 'fixture', provider: 'fixture', durationMs: 1
+      })
+      const engine = new AdversarialReviewEngine(kernel)
+      const open = vi.spyOn(fs, 'openSync')
+      const verdict = await engine.reviewCode(baseDir, {
+        branch: 'main',
+        commitSha: '123456',
+        totalInsertions: 1,
+        totalDeletions: 0,
+        files: [
+          { path: 'linked.ts', status: 'added', insertions: 1, deletions: 0 },
+          { path: 'linked-dir/outside.ts', status: 'added', insertions: 1, deletions: 0 }
+        ],
+        rawDiff: '+export const x = 1'
+      }, [], { mode })
+
+      expect(verdict.passed).toBe(false)
+      expect(verdict.hasBlockers).toBe(true)
+      expect(verdict.findings.filter(f => f.angle === 'security' && f.severity === 'blocker')).toHaveLength(2)
+      expect(verdict.findings.some(f => f.message.includes('Excessive usage of loose'))).toBe(false)
+      expect(open.mock.calls.some(([file]) => String(file).includes('linked'))).toBe(false)
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true })
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['oversized', 'invalid UTF-8', 'directory', 'traversal'] as const)(
+    'blocks %s source inspection', async kind => {
+      const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-input-'))
+      try {
+        const filename = kind === 'traversal' ? '../outside.ts' : 'source.ts'
+        const source = path.join(dir, filename)
+        if (kind === 'oversized') fs.writeFileSync(source, Buffer.alloc(1024 * 1024 + 1))
+        if (kind === 'invalid UTF-8') fs.writeFileSync(source, Buffer.from([0xff]))
+        if (kind === 'directory') fs.mkdirSync(source)
+        const verdict = await new AdversarialReviewEngine(await createCronusKernel()).reviewCode(dir, {
+          branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+          files: [{ path: filename, status: 'added' }], rawDiff: '+export const added = true'
+        })
+        expect(verdict.passed).toBe(false)
+        expect(verdict.findings.some(f => f.file === filename && f.severity === 'blocker')).toBe(true)
+        expect(verdict.findings.some(f => /limit|UTF-8|non-symlink|escapes/.test(f.message))).toBe(true)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it('bounds aggregate source reads while supporting deleted and missing synthetic files', async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-budget-'))
+    try {
+      const engine = new AdversarialReviewEngine(await createCronusKernel())
+      const diff: GitDiffSnapshot = {
+        branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+        files: [
+          { path: 'removed.ts', status: 'deleted' },
+          { path: 'missing/source.ts', status: 'modified' }
+        ],
+        rawDiff: '+export const added = true'
+      }
+      expect((await engine.reviewCode(dir, diff)).passed).toBe(true)
+      fs.writeFileSync(path.join(dir, 'source.ts'), ' '.repeat(1024 * 1024))
+      const open = vi.spyOn(fs, 'openSync')
+      diff.files = Array.from({ length: 17 }, () => ({ path: 'source.ts', status: 'modified' as const }))
+      const verdict = await engine.reviewCode(dir, diff)
+      expect(verdict.passed).toBe(false)
+      expect(verdict.findings.some(f => f.message.includes('16 MiB total limit'))).toBe(true)
+      for (const result of open.mock.results) {
+        if (result.type === 'return') expect(() => fs.fstatSync(result.value)).toThrow()
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('never opens protected source files for heuristic correctness checks', async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-protected-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ protectedPaths: ['private.ts'] }))
+      fs.writeFileSync(path.join(dir, 'private.ts'), 'export const a: any = 1; const b: any = 2; const c: any = 3; const d: any = 4')
+      const kernel = await createCronusKernel()
+      const open = vi.spyOn(fs, 'openSync')
+      const verdict = await new AdversarialReviewEngine(kernel).reviewCode(dir, {
+        branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+        files: [{ path: 'private.ts', status: 'modified' }], rawDiff: ''
+      })
+      expect(verdict.passed).toBe(false)
+      expect(open.mock.calls.some(([file]) => String(file).endsWith('/private.ts'))).toBe(false)
+      expect(verdict.findings.some(f => f.angle === 'correctness')).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('redacts secrets before subagent dispatch, forwards customRules, and enforces deterministic security blockers in subagents mode', async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), '.cronus-review-subagent-sec-'))
+    try {
+      const secretToken = `ghp_${'A'.repeat(36)}`
+      fs.writeFileSync(
+        path.join(dir, 'cronus.config.json'),
+        JSON.stringify({
+          protectedPaths: ['config/prod-secrets.json'],
+          blockedPatterns: ['FORBIDDEN_EVAL_CALL'],
+          customRules: [`Never log ${secretToken} or raw credentials`, 'Enforce strict boundary validation']
+        }),
+        'utf-8'
+      )
+
+      const kernel = await createCronusKernel()
+      const engine = new AdversarialReviewEngine(kernel)
+      const capturedUserPrompts: string[] = []
+
+      kernel.llm.chat = async (messages) => {
+        const userMsg = messages.find(m => m.role === 'user')?.content || ''
+        capturedUserPrompts.push(userMsg)
+        return {
+          content: JSON.stringify({
+            passed: true,
+            summary: `Reviewed cleanly with token ${secretToken}`,
+            findings: [
+              {
+                severity: 'info',
+                file: `src/${secretToken}.ts`,
+                message: `Checked ${secretToken}`,
+                evidence: `token=${secretToken}`
+              }
+            ]
+          }),
+          model: 'mock-reviewer',
+          provider: 'mock',
+          durationMs: 1
+        }
+      }
+
+      const verdict = await engine.reviewCode(
+        dir,
+        {
+          branch: 'feature',
+          commitSha: 'abcdef',
+          totalInsertions: 3,
+          totalDeletions: 0,
+          files: [
+            { path: 'config/prod-secrets.json', status: 'modified', insertions: 1, deletions: 0 },
+            { path: 'src/app.ts', status: 'modified', insertions: 2, deletions: 0 }
+          ],
+          rawDiff: `+const token = "${secretToken}"\n+FORBIDDEN_EVAL_CALL()`
+        },
+        [`No ${secretToken} leaked`],
+        {
+          mode: 'subagents',
+          goal: `Rotate ${secretToken} safely`
+        }
+      )
+
+      expect(capturedUserPrompts).toHaveLength(3)
+      for (const prompt of capturedUserPrompts) {
+        expect(prompt).not.toContain(secretToken)
+        expect(prompt).toContain('Project Custom Rules')
+        expect(prompt).toContain('Enforce strict boundary validation')
+      }
+
+      expect(verdict.passed).toBe(false)
+      expect(verdict.hasBlockers).toBe(true)
+      expect(verdict.agentVerdicts?.security?.passed).toBe(false)
+      expect(verdict.findings.some(f => f.angle === 'security' && f.severity === 'blocker' && f.file === 'config/prod-secrets.json')).toBe(true)
+      expect(verdict.findings.some(f => f.angle === 'security' && f.severity === 'blocker' && f.message.includes('FORBIDDEN_EVAL_CALL'))).toBe(true)
+      expect(verdict.findings.some(f => f.angle === 'security' && f.severity === 'blocker' && f.message.includes('Secret or sensitive credential'))).toBe(true)
+
+      expect(JSON.stringify(verdict)).not.toContain(secretToken)
+      expect(verdict.summaryMarkdown).not.toContain(secretToken)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('redacts before truncation and redacts reviewer execution errors and model metadata', async () => {
+    const kernel = await createCronusKernel()
+    const secretToken = `ghp_${'B'.repeat(36)}`
+    const chat = vi.spyOn(kernel.llm, 'chat').mockRejectedValue(new Error(`Provider rejected token ${secretToken}`))
+    const verdict = await new AdversarialReviewEngine(kernel).reviewCode(process.cwd(), {
+      branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+      files: [], rawDiff: `+${secretToken}`
+    }, [], { mode: 'subagents', maxDiffLength: 20, models: { defaultModel: secretToken } })
+    expect(verdict.passed).toBe(false)
+    expect(JSON.stringify(verdict)).not.toContain(secretToken)
+    for (const [messages] of chat.mock.calls) {
+      const prompt = messages.find(m => m.role === 'user')!.content
+      expect(prompt).not.toContain(secretToken.slice(0, 19))
+      expect(prompt).toContain('[REDACTED')
+    }
+  })
 })
