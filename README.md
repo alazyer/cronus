@@ -263,6 +263,8 @@ plugin capabilities or evidence of remote delivery actions:
   records fail capture without replacing the previous pointer.
 * **Legacy Review Engine (`AdversarialReviewEngine`):** Heuristic plan/changed-scope checks across requirement, correctness and security dimensions. Its class name is not an independent-review guarantee. Protected paths, secrets, configured `blockedPatterns`, and unsafe changed paths block every review mode, even when independent reviewers approve. Heuristic source reads reject symlinks/non-regular files and invalid UTF-8, capped at 1 MiB per file and 16 MiB per review. Reviewer prompts redact secrets before diff truncation; returned findings, errors and summaries are redacted too. Configured `customRules` provide reviewer guidance in `subagents`/`hybrid` modes, not deterministic enforcement or acceptance proof.
 * **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval. Halted or failed delivery runs atomically persist redacted `decision-cards.json` (`0600`) and revoke stale `DELIVERY_SIGNOFF.md` / `PR_READY.md` artifacts; completed runs clear pending decision cards and publish redacted `PR_READY.md` / `spec-contract.json` (`0600`) only when authorized by the active autonomy level.
+  Legacy `cronus status` counts a regular, no-follow UTF-8 JSON array capped at
+  256 KiB; missing metadata means zero, but unreadable or invalid metadata fails explicitly.
 
 ---
 

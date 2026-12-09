@@ -1141,6 +1141,91 @@ export function getRoute() { return 200; }
   })
 
   describe('Signoff Status & Dashboard Safety', () => {
+    const inspect = async (dir: string) => {
+      const kernel = await createCronusKernel()
+      vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue({
+        branch: 'fixture', commitSha: '12345678', files: [],
+        totalInsertions: 0, totalDeletions: 0, rawDiff: '', summary: ''
+      })
+      return new WorkspaceStatusInspector(kernel).inspect(dir)
+    }
+
+    it('preserves missing and exact-limit Unicode decision-card counts in configured directories', async () => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-cards-')))
+      try {
+        for (const evidenceDir of ['.cronus-evidence', 'proof']) {
+          fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir }))
+          expect((await inspect(dir)).pendingDecisionsCount).toBe(0)
+          const folder = path.join(dir, evidenceDir)
+          expect(fs.existsSync(folder)).toBe(false)
+          fs.mkdirSync(folder)
+          expect((await inspect(dir)).pendingDecisionsCount).toBe(0)
+          const json = JSON.stringify([{ topic: '\u9a8c\u8bc1' }])
+          const content = json + ' '.repeat(256 * 1024 - Buffer.byteLength(json))
+          const filename = path.join(folder, 'decision-cards.json')
+          fs.writeFileSync(filename, content)
+          expect((await inspect(dir)).pendingDecisionsCount).toBe(1)
+          expect(fs.readFileSync(filename, 'utf8')).toBe(content)
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['malformed', 'non-array', 'utf8', 'symlink', 'directory', 'oversized'])(
+      'rejects %s decision-card metadata instead of reporting zero pending',
+      async kind => {
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-cards-')))
+        const folder = path.join(dir, '.cronus-evidence')
+        fs.mkdirSync(folder)
+        const filename = path.join(folder, 'decision-cards.json')
+        try {
+          if (kind === 'symlink') {
+            const peer = path.join(dir, 'peer.json')
+            fs.writeFileSync(peer, '[]')
+            fs.symlinkSync(peer, filename)
+          } else if (kind === 'directory') fs.mkdirSync(filename)
+          else if (kind === 'utf8') fs.writeFileSync(filename, Buffer.from([0x5b, 0x22, 0xff, 0x22, 0x5d]))
+          else fs.writeFileSync(filename, kind === 'malformed' ? 'PRIVATE_INVALID_JSON'
+            : kind === 'non-array' ? '{"pending":true}' : '[]' + ' '.repeat(256 * 1024))
+          await expect(inspect(dir)).rejects.toThrow('[Cronus Status] Cannot inspect decision-cards.json')
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    )
+
+    it.each(['symlink', 'growth'])('rejects post-stat %s decision-card changes', async kind => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-cards-')))
+      const folder = path.join(dir, '.cronus-evidence')
+      fs.mkdirSync(folder)
+      const filename = path.join(folder, 'decision-cards.json')
+      fs.writeFileSync(filename, '[]')
+      const peer = path.join(dir, 'peer.json')
+      fs.writeFileSync(peer, '[]')
+      const lstat = fs.lstatSync
+      let changed = false
+      vi.spyOn(fs, 'lstatSync').mockImplementation((...args: Parameters<typeof fs.lstatSync>) => {
+        const stat = lstat(...args)
+        if (args[0] === filename && !changed) {
+          changed = true
+          if (kind === 'symlink') {
+            fs.unlinkSync(filename)
+            fs.symlinkSync(peer, filename)
+          } else fs.writeFileSync(filename, '[]' + ' '.repeat(256 * 1024))
+        }
+        return stat
+      })
+      try {
+        await expect(inspect(dir)).rejects.toThrow('[Cronus Status] Cannot inspect decision-cards.json')
+        expect(changed).toBe(true)
+        expect(fs.readFileSync(peer, 'utf8')).toBe('[]')
+      } finally {
+        vi.restoreAllMocks()
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
     it('ignores symlinked signoff files in dashboard/status and rejects spoofed PASSED text in failed signoff reports', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-signoff-safety-'))
       const evidenceDir = path.join(dir, '.cronus-evidence')

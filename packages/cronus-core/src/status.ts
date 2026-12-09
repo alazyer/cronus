@@ -11,6 +11,7 @@ import {
   findConfiguredBlockedPatterns
 } from './config.js'
 import { GitHookManager } from './git-hook.js'
+import { readSafeCatalog } from './safe-catalog.js'
 
 export interface WorkspaceStatus {
   projectName: string
@@ -93,12 +94,18 @@ export class WorkspaceStatusInspector {
       const safeEvidenceDir = resolveSafeDirectory(evidenceDir, false)
       const decisionCardsFile = path.join(safeEvidenceDir, 'decision-cards.json')
       const stat = fs.lstatSync(decisionCardsFile, { throwIfNoEntry: false })
-      if (stat && stat.isFile() && stat.size <= 256 * 1024) {
-        const parsed = JSON.parse(fs.readFileSync(decisionCardsFile, 'utf-8'))
-        if (Array.isArray(parsed)) pendingDecisionsCount = parsed.length
+      if (stat) {
+        const { text } = readSafeCatalog(safeEvidenceDir, 'decision-cards.json', 256 * 1024, message => {
+          throw new Error(message)
+        })
+        const parsed: unknown = JSON.parse(text)
+        if (!Array.isArray(parsed)) throw new Error('Expected an array of decision cards')
+        pendingDecisionsCount = parsed.length
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+        throw new Error('[Cronus Status] Cannot inspect decision-cards.json')
+      }
     }
 
     // 6. Active native delivery owner check
