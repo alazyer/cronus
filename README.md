@@ -175,6 +175,13 @@ flowchart LR
 | `cronus run <goal> [targetDir] [--level L1..L5] [--fix]` | Execute complete SDLC delivery loop with autonomy level boundaries |
 | `cronus taste run <goal> [targetDir] --profile <name> [--overrides <json>] [--level L1..L5] [--fix]` | Explicit taste-aware legacy delivery; structured context digest and actual result |
 
+Dashboard binds only to `127.0.0.1`; port `0` selects a free port. Open its printed
+URL to inspect topology and run one action at a time. Action requests require
+`POST` with a matching `Origin` header and no body (for example,
+`curl -X POST -H 'Origin: http://127.0.0.1:3030' http://127.0.0.1:3030/api/action/verify`).
+Responses are secret-redacted and not cached; signoff uses configured
+`evidenceDir` and distinguishes report presence from a passed delivery.
+
 ---
 
 ## L1–L5 Delivery Autonomy Levels

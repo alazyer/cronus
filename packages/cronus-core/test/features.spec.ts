@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { request } from 'node:http'
+import { runInNewContext } from 'node:vm'
 import { createCronusKernel } from '../src/kernel.js'
 import { AutoRepairEngine, deduplicateRepairedFiles, hasFileBeenRepaired } from '../src/auto-repair.js'
 import { CronusDashboardServer } from '../src/dashboard.js'
@@ -453,6 +454,252 @@ export function getRoute() { return 200; }
   })
 
   describe('CronusDashboardServer', () => {
+    it('renders hostile topology as text with nonce CSP and working action handlers', async () => {
+      const kernel = await createCronusKernel()
+      const running = await new CronusDashboardServer(kernel).start(0)
+      try {
+        const response = await fetch(running.url)
+        const html = await response.text()
+        const nonce = html.match(/<script nonce="([^"]+)">/)?.[1]
+        expect(nonce).toBeTruthy()
+        expect(html).toContain(`<style nonce="${nonce}">`)
+        const csp = response.headers.get('content-security-policy')
+        expect(csp).toContain(`script-src 'nonce-${nonce}'`)
+        expect(csp).toContain(`style-src 'nonce-${nonce}'`)
+        expect(csp).toContain("frame-ancestors 'none'")
+        expect(csp).not.toContain('unsafe-inline')
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+        expect(response.headers.get('x-frame-options')).toBe('DENY')
+        expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+        expect(await (await fetch(running.url)).text()).not.toContain(`nonce="${nonce}"`)
+        expect(html).not.toMatch(/innerHTML|onclick=|style="/)
+
+        class Node {
+          textContent = ''
+          className = ''
+          style: Record<string, string> = {}
+          children: Node[] = []
+          listeners: Record<string, () => void> = {}
+          constructor(readonly tag: string) {}
+          set innerHTML(_html: string) { throw new Error('HTML injection sink used') }
+          replaceChildren(...children: Node[]) { this.children = children }
+          addEventListener(event: string, callback: () => void) { this.listeners[event] = callback }
+        }
+        const ids = new Map<string, Node>()
+        const get = (id: string) => {
+          if (!ids.has(id)) ids.set(id, new Node('div'))
+          return ids.get(id)!
+        }
+        const hostile = '<img src=x onerror="fetch(\'/api/action/verify\',{method:\'POST\'})">'
+        const data = {
+          targetDir: hostile, scannedFilesCount: 1, stacks: [hostile],
+          routes: [{ method: hostile, path: hostile, framework: hostile }],
+          types: [{ name: hostile, kind: hostile, properties: [hostile] }],
+          signoffExists: true, signoffPassed: false
+        }
+        const browserFetch = vi.fn<(url: string, options?: { method: string }) => Promise<{ ok: boolean; json: () => Promise<unknown> }>>(async (url: string) => ({
+          ok: true, json: async () => url === '/api/status' ? data : { ok: true, summary: hostile }
+        }))
+        const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1]
+        expect(script).toBeDefined()
+        runInNewContext(script!, {
+          document: { getElementById: get, createElement: (tag: string) => new Node(tag) },
+          fetch: browserFetch
+        })
+        await vi.waitFor(() => expect(get('route-table').children).toHaveLength(1))
+        expect(get('root-path').textContent).toBe(hostile)
+        expect(get('stacks').children[0]?.textContent).toBe(hostile)
+        expect(get('route-table').children[0]?.children.map(n => n.textContent)).toEqual([hostile, hostile, hostile])
+        expect(get('type-table').children[0]?.children.map(n => n.textContent)).toEqual([hostile, hostile, hostile])
+        expect(get('signoff-status').textContent).toContain('Not passed')
+        expect(browserFetch).toHaveBeenCalledOnce()
+        get('run-verify').listeners.click!()
+        await vi.waitFor(() => expect(get('verify-output').textContent).toContain(hostile))
+        expect(browserFetch).toHaveBeenCalledWith('/api/action/verify', { method: 'POST' })
+        browserFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: false, summary: 'Failed checks', feedbackPrompt: hostile }) })
+        get('run-verify').listeners.click!()
+        await vi.waitFor(() => expect(get('verify-output').textContent).toContain('Failed checks'))
+        expect(get('verify-output').textContent).toContain(hostile)
+        await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledTimes(5))
+        get('run-ground').listeners.click!()
+        await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledWith('/api/action/ground', { method: 'POST' }))
+        await vi.waitFor(() => expect(browserFetch).toHaveBeenCalledTimes(7))
+        browserFetch.mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Action rejected' }) })
+        get('run-verify').listeners.click!()
+        await vi.waitFor(() => expect(get('verify-output').textContent).toContain('Action rejected'))
+        browserFetch.mockRejectedValueOnce(new Error('Network unavailable'))
+        get('run-ground').listeners.click!()
+        await vi.waitFor(() => expect(get('verify-output').textContent).toContain('Network unavailable'))
+      } finally {
+        await running.close()
+      }
+    })
+
+    it('honors custom evidence directories and redacts status, action and error payloads', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-dashboard-'))
+      const kernel = await createCronusKernel()
+      const secret = `sk-${'a'.repeat(40)}`
+      const report = kernel.intel.scanDirectory(dir)
+      report.topologySummary.frameworksDetected = [secret]
+      vi.spyOn(kernel.intel, 'scanDirectory').mockReturnValue(report)
+      const verification = {
+        ok: true, totalDurationMs: 1, stages: {
+          test: { stage: 'test' as const, command: secret, exitCode: 0, passed: true, durationMs: 1, stdout: secret, stderr: secret }
+        },
+        tsDiagnostics: [], testFailures: [], feedbackPrompt: secret, summary: secret
+      }
+      const verify = vi.spyOn(kernel.verifier, 'verify').mockResolvedValue(verification)
+      const originalVerification = structuredClone(verification)
+      vi.spyOn(DeliveryPipeline.prototype, 'executeGate1').mockResolvedValue({ report, topologyMarkdown: '' })
+      fs.writeFileSync(path.join(dir, 'cronus.config.json'), JSON.stringify({ evidenceDir: 'proof' }))
+      fs.mkdirSync(path.join(dir, 'proof'))
+      fs.writeFileSync(path.join(dir, 'proof', 'DELIVERY_SIGNOFF.md'),
+        `# Cronus Delivery Signoff Package\n\n**Delivery Status:** 🔴 VERIFICATION FAILED\n${'x'.repeat(390)} ${secret}`)
+      const running = await new CronusDashboardServer(kernel, dir).start(0)
+      try {
+        const status = await (await fetch(`${running.url}/api/status`)).json()
+        expect(status.signoffExists).toBe(true)
+        expect(status.signoffPassed).toBe(false)
+        expect(status.signoffSummary).not.toContain('sk-')
+        expect(JSON.stringify(status)).not.toContain(secret)
+        expect(status.stacks[0]).toContain('REDACTED')
+        fs.writeFileSync(path.join(dir, 'proof', 'DELIVERY_SIGNOFF.md'),
+          '**Delivery Status:** 🟢 PASSED & VERIFIED\n| **Automated Test Suite** | ✅ Passed | 1ms |\n- [x] **PASS** Works\n')
+        const passedStatus = await (await fetch(`${running.url}/api/status`)).json()
+        expect(passedStatus.signoffExists).toBe(true)
+        expect(passedStatus.signoffPassed).toBe(true)
+        for (const action of ['verify', 'ground']) {
+          const response = await fetch(`${running.url}/api/action/${action}`, {
+            method: 'POST', headers: { Origin: running.url }
+          })
+          expect(response.status).toBe(200)
+          const text = await response.text()
+          expect(text).not.toContain(secret)
+          expect(text).toContain('REDACTED')
+          expect(() => JSON.parse(text)).not.toThrow()
+        }
+        verify.mockRejectedValueOnce(new Error(secret))
+        const failed = await fetch(`${running.url}/api/action/verify`, { method: 'POST', headers: { Origin: running.url } })
+        expect(failed.status).toBe(500)
+        expect(await failed.text()).not.toContain(secret)
+        vi.spyOn(kernel.intel, 'scanDirectory').mockImplementationOnce(() => { throw new Error(secret) })
+        const failedStatus = await fetch(`${running.url}/api/status`)
+        expect(failedStatus.status).toBe(500)
+        expect(await failedStatus.text()).not.toContain(secret)
+        expect(verification).toEqual(originalVerification)
+      } finally {
+        await running.close()
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('rejects untrusted, wrong-method and body-bearing requests before actions', async () => {
+      const kernel = await createCronusKernel()
+      const verify = vi.spyOn(kernel.verifier, 'verify')
+      const ground = vi.spyOn(DeliveryPipeline.prototype, 'executeGate1')
+      const running = await new CronusDashboardServer(kernel).start(0)
+      try {
+        for (const headers of [
+          {},
+          { Origin: running.url, 'Sec-Fetch-Site': 'same-site' },
+          { Origin: running.url, 'Sec-Fetch-Site': 'cross-site' },
+          { Origin: running.url, 'Sec-Fetch-Site': 'none' },
+          { Origin: running.url, Referer: 'https://foreign.invalid/' },
+          { Origin: running.url, Referer: 'not a URL' }
+        ]) {
+          expect((await fetch(`${running.url}/api/action/verify`, { method: 'POST', headers })).status).toBe(403)
+        }
+        for (const url of ['/', '/index.html', '/api/status', '/api/action/verify']) {
+          const response = await fetch(`${running.url}${url}`, { method: 'PUT' })
+          expect(response.status).toBe(405)
+          expect(response.headers.get('allow')).toContain(url.includes('action') ? 'POST' : 'GET')
+          expect(response.headers.get('cache-control')).toBe('no-store')
+        }
+        expect((await fetch(`${running.url}/`, { method: 'HEAD' })).status).toBe(200)
+        const options = await fetch(`${running.url}/api/action/verify`, { method: 'OPTIONS' })
+        expect(options.status).toBe(204)
+        expect(options.headers.get('allow')).toBe('POST, OPTIONS')
+        for (const action of ['verify', 'ground']) {
+          expect((await fetch(`${running.url}/api/action/${action}`, {
+            method: 'POST', headers: { Origin: running.url }, body: 'x'.repeat(2048)
+          })).status).toBe(413)
+        }
+        const chunked = await new Promise<number | undefined>((resolve, reject) => {
+          const req = request(`${running.url}/api/action/verify`, {
+            method: 'POST', headers: { Origin: running.url, 'Transfer-Encoding': 'chunked' }
+          }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+          req.on('error', reject)
+          req.end('x')
+        })
+        expect(chunked).toBe(413)
+        expect(verify).not.toHaveBeenCalled()
+        expect(ground).not.toHaveBeenCalled()
+      } finally {
+        await running.close()
+      }
+    })
+
+    it('guards ports, duplicate starts, concurrent actions and restart/close lifecycle', async () => {
+      const kernel = await createCronusKernel()
+      for (const dir of ['', '\0']) expect(() => new CronusDashboardServer(kernel, dir)).toThrow()
+      const server = new CronusDashboardServer(kernel)
+      for (const port of [-1, 65536, 0.5, NaN]) await expect(server.start(port)).rejects.toThrow('port')
+      const running = await server.start(0)
+      await expect(server.start(0)).rejects.toThrow('already started')
+      const conflict = new CronusDashboardServer(kernel)
+      await expect(conflict.start(running.port)).rejects.toThrow()
+      expect(conflict.isRunning()).toBe(false)
+      const retry = await conflict.start(0)
+      await retry.close()
+      const result = { ok: true, totalDurationMs: 1, stages: {}, tsDiagnostics: [], testFailures: [], feedbackPrompt: '', summary: 'PASS' }
+      let release!: () => void
+      const blocked = new Promise<void>(resolve => { release = resolve })
+      const verify = vi.spyOn(kernel.verifier, 'verify').mockImplementation(async () => { await blocked; return result })
+      const ground = vi.spyOn(DeliveryPipeline.prototype, 'executeGate1')
+      const first = fetch(`${running.url}/api/action/verify`, { method: 'POST', headers: { Origin: running.url, 'Sec-Fetch-Site': 'same-origin' } })
+      try {
+        await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce())
+        for (const action of ['verify', 'ground']) {
+          expect((await fetch(`${running.url}/api/action/${action}`, {
+            method: 'POST', headers: { Origin: running.url }
+          })).status).toBe(409)
+        }
+        expect(ground).not.toHaveBeenCalled()
+        release()
+        expect((await first).status).toBe(200)
+        expect((await fetch(`${running.url}/api/action/verify`, { method: 'POST', headers: { Origin: running.url } })).status).toBe(200)
+        let releaseGround!: () => void
+        const groundBlocked = new Promise<void>(resolve => { releaseGround = resolve })
+        ground.mockImplementationOnce(async () => {
+          await groundBlocked
+          return {
+            report: { scannedFilesCount: 0, types: [], routes: [], components: [], topologySummary: {
+              totalTypes: 0, totalRoutes: 0, totalComponents: 0, frameworksDetected: []
+            } },
+            topologyMarkdown: ''
+          }
+        })
+        const firstGround = fetch(`${running.url}/api/action/ground`, { method: 'POST', headers: { Origin: running.url } })
+        try {
+          await vi.waitFor(() => expect(ground).toHaveBeenCalledOnce())
+          expect((await fetch(`${running.url}/api/action/verify`, { method: 'POST', headers: { Origin: running.url } })).status).toBe(409)
+        } finally {
+          releaseGround()
+          expect((await firstGround).status).toBe(200)
+        }
+      } finally {
+        release()
+        await first
+        await Promise.all([running.close(), running.close()])
+      }
+      expect(server.isRunning()).toBe(false)
+      const restarted = await server.start(0)
+      await running.close()
+      expect(server.isRunning()).toBe(true)
+      await restarted.close()
+    })
+
     it('launches local HTTP server and responds to HTML and status API', async () => {
       const kernel = await createCronusKernel()
       const server = new CronusDashboardServer(kernel, path.resolve('.'))

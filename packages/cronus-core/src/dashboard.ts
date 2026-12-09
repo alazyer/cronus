@@ -1,8 +1,10 @@
 import http from 'node:http'
 import path from 'node:path'
-import { readSafeSignoffFile } from '@cronus/evidence'
+import { randomBytes } from 'node:crypto'
+import { isSignoffReportClean, readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { DeliveryPipeline } from './delivery-pipeline.js'
+import { loadCronusConfig } from './config.js'
 
 export interface DashboardOptions {
   port?: number
@@ -14,50 +16,106 @@ export class CronusDashboardServer {
   private pipeline: DeliveryPipeline
 
   constructor(private ctx: CronusKernelContext, private targetDir: string = process.cwd()) {
+    if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) {
+      throw new Error('Dashboard target directory must be a non-empty path')
+    }
+    this.targetDir = path.resolve(targetDir)
     this.pipeline = new DeliveryPipeline(ctx)
   }
 
   async start(port: number = 3030): Promise<{ port: number; url: string; close: () => Promise<void> }> {
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error('Dashboard port must be an integer between 0 and 65535')
+    }
+    if (this.server !== null) throw new Error('Dashboard server already started')
     return new Promise((resolve, reject) => {
-      this.server = http.createServer(async (req, res) => {
-        const address = this.server?.address()
+      let actionRunning = false
+      const server = http.createServer(async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('X-Content-Type-Options', 'nosniff')
+        res.setHeader('X-Frame-Options', 'DENY')
+        res.setHeader('Referrer-Policy', 'no-referrer')
+        res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        const json = (status: number, data: unknown) => {
+          const body = JSON.stringify(data, (_key, value: unknown) =>
+            typeof value === 'string' ? this.ctx.guard.redact(value).text : value)
+          res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(body)
+        }
+        const address = server.address()
         const actualPort = address && typeof address !== 'string' ? address.port : port
         const host = req.headers.host
+        const origin = `http://${host}`
+        const site = req.headers['sec-fetch-site']
+        let matchingReferer = true
+        if (req.headers.referer !== undefined) {
+          try { matchingReferer = new URL(req.headers.referer).origin === origin } catch { matchingReferer = false }
+        }
         if (!host || ![`127.0.0.1:${actualPort}`, `localhost:${actualPort}`].includes(host) ||
-            (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) ||
-            req.headers['sec-fetch-site'] === 'cross-site') {
-          res.writeHead(403, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: 'Dashboard requests must use a local host and matching origin' }))
+            (req.headers.origin !== undefined && req.headers.origin !== origin) ||
+            !matchingReferer || (site !== undefined && site !== 'same-origin' && site !== 'none')) {
+          json(403, { error: 'Dashboard requests must use a local host and matching origin' })
           return
         }
         let url: URL
         try {
-          url = new URL(req.url ?? '/', `http://${host}`)
+          url = new URL(req.url ?? '/', origin)
         } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: 'Invalid dashboard request URL' }))
+          json(400, { error: 'Invalid dashboard request URL' })
           return
         }
-        if (url.origin !== `http://${host}`) {
-          res.writeHead(403, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: 'Dashboard request URL must match the local host' }))
+        if (url.origin !== origin || url.username || url.password) {
+          json(403, { error: 'Dashboard request URL must match the local host' })
           return
         }
-
+        const isAction = url.pathname === '/api/action/ground' || url.pathname === '/api/action/verify'
+        const isHtml = url.pathname === '/' || url.pathname === '/index.html'
+        if (!isAction && !isHtml && url.pathname !== '/api/status') {
+          json(404, { error: 'Not Found' })
+          return
+        }
+        const allow = isAction ? 'POST, OPTIONS' : 'GET, HEAD, OPTIONS'
+        res.setHeader('Allow', allow)
         if (req.method === 'OPTIONS') {
           res.statusCode = 204
           res.end()
           return
         }
-
-        if (url.pathname === '/api/status' && req.method === 'GET') {
-          try {
+        if (!(isAction ? req.method === 'POST' : req.method === 'GET' || req.method === 'HEAD')) {
+          json(405, { error: 'Method Not Allowed' })
+          return
+        }
+        if (isAction) {
+          if (req.headers.origin !== origin || (site !== undefined && site !== 'same-origin')) {
+            json(403, { error: 'Dashboard actions require a matching Origin header' })
+            return
+          }
+          // Actions take no input: reject framed bodies before starting workspace work.
+          if (req.headers['transfer-encoding'] !== undefined ||
+              (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0')) {
+            res.setHeader('Connection', 'close')
+            json(413, { error: 'Dashboard actions do not accept request bodies' })
+            req.resume()
+            return
+          }
+          if (actionRunning) {
+            json(409, { error: 'A dashboard action is already running' })
+            return
+          }
+          actionRunning = true
+        }
+        try {
+          if (isHtml) {
+            const nonce = randomBytes(18).toString('base64')
+            res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+            res.end(req.method === 'HEAD' ? undefined : this.renderHtml(nonce))
+          } else if (url.pathname === '/api/status') {
             const report = this.ctx.intel.scanDirectory(this.targetDir)
-            const signoff = readSafeSignoffFile(path.join(this.targetDir, '.cronus-evidence'))
+            const { config } = loadCronusConfig(this.targetDir)
+            const signoff = readSafeSignoffFile(path.resolve(this.targetDir, config.evidenceDir ?? '.cronus-evidence'))
             const signoffContent = signoff?.content ?? ''
-
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({
+            json(200, {
               targetDir: this.targetDir,
               scannedFilesCount: report.scannedFilesCount,
               stacks: report.topologySummary.frameworksDetected,
@@ -65,59 +123,48 @@ export class CronusDashboardServer {
               components: report.components,
               types: report.types,
               signoffExists: Boolean(signoffContent),
-              signoffSummary: signoffContent.slice(0, 500)
-            }))
-          } catch (err: unknown) {
-            res.writeHead(500, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: String(err) }))
-          }
-          return
-        }
-
-        if (url.pathname === '/api/action/ground' && req.method === 'POST') {
-          try {
+              signoffPassed: Boolean(signoff) && isSignoffReportClean(signoffContent),
+              signoffSummary: this.ctx.guard.redact(signoffContent).text.slice(0, 500)
+            })
+          } else if (url.pathname === '/api/action/ground') {
             const gate1 = await this.pipeline.executeGate1(this.targetDir)
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ ok: true, report: gate1.report }))
-          } catch (err: unknown) {
-            res.writeHead(500, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ ok: false, error: String(err) }))
+            json(200, { ok: true, report: gate1.report })
+          } else {
+            json(200, await this.ctx.verifier.verify({ cwd: this.targetDir }))
           }
-          return
+        } catch (err: unknown) {
+          json(500, { ok: false, error: String(err) })
+        } finally {
+          if (isAction) actionRunning = false
         }
-
-        if (url.pathname === '/api/action/verify' && req.method === 'POST') {
-          try {
-            const verify = await this.ctx.verifier.verify({ cwd: this.targetDir })
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify(verify))
-          } catch (err: unknown) {
-            res.writeHead(500, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ ok: false, error: String(err) }))
-          }
-          return
-        }
-
-        // Serve HTML UI for root path
-        if (url.pathname === '/' || url.pathname === '/index.html') {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-          res.end(this.renderHtml())
-          return
-        }
-
-        res.writeHead(404, { 'Content-Type': 'text/plain' })
-        res.end('Not Found')
       })
-
-      this.server.on('error', reject)
-
-      this.server.listen(port, '127.0.0.1', () => {
-        const actualPort = (this.server?.address() as { port: number })?.port ?? port
+      this.server = server
+      server.requestTimeout = 10_000
+      const onStartError = (err: Error) => {
+        this.server = null
+        reject(err)
+      }
+      server.once('error', onStartError)
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', onStartError)
+        const address = server.address()
+        if (!address || typeof address === 'string') {
+          reject(new Error('Dashboard server has no TCP address'))
+          return
+        }
+        const actualPort = address.port
         const serverUrl = `http://127.0.0.1:${actualPort}`
+        let closing: Promise<void> | undefined
         resolve({
           port: actualPort,
           url: serverUrl,
-          close: () => new Promise<void>((r) => this.server?.close(() => r()))
+          close: () => closing ??= new Promise<void>((r, fail) => {
+            server.close(err => {
+              if (err) { fail(err); return }
+              if (this.server === server) this.server = null
+              r()
+            })
+          })
         })
       })
     })
@@ -127,14 +174,14 @@ export class CronusDashboardServer {
     return this.server !== null && this.server.listening
   }
 
-  private renderHtml(): string {
+  private renderHtml(nonce: string): string {
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>Cronus SDLC Delivery Dashboard</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <style>
+  <style nonce="${nonce}">
     :root {
       --bg: #0d1117;
       --card-bg: #161b22;
@@ -177,6 +224,9 @@ export class CronusDashboardServer {
       border-radius: 12px;
       font-weight: 600;
     }
+    #stacks { margin-bottom: 12px; }
+    #stacks .badge { background: #1f6feb; margin-right: 6px; }
+    .workspace { font-size: 13px; color: #8b949e; }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
@@ -235,6 +285,7 @@ export class CronusDashboardServer {
       background: #388bfd;
     }
     #verify-output {
+      display: none;
       background: #090d13;
       padding: 12px;
       border-radius: 6px;
@@ -249,24 +300,24 @@ export class CronusDashboardServer {
 </head>
 <body>
   <header>
-    <h1>🛡️ FDE SDLC Delivery Dashboard <span class="badge">Gate Engine Active</span></h1>
+    <h1>🛡️ Cronus SDLC Delivery Dashboard <span class="badge">Gate Engine Active</span></h1>
     <div>
-      <button class="btn btn-primary" onclick="runVerify()">🧪 Run Gate 4 Verify</button>
-      <button class="btn" onclick="runGround()">🔄 Refresh Topology</button>
+      <button id="run-verify" class="btn btn-primary">🧪 Run Gate 4 Verify</button>
+      <button id="run-ground" class="btn">🔄 Refresh Topology</button>
     </div>
   </header>
 
   <div class="grid">
     <div class="card">
       <h2>🌐 Detected Architecture Stack <span id="files-count">0 files</span></h2>
-      <div id="stacks" style="margin-bottom: 12px;"></div>
-      <p style="font-size: 13px; color: #8b949e;">Workspace Root: <code id="root-path">...</code></p>
+      <div id="stacks"></div>
+      <p class="workspace">Workspace Root: <code id="root-path">...</code></p>
     </div>
 
     <div class="card">
       <h2>📜 Verification & Signoff Status</h2>
       <div id="signoff-status">Checking...</div>
-      <div id="verify-output" style="display: none;"></div>
+      <div id="verify-output"></div>
     </div>
   </div>
 
@@ -296,29 +347,56 @@ export class CronusDashboardServer {
     </div>
   </div>
 
-  <script>
-    async function loadStatus() {
-      const res = await fetch('/api/status')
+  <script nonce="${nonce}">
+    function element(tag, text) {
+      const node = document.createElement(tag)
+      node.textContent = text
+      return node
+    }
+    function row(values) {
+      const node = document.createElement('tr')
+      node.replaceChildren(...values.map(value => element('td', value)))
+      return node
+    }
+    async function requestJson(url, options) {
+      const res = await fetch(url, options)
       const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Dashboard request failed')
+      return data
+    }
+    function showError(err) {
+      const out = document.getElementById('verify-output')
+      out.style.display = 'block'
+      out.style.color = 'var(--danger)'
+      out.textContent = String(err)
+    }
+    async function loadStatus() {
+      const data = await requestJson('/api/status')
       document.getElementById('root-path').textContent = data.targetDir
       document.getElementById('files-count').textContent = data.scannedFilesCount + ' files'
-      document.getElementById('stacks').innerHTML = data.stacks.map(s => '<span class="badge" style="background:#1f6feb;margin-right:6px;">' + s + '</span>').join('')
+      document.getElementById('stacks').replaceChildren(...data.stacks.map(s => {
+        const node = element('span', s)
+        node.className = 'badge'
+        return node
+      }))
 
       document.getElementById('route-count').textContent = data.routes.length
-      document.getElementById('route-table').innerHTML = data.routes.map(r =>
-        '<tr><td><b>' + r.method + '</b></td><td><code>' + r.path + '</code></td><td>' + r.framework + '</td></tr>'
-      ).join('')
+      document.getElementById('route-table').replaceChildren(...data.routes.map(r =>
+        row([r.method, r.path, r.framework])
+      ))
 
       document.getElementById('type-count').textContent = data.types.length
-      document.getElementById('type-table').innerHTML = data.types.slice(0, 15).map(t =>
-        '<tr><td><code>' + t.name + '</code></td><td>' + t.kind + '</td><td>' + (t.fields ? t.fields.join(', ') : '-') + '</td></tr>'
-      ).join('')
+      document.getElementById('type-table').replaceChildren(...data.types.slice(0, 15).map(t =>
+        row([t.name, t.kind, t.properties.length ? t.properties.join(', ') : '-'])
+      ))
 
       const signoffEl = document.getElementById('signoff-status')
       if (data.signoffExists) {
-        signoffEl.innerHTML = '<span style="color:var(--success);font-weight:600;">✅ DELIVERY_SIGNOFF.md Active</span>'
+        signoffEl.textContent = data.signoffPassed ? '✅ DELIVERY_SIGNOFF.md Passed' : '❌ DELIVERY_SIGNOFF.md Not passed'
+        signoffEl.style.color = data.signoffPassed ? 'var(--success)' : 'var(--danger)'
       } else {
-        signoffEl.innerHTML = '<span style="color:#8b949e;">No signoff report generated yet.</span>'
+        signoffEl.textContent = 'No signoff report generated yet.'
+        signoffEl.style.color = '#8b949e'
       }
     }
 
@@ -326,8 +404,7 @@ export class CronusDashboardServer {
       const out = document.getElementById('verify-output')
       out.style.display = 'block'
       out.textContent = 'Running Gate 4 verification (tsc, test)...'
-      const res = await fetch('/api/action/verify', { method: 'POST' })
-      const data = await res.json()
+      const data = await requestJson('/api/action/verify', { method: 'POST' })
       if (data.ok) {
         out.textContent = '✅ ' + data.summary
         out.style.color = 'var(--success)'
@@ -335,15 +412,17 @@ export class CronusDashboardServer {
         out.textContent = '❌ ' + data.summary + '\\n\\n' + (data.feedbackPrompt || '')
         out.style.color = 'var(--danger)'
       }
-      loadStatus()
+      await loadStatus()
     }
 
     async function runGround() {
-      await fetch('/api/action/ground', { method: 'POST' })
-      loadStatus()
+      await requestJson('/api/action/ground', { method: 'POST' })
+      await loadStatus()
     }
 
-    loadStatus()
+    document.getElementById('run-verify').addEventListener('click', () => runVerify().catch(showError))
+    document.getElementById('run-ground').addEventListener('click', () => runGround().catch(showError))
+    loadStatus().catch(showError)
   </script>
 </body>
 </html>`
