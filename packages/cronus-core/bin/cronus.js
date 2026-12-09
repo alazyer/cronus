@@ -434,7 +434,7 @@ async function main() {
 
     case 'hook': {
       const subAction = args[1] || 'install'
-      const hookType = args[2] === 'pre-commit' ? 'pre-commit' : 'pre-push'
+      const hookType = args[2] || 'pre-push'
       const targetDir = path.resolve(process.cwd(), args[3] || '.')
       if (subAction === 'install') {
         const res = GitHookManager.installHook(targetDir, hookType)

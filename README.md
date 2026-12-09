@@ -198,8 +198,11 @@ Responses are secret-redacted and not cached; signoff uses configured
 Status and doctor recognize only unmodified, executable Cronus-owned hooks at
 Git's effective hooks path, including `core.hooksPath` and linked worktrees.
 Inspection is read-only and bounded; unsafe or unreadable hooks report inactive.
-With a custom `core.hooksPath`, place the owned hook there or restore the default
-path before using `cronus hook install` (installation still targets `.git/hooks`).
+Installation and removal use that same effective path, including relative or
+absolute `core.hooksPath` settings and hooks shared by linked worktrees.
+Existing non-owned, modified, symlinked, or oversized hooks are never replaced
+or removed. Hook types other than `pre-push` and `pre-commit` are rejected.
+Uninstalling an absent hook does not create directories.
 
 ---
 

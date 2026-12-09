@@ -11,34 +11,80 @@ export interface GitHookResult {
 
 export class GitHookManager {
   static getHooksDir(targetDir: string = process.cwd()): string {
-    const gitDir = path.join(targetDir, '.git')
-    if (!fs.existsSync(gitDir)) {
-      throw new Error(`Target directory "${targetDir}" is not a git repository (missing .git directory).`)
+    return resolveSafeDirectory(path.dirname(this.resolveHookPath(targetDir, 'pre-push')) + path.sep, true)
+  }
+
+  private static assertHookInput(targetDir: string, hookType: string): void {
+    if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) {
+      throw new Error('[Cronus Hook] Target directory must be a non-empty path')
     }
-    const hooksDir = path.join(gitDir, 'hooks')
-    if (!fs.existsSync(hooksDir)) {
-      fs.mkdirSync(hooksDir, { recursive: true })
+    if (hookType !== 'pre-push' && hookType !== 'pre-commit') {
+      throw new Error('[Cronus Hook] Unsupported hook type')
     }
-    return hooksDir
+  }
+
+  private static resolveHookPath(targetDir: string, hookType: 'pre-push' | 'pre-commit'): string {
+    this.assertHookInput(targetDir, hookType)
+    const root = path.resolve(targetDir)
+    const gitPath = execFileSync('git', [
+      '-C', root, 'rev-parse', '--git-path', `hooks/${hookType}`
+    ], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: 16 * 1024
+    }).replace(/\n$/, '')
+    if (!gitPath || gitPath.includes('\0')) throw new Error('[Cronus Hook] Git returned an invalid hook path')
+    // --path-format resolves symlinks, hiding the unsafe path before inspection.
+    return path.resolve(root, gitPath)
+  }
+
+  private static openOwnedHook(hookPath: string, hookType: 'pre-push' | 'pre-commit'): number {
+    const expected = Buffer.from(this.hookContent(hookType), 'utf8')
+    const refuse = (): never => {
+      throw new Error(`[Cronus Hook] Refusing to modify a non-owned or modified hook: ${hookPath}`)
+    }
+    const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
+    if (!existing?.isFile() || existing.size !== expected.length) refuse()
+    if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
+      throw new Error('[Cronus Hook] No-follow nonblocking hook reads are unsupported')
+    }
+    const fd = fs.openSync(hookPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+    try {
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size !== expected.length) refuse()
+      const buffer = Buffer.alloc(expected.length + 1)
+      let bytes = 0
+      while (bytes < buffer.length) {
+        const read = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null)
+        if (read === 0) break
+        bytes += read
+      }
+      const current = fs.lstatSync(hookPath)
+      if (bytes !== expected.length || !buffer.subarray(0, bytes).equals(expected)
+        || !current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino) refuse()
+      return fd
+    } catch (err) {
+      fs.closeSync(fd)
+      throw err
+    }
   }
 
   static installHook(
     targetDir: string = process.cwd(),
     hookType: 'pre-push' | 'pre-commit' = 'pre-push'
   ): GitHookResult {
-    const hooksDir = this.getHooksDir(targetDir)
-    const hookPath = path.join(hooksDir, hookType)
+    const hookPath = this.resolveHookPath(targetDir, hookType)
+    resolveSafeDirectory(path.dirname(hookPath) + path.sep, true)
 
     const hookContent = this.hookContent(hookType)
     const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
-    if (existing) {
-      if (!existing.isFile() || fs.readFileSync(hookPath, 'utf8') !== hookContent) {
-        throw new Error(`[Cronus Hook] Refusing to overwrite a non-owned or modified hook: ${hookPath}`)
-      }
-    } else {
-      fs.writeFileSync(hookPath, hookContent, { flag: 'wx', mode: 0o755 })
+    const fd = existing
+      ? this.openOwnedHook(hookPath, hookType)
+      : fs.openSync(hookPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o755)
+    try {
+      if (!existing) fs.writeFileSync(fd, hookContent, 'utf8')
+      fs.fchmodSync(fd, 0o755)
+    } finally {
+      fs.closeSync(fd)
     }
-    fs.chmodSync(hookPath, 0o755)
 
     return {
       success: true,
@@ -78,15 +124,22 @@ exit 0
     targetDir: string = process.cwd(),
     hookType: 'pre-push' | 'pre-commit' = 'pre-push'
   ): GitHookResult {
-    const hooksDir = this.getHooksDir(targetDir)
-    const hookPath = path.join(hooksDir, hookType)
+    const hookPath = this.resolveHookPath(targetDir, hookType)
 
-    const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
+    let existing: fs.Stats | undefined
+    try {
+      resolveSafeDirectory(path.dirname(hookPath) + path.sep)
+      existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
+    } catch (err) {
+      if (!(typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT')) throw err
+    }
     if (existing) {
-      if (!existing.isFile() || fs.readFileSync(hookPath, 'utf8') !== this.hookContent(hookType)) {
-        throw new Error(`[Cronus Hook] Refusing to remove a non-owned or modified hook: ${hookPath}`)
+      const fd = this.openOwnedHook(hookPath, hookType)
+      try {
+        fs.unlinkSync(hookPath)
+      } finally {
+        fs.closeSync(fd)
       }
-      fs.unlinkSync(hookPath)
       return {
         success: true,
         hookPath,
@@ -105,39 +158,18 @@ exit 0
     targetDir: string = process.cwd(),
     hookType: 'pre-push' | 'pre-commit' = 'pre-push'
   ): boolean {
-    if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) {
-      throw new Error('[Cronus Hook] Target directory must be a non-empty path')
-    }
-    if (hookType !== 'pre-push' && hookType !== 'pre-commit') {
-      throw new Error('[Cronus Hook] Unsupported hook type')
-    }
+    this.assertHookInput(targetDir, hookType)
     let fd: number | undefined
     try {
-      const root = path.resolve(targetDir)
-      const gitPath = execFileSync('git', [
-        '-C', root, 'rev-parse', '--git-path', `hooks/${hookType}`
-      ], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: 16 * 1024
-      }).replace(/\n$/, '')
-      if (!gitPath) return false
-      // --path-format resolves symlinks, hiding the unsafe path before inspection.
-      const hookPath = path.resolve(root, gitPath)
+      const hookPath = this.resolveHookPath(targetDir, hookType)
       resolveSafeDirectory(path.dirname(hookPath) + path.sep)
-      const expected = Buffer.from(this.hookContent(hookType), 'utf8')
       const existing = fs.lstatSync(hookPath, { throwIfNoEntry: false })
-      if (!existing?.isFile() || existing.size !== expected.length || (existing.mode & 0o111) === 0) return false
-      fd = fs.openSync(hookPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      if (!existing?.isFile() || (existing.mode & 0o111) === 0) return false
+      fd = this.openOwnedHook(hookPath, hookType)
       const stat = fs.fstatSync(fd)
-      if (!stat.isFile() || stat.size !== expected.length || (stat.mode & 0o111) === 0) return false
+      if ((stat.mode & 0o111) === 0) return false
       fs.accessSync(hookPath, fs.constants.X_OK)
-      const buffer = Buffer.alloc(expected.length + 1)
-      let bytes = 0
-      while (bytes < buffer.length) {
-        const read = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null)
-        if (read === 0) break
-        bytes += read
-      }
-      return bytes === expected.length && buffer.subarray(0, bytes).equals(expected)
+      return true
     } catch {
       return false
     } finally {

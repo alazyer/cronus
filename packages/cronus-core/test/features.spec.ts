@@ -846,6 +846,43 @@ export function getRoute() { return 200; }
       }
     })
 
+    it.each(['relative', 'absolute'])('installs and removes hooks at an effective %s custom path', kind => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-mutation-'))
+      initRepository(dir)
+      try {
+        const custom = path.join(dir, 'custom hooks')
+        execFileSync('git', ['-C', dir, 'config', 'core.hooksPath', kind === 'relative' ? 'custom hooks' : custom])
+        const push = GitHookManager.installHook(dir)
+        const commit = GitHookManager.installHook(dir, 'pre-commit')
+        expect(push.hookPath).toBe(path.join(custom, 'pre-push'))
+        expect(commit.hookPath).toBe(path.join(custom, 'pre-commit'))
+        expect(GitHookManager.isHookInstalled(dir)).toBe(true)
+        expect(GitHookManager.isHookInstalled(dir, 'pre-commit')).toBe(true)
+        fs.chmodSync(push.hookPath, 0o644)
+        expect(GitHookManager.installHook(dir).success).toBe(true)
+        expect(GitHookManager.isHookInstalled(dir)).toBe(true)
+        expect(GitHookManager.uninstallHook(dir).hookPath).toBe(push.hookPath)
+        expect(GitHookManager.isHookInstalled(dir)).toBe(false)
+        expect(GitHookManager.isHookInstalled(dir, 'pre-commit')).toBe(true)
+        expect(fs.existsSync(path.join(dir, '.git', 'hooks', 'pre-push'))).toBe(false)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('does not create directories when uninstalling an absent effective hook', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-absent-'))
+      initRepository(dir)
+      try {
+        const custom = path.join(dir, 'missing', 'hooks')
+        execFileSync('git', ['-C', dir, 'config', 'core.hooksPath', custom])
+        expect(GitHookManager.uninstallHook(dir).hookPath).toBe(path.join(custom, 'pre-push'))
+        expect(fs.existsSync(path.join(dir, 'missing'))).toBe(false)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
     it('finds shared hooks through linked Git worktree metadata', async () => {
       const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-worktree-'))
       const repo = path.join(parent, 'repo')
@@ -855,10 +892,13 @@ export function getRoute() { return 200; }
         execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
           '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'fixture'])
         execFileSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', worktree])
-        GitHookManager.installHook(repo)
+        const installed = GitHookManager.installHook(worktree)
+        expect(installed.hookPath).toBe(path.join(fs.realpathSync(repo), '.git', 'hooks', 'pre-push'))
         expect(fs.statSync(path.join(worktree, '.git')).isFile()).toBe(true)
         expect(GitHookManager.isHookInstalled(worktree)).toBe(true)
         expect((await new WorkspaceStatusInspector(await inspectorKernel()).inspect(worktree)).gitHookActive).toBe(true)
+        expect(GitHookManager.uninstallHook(worktree).success).toBe(true)
+        expect(GitHookManager.isHookInstalled(repo)).toBe(false)
       } finally {
         fs.rmSync(parent, { recursive: true, force: true })
       }
@@ -954,8 +994,7 @@ export function getRoute() { return 200; }
 
     it('installs and uninstalls git pre-push quality gate hook', () => {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-test-'))
-      const gitHooksDir = path.join(tempDir, '.git', 'hooks')
-      fs.mkdirSync(gitHooksDir, { recursive: true })
+      initRepository(tempDir)
 
       try {
         const installResult = GitHookManager.installHook(tempDir, 'pre-push')
@@ -976,6 +1015,7 @@ export function getRoute() { return 200; }
 
     it('preserves unrelated hooks and user replacements of owned hooks', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-ownership-'))
+      initRepository(dir)
       const hooks = path.join(dir, '.git', 'hooks')
       fs.mkdirSync(hooks, { recursive: true })
       const target = path.join(hooks, 'pre-push')
@@ -1000,6 +1040,7 @@ export function getRoute() { return 200; }
 
     it('never follows a hook symlink during install or uninstall', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-link-'))
+      initRepository(dir)
       const hooks = path.join(dir, '.git', 'hooks')
       fs.mkdirSync(hooks, { recursive: true })
       const original = path.join(dir, 'original')
@@ -1010,6 +1051,89 @@ export function getRoute() { return 200; }
         expect(() => GitHookManager.uninstallHook(dir)).toThrow()
         expect(fs.readFileSync(original, 'utf8')).toBe('user hook')
         expect(fs.lstatSync(path.join(hooks, 'pre-push')).isSymbolicLink()).toBe(true)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('refuses symlinked effective hook directories without modifying their target', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-parent-link-'))
+      initRepository(dir)
+      try {
+        const outside = path.join(dir, 'outside-hooks')
+        fs.mkdirSync(outside)
+        fs.symlinkSync(outside, path.join(dir, 'linked-hooks'))
+        execFileSync('git', ['-C', dir, 'config', 'core.hooksPath', 'linked-hooks'])
+        expect(() => GitHookManager.installHook(dir)).toThrow()
+        expect(() => GitHookManager.uninstallHook(dir)).toThrow()
+        expect(fs.readdirSync(outside)).toEqual([])
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['oversized', 'fifo'])('refuses %s hook mutations without opening the body', kind => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-bounded-'))
+      initRepository(dir)
+      try {
+        const installed = GitHookManager.installHook(dir)
+        fs.unlinkSync(installed.hookPath)
+        if (kind === 'oversized') fs.writeFileSync(installed.hookPath, Buffer.alloc(1024 * 1024))
+        else execFileSync('mkfifo', [installed.hookPath])
+        const open = vi.spyOn(fs, 'openSync')
+        const fullRead = vi.spyOn(fs, 'readFileSync')
+        expect(() => GitHookManager.installHook(dir)).toThrow('non-owned or modified hook')
+        expect(() => GitHookManager.uninstallHook(dir)).toThrow('non-owned or modified hook')
+        expect(open.mock.calls.some(([filename]) => filename === installed.hookPath)).toBe(false)
+        expect(fullRead.mock.calls.some(([filename]) => filename === installed.hookPath)).toBe(false)
+        expect(fs.lstatSync(installed.hookPath)).toBeDefined()
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['install', 'uninstall'])('refuses a final hook swap during %s and closes the descriptor', action => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-mutation-race-'))
+      initRepository(dir)
+      try {
+        const installed = GitHookManager.installHook(dir)
+        const original = fs.readFileSync(installed.hookPath)
+        const outside = path.join(dir, 'outside-hook')
+        fs.writeFileSync(outside, original, { mode: 0o600 })
+        const open = fs.openSync
+        let fd: number | undefined
+        vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+          const descriptor = open(...args)
+          if (args[0] === installed.hookPath) {
+            fd = descriptor
+            fs.unlinkSync(installed.hookPath)
+            fs.symlinkSync(outside, installed.hookPath)
+          }
+          return descriptor
+        })
+        const operation = action === 'install' ? GitHookManager.installHook : GitHookManager.uninstallHook
+        expect(() => operation.call(GitHookManager, dir)).toThrow()
+        expect(fd).toBeDefined()
+        expect(() => fs.fstatSync(fd!)).toThrow()
+        expect(fs.readFileSync(outside)).toEqual(original)
+        expect(fs.statSync(outside).mode & 0o777).toBe(0o600)
+        expect(fs.lstatSync(installed.hookPath).isSymbolicLink()).toBe(true)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('rejects unsupported hook types before mutations through API and CLI', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-hook-invalid-'))
+      initRepository(dir)
+      try {
+        for (const operation of [GitHookManager.installHook, GitHookManager.uninstallHook]) {
+          expect(() => Reflect.apply(operation, GitHookManager, [dir, '../../outside'])).toThrow('Unsupported hook type')
+        }
+        expect(() => execFileSync(process.execPath, [
+          path.resolve('packages/cronus-core/bin/cronus.js'), 'hook', 'install', 'unsupported', dir
+        ], { stdio: 'pipe' })).toThrow()
+        expect(fs.existsSync(path.join(dir, '.git', 'hooks', 'pre-push'))).toBe(false)
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }
