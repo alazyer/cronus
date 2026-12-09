@@ -158,12 +158,18 @@ export function nativePluginCommand(
   const issues: string[] = []
   let installed = false
   let updateAvailable = false
+  let remediation: string | undefined
   try {
     const preview = installPluginFiles(files, target.record)
     installed = fs.existsSync(target.record)
     updateAvailable = installed && preview.changed
     if (!installed) issues.push('Cronus-owned installation is missing')
     if (updateAvailable) issues.push('Installed payload differs from this distribution; preview install to update')
+    if (!installed || updateAvailable) {
+      remediation = ['cronus', 'plugin', 'install', ...args.slice(1), '--apply']
+        .map(arg => /^[a-zA-Z0-9_./:-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`)
+        .join(' ')
+    }
   } catch (error) {
     if (!(error instanceof NativeDeliveryError) || !['INSTALL_CONFLICT', 'INVALID_INSTALLATION'].includes(error.code)) throw error
     issues.push(error.message)
@@ -176,11 +182,6 @@ export function nativePluginCommand(
   if (!hostVersion) issues.push('Host version probe failed or executable is missing; inspect the native host separately')
   else if (hostVersion !== pins[options.host]) issues.push(`Unsupported host version ${hostVersion}; expected exact pin ${pins[options.host]}`)
   if (!runtimeCompatible(options.host)) issues.push(`Current Node ${process.versions.node} is unsupported; Cronus does not upgrade it`)
-  const remediation = !installed
-    ? `cronus plugin install ${options.host} --apply`
-    : updateAvailable
-      ? `cronus plugin install ${options.host} --apply`
-      : undefined
   return {
     ...base, action: 'doctor' as const, ok: issues.length === 0, installed, updateAvailable,
     hostVersion: hostVersion ?? null, nodeVersion: process.versions.node,

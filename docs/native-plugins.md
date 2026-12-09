@@ -88,6 +88,10 @@ managed work before plugin maintenance, then restart the host. File installation
 does not hot-reload, stop the host, or upgrade its runtime. `plugin doctor`
 checks ownership, expected payload, current Node and exact CLI version only;
 it does not execute live hooks or certify arbitrary plugin composition.
+When installation or an update is needed, doctor suggests a POSIX-shell command
+preserving the supplied scope, profile and overlay options. Run it from the same
+working directory when paths are relative. Ownership conflicts have no install
+remediation; resolve them manually.
 See [distribution](../DISTRIBUTION.md) for packaged assets and runtime limits.
 
 ## Project policy

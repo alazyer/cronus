@@ -133,6 +133,52 @@ it('reports exact host pin, ownership and missing/changed payloads without probi
   expect(f.run('doctor', 'opencode')).toMatchObject({ ok: false, issues: [expect.stringContaining('Unsupported host version')] })
   fs.appendFileSync(installed.files[0]!, '// user edit')
   expect(f.run('doctor', 'opencode')).toMatchObject({ ok: false, installed: false, issues: expect.arrayContaining([expect.stringContaining('changed')]) })
+  expect(f.run('doctor', 'opencode')).not.toHaveProperty('remediation')
+})
+
+it.each([
+  { host: 'pi', mode: 'project' },
+  { host: 'opencode', mode: 'project' },
+  { host: 'copilot', mode: 'project' },
+  { host: 'pi', mode: 'user' },
+  { host: 'opencode', mode: 'user' },
+  { host: 'copilot', mode: 'user' },
+  { host: 'dsh', mode: 'profile' },
+  { host: 'dsh', mode: 'overlay' }
+])('repairs the selected $host $mode installation using doctor hints', ({ host, mode }) => {
+  const f = fixture()
+  const directory = "selected host's $HOME config"
+  const selected = path.join(f.root, directory)
+  fs.mkdirSync(selected)
+  if (mode === 'project') fs.mkdirSync(path.join(selected, '.git'))
+  if (host === 'dsh') {
+    const profile = path.join(selected, 'profiles/demo')
+    fs.mkdirSync(profile, { recursive: true })
+    fs.writeFileSync(path.join(profile, 'package.json'), '{"dsh":{"profile":{}}}')
+  }
+  const options = mode === 'project' ? ['--project', directory]
+    : mode === 'user' ? ['--scope', 'user', '--config-dir', directory]
+      : ['--scope', 'profile', '--profile', 'demo', '--config-dir', directory,
+        ...(mode === 'overlay' ? ['--overlay'] : [])]
+  const version = host === 'pi' ? '1.5.1' : host === 'opencode' ? '1.19.3'
+    : host === 'dsh' ? '0.1.0-rc.5' : 'GitHub Copilot CLI 1.0.106.'
+  vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
+    pid: 123, status: 0, signal: null, stdout: version + '\n', stderr: '', output: ['', '', '']
+  })
+  for (const update of [false, true]) {
+    const report = f.run('doctor', host, ...options)
+    expect(report).toMatchObject({ action: 'doctor', installed: update, updateAvailable: update })
+    if (report.action !== 'doctor' || !report.remediation) throw new Error('Missing doctor remediation')
+    if (!update) expect(fs.existsSync(path.join(selected, '.cronus'))).toBe(false)
+    const argv = childProcess.execFileSync('sh', [
+      '-c', `set -- ${report.remediation}; printf '%s\\0' "$@"`
+    ], { cwd: f.root, encoding: 'utf8', timeout: 5000 }).split('\0').slice(0, -1)
+    expect(argv).toEqual(['cronus', 'plugin', 'install', host, ...options, '--apply'])
+    expect(f.run(...argv.slice(2)).files).toEqual(report.files)
+    expect(fs.existsSync(path.join(f.root, '.cronus'))).toBe(false)
+    fs.writeFileSync(path.join(f.root, 'assets', host, 'index.mjs'), '// updated distribution\n')
+  }
+  expect(f.run('doctor', host, ...options)).not.toHaveProperty('remediation')
 })
 
 it.each([
