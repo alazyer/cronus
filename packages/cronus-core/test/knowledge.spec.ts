@@ -607,6 +607,41 @@ describe('project reference knowledge', () => {
     }
   )
 
+  it.each(['store', 'source', 'artifact'])('rejects invalid UTF-8 in %s JSON without changing bytes', kind => {
+    const f = verified()
+    const filename = kind === 'store' ? path.join(f.root, '.cronus-evidence/knowledge/records.json')
+      : kind === 'source' ? statePath(f) : path.join(f.root, f.candidate.evidenceRefs[0]!)
+    if (kind === 'store') {
+      f.store.propose(f.source, { ...f.candidate, claim: f.candidate.claim + ' \ufffd' }, 'utf8-propose')
+    } else {
+      mutateJSON(filename, data => { data.encodingProbe = '\ufffd' })
+    }
+    const read = () => kind === 'store'
+      ? f.store.lookup({ query: 'verification', paths: ['src'] }) : f.store.source(f.source)
+    expect(read).not.toThrow()
+    const valid = fs.readFileSync(filename)
+    const marker = Buffer.from('\ufffd', 'utf8')
+    const offset = valid.indexOf(marker)
+    expect(offset).toBeGreaterThanOrEqual(0)
+    const invalid = Buffer.concat([valid.subarray(0, offset), Buffer.from([0xff]), valid.subarray(offset + marker.length)])
+    fs.writeFileSync(filename, invalid)
+    expect(read).toThrowError(expect.objectContaining({
+      code: 'INVALID_RECORD', message: 'Source/store artifact must contain valid UTF-8'
+    }))
+    expect(fs.readFileSync(filename).equals(invalid)).toBe(true)
+  })
+
+  it('preserves Unicode and literal replacement characters in accepted knowledge JSON', () => {
+    const f = verified()
+    f.candidate.claim += ' \u754c \ud83d\ude80 \ufffd'
+    const a = accepted(f)
+    const filename = path.join(a.root, '.cronus-evidence/knowledge/records.json')
+    const before = fs.readFileSync(filename)
+    expect(a.store.preview(a.record.id).record.claim).toBe(f.candidate.claim)
+    expect(a.store.lookup({ query: 'verification', paths: ['src'] }).records?.map(record => record.claim)).toEqual([f.candidate.claim])
+    expect(fs.readFileSync(filename).equals(before)).toBe(true)
+  })
+
   it('validates bounded lookup and unknown record/decision identifiers', () => {
     const f = verified()
     expect(() => f.store.lookup({ query: '', paths: ['src'] })).toThrow()

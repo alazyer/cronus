@@ -1214,6 +1214,7 @@ function readInventoryOutput(output, nonce, root) {
 // packages/cronus-core/dist/native/knowledge.js
 import fs4 from "node:fs";
 import path5 from "node:path";
+import { isUtf8 } from "node:buffer";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // packages/cronus-core/dist/native/taste-proof.js
@@ -1749,6 +1750,8 @@ var KnowledgeStore = class {
   }
   readJSON(relative, maximum) {
     const bytes = this.readFile(relative, maximum);
+    if (!isUtf8(bytes))
+      fail("INVALID_RECORD", "Source/store artifact must contain valid UTF-8");
     try {
       return { data: JSON.parse(bytes.toString("utf8")), digest: digest(bytes) };
     } catch {

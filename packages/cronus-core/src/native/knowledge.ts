@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { isUtf8 } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { isRecord, NativeDeliveryError, parseNativePolicy, requireString } from './contracts.js'
@@ -372,6 +373,7 @@ export class KnowledgeStore {
 
   private readJSON(relative: string, maximum?: number): { data: unknown; digest: string } {
     const bytes = this.readFile(relative, maximum)
+    if (!isUtf8(bytes)) fail('INVALID_RECORD', 'Source/store artifact must contain valid UTF-8')
     try {
       return { data: JSON.parse(bytes.toString('utf8')) as unknown, digest: digest(bytes) }
     } catch {

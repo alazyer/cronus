@@ -552,6 +552,8 @@ before sharing. Records, revisions and hashed operation receipts are stored
 atomically beneath `.cronus-evidence/knowledge/`, independently of capped
 legacy delivery history. Concurrent writers fail explicitly rather than
 overwriting each other.
+Invalid UTF-8 is rejected before JSON parsing, without rewriting records or
+source artifacts; valid Unicode stays unchanged.
 An interrupted writer may leave `writer.lock`. There is no timed lock stealing:
 an operator must establish that the writer has stopped before explicitly
 removing that specific lock. Successful receipts remain replayable without
