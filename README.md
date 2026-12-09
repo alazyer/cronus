@@ -142,7 +142,7 @@ flowchart LR
     Fix --> G4
 ```
 
-1. **Gate 1 (Ingest & Ground):** AST inspection extracting routes, types, and architecture topology (`cronus ground`).
+1. **Gate 1 (Ingest & Ground):** AST inspection extracting routes, types, and architecture topology (`cronus ground`). Missing directories and source-scan errors stop grounding rather than return partial topology. AST extraction is heuristic, not compiler validation.
 2. **Gate 2 (Decomposition & ADR):** Automated architecture decision records and vertical slice task DAGs (`cronus plan`).
 3. **Gate 3 (Guarded Execution):** Secret redactor and destructive command interceptor protecting client repositories (`cronus audit`).
 4. **Gate 4 (Verification & Signoff):** Strict compiler diagnostics, test suites, and client signoff report packaging (`cronus verify`, `cronus signoff`).

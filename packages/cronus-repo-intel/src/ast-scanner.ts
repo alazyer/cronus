@@ -59,14 +59,10 @@ export class AstScanner {
     const combinedComponents: UiComponent[] = []
 
     for (const file of allFiles) {
-      try {
-        const res = this.scanFile(file)
-        combinedTypes.push(...res.types)
-        combinedRoutes.push(...res.routes)
-        combinedComponents.push(...res.components)
-      } catch {
-        // Skip unparseable files safely
-      }
+      const res = this.scanFile(file)
+      combinedTypes.push(...res.types)
+      combinedRoutes.push(...res.routes)
+      combinedComponents.push(...res.components)
     }
 
     const frameworks = new Set<string>()
@@ -138,8 +134,6 @@ export class AstScanner {
 
   private collectFiles(dir: string, extensions: string[]): string[] {
     const results: string[] = []
-    if (!fs.existsSync(dir)) return results
-
     const entries = fs.readdirSync(dir, { withFileTypes: true })
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name)

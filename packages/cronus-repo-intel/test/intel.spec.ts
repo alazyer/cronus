@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { Context } from 'cordis'
 import {
   CronusRepoIntelService,
@@ -146,5 +149,42 @@ describe('AstScanner & CronusRepoIntelService', () => {
     expect(md).toContain('/health')
     expect(md).toContain('<Dashboard />')
     expect(md).toContain('ClientConfig')
+  })
+})
+
+describe('AstScanner directory scan failures', () => {
+  let root: string
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-intel-'))
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('propagates a collected source read failure instead of returning partial service topology', async () => {
+    const ctx = new Context()
+    await ctx.plugin(CronusRepoIntelService)
+    fs.writeFileSync(path.join(root, 'good.ts'), 'export interface Good { id: string }')
+    const unreadable = path.join(root, 'unreadable.ts')
+    fs.writeFileSync(unreadable, 'export type Other = number')
+    const report = ctx.intel.scanDirectory(root)
+    expect(report.scannedFilesCount).toBe(2)
+    expect(report.types.map(type => type.name).sort()).toEqual(['Good', 'Other'])
+    const failure = Object.assign(new Error(`EACCES: permission denied, open ${unreadable}`), { code: 'EACCES' })
+    const read = fs.readFileSync
+    vi.spyOn(fs, 'readFileSync').mockImplementation((filename, options) => {
+      if (filename === unreadable) throw failure
+      return read(filename, options)
+    })
+    expect(() => ctx.intel.scanDirectory(root)).toThrow(failure)
+  })
+
+  it('distinguishes an empty directory from a missing scan root', () => {
+    const scanner = new AstScanner()
+    expect(scanner.scanDirectory(root)).toMatchObject({
+      scannedFilesCount: 0, types: [], routes: [], components: []
+    })
+    expect(() => scanner.scanDirectory(path.join(root, 'missing'))).toThrow(/ENOENT/)
   })
 })
