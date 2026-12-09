@@ -7,7 +7,7 @@ import { PathProtector, SecretRedactor } from '@cronus/guard'
 import { AstScanner } from '@cronus/repo-intel'
 import { nativePluginCommand, PLUGIN_HELP } from '../dist/plugin-command.js'
 import { createCronusKernel } from '../dist/kernel.js'
-import { DeliveryPipeline } from '../dist/delivery-pipeline.js'
+import { DeliveryPipeline, writeSafeEvidenceArtifact } from '../dist/delivery-pipeline.js'
 import { AutoRepairEngine } from '../dist/auto-repair.js'
 import { CronusDashboardServer } from '../dist/dashboard.js'
 import { GitHookManager } from '../dist/git-hook.js'
@@ -257,10 +257,15 @@ async function runPrdCommand(args) {
   console.log(`📋 [PRD Decomposer] Analyzing specification from: ${prdPath}`)
   const decomposed = await decomposePrd(raw, { strict: true })
   console.log(formatPrdContractMarkdown(decomposed))
-  const evidenceDir = path.resolve(process.cwd(), '.cronus-evidence')
-  fs.mkdirSync(evidenceDir, { recursive: true })
-  fs.writeFileSync(path.join(evidenceDir, 'spec-contract.json'), JSON.stringify(decomposed, null, 2), 'utf-8')
-  console.log(`\n💾 Saved contract to: .cronus-evidence/spec-contract.json`)
+  const { config } = loadCronusConfig(process.cwd())
+  const savedContractPath = writeSafeEvidenceArtifact(
+    process.cwd(),
+    config.evidenceDir,
+    'spec-contract.json',
+    JSON.stringify(decomposed, null, 2),
+    text => redactor.redact(text)
+  )
+  console.log(`\n💾 Saved contract to: ${path.relative(process.cwd(), savedContractPath)}`)
 }
 
 async function main() {

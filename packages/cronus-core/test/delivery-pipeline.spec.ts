@@ -5,6 +5,9 @@ import { execFileSync } from 'node:child_process'
 import { createCronusKernel } from '../src/kernel.js'
 import { DeliveryPipeline } from '../src/delivery-pipeline.js'
 import { AdversarialReviewEngine } from '../src/adversarial-review.js'
+import { WorkspaceStatusInspector } from '../src/status.js'
+import { CronusDoctor } from '../src/doctor.js'
+import { saveCronusConfig } from '../src/config.js'
 
 describe('Delivery prerequisite reconciliation', () => {
   let dir: string
@@ -186,4 +189,175 @@ test('adds operands', () => assert.equal(require('./add.cjs')(2, 3), 5))
     expect(pipeline.stateMachine.state).toBe('idle')
     expectNoFinalArtifacts()
   })
+
+  it('publishes PR_READY.md and spec-contract.json atomically with 0600 permissions, secret redaction, and hardlink/symlink safety', async () => {
+    const kernel = await kernelForFixture()
+    const pipeline = new DeliveryPipeline(kernel)
+    const evidenceDir = path.join(dir, '.cronus-evidence')
+    fs.mkdirSync(evidenceDir, { recursive: true })
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.cronus-evidence/\n*.hardlink.*\noutside-pr.md\n')
+
+    // Pre-create hardlinked PR_READY.md and spec-contract.json
+    const prReadyPath = path.join(evidenceDir, 'PR_READY.md')
+    const prHardlink = path.join(dir, 'pr-ready.hardlink.md')
+    fs.writeFileSync(prReadyPath, 'OLD_PR_READY')
+    fs.linkSync(prReadyPath, prHardlink)
+
+    const contractPath = path.join(evidenceDir, 'spec-contract.json')
+    const contractHardlink = path.join(dir, 'contract.hardlink.json')
+    fs.writeFileSync(contractPath, '{"old":true}')
+    fs.linkSync(contractPath, contractHardlink)
+
+    const secretToken = 'sk-proj-1234567890abcdefghijklmnop'
+    const res = await pipeline.runFullDeliveryLoop({
+      goal: `Add sum with token ${secretToken}`,
+      targetDir: dir,
+      level: 'L3',
+      prdContent: `# Add Sum\nRotate ${secretToken}\n## Acceptance Criteria\n- Add sum with token and test operands`
+    })
+    expect(res.success).toBe(true)
+
+    // External hardlinks must remain unmodified
+    expect(fs.readFileSync(prHardlink, 'utf-8')).toBe('OLD_PR_READY')
+    expect(fs.readFileSync(contractHardlink, 'utf-8')).toBe('{"old":true}')
+
+    // Published artifacts must have 0600 mode and redacted secrets
+    const prStat = fs.lstatSync(prReadyPath)
+    const contractStat = fs.lstatSync(contractPath)
+    if (process.platform !== 'win32') {
+      expect(prStat.mode & 0o777).toBe(0o600)
+      expect(contractStat.mode & 0o777).toBe(0o600)
+    }
+    const prText = fs.readFileSync(prReadyPath, 'utf-8')
+    const contractText = fs.readFileSync(contractPath, 'utf-8')
+    expect(prText).not.toContain(secretToken)
+    expect(prText).toContain('[REDACTED')
+    expect(contractText).not.toContain(secretToken)
+    expect(contractText).toContain('[REDACTED')
+
+    // Symlinked PR_READY.md must be rejected before overwriting external target
+    fs.unlinkSync(prReadyPath)
+    const outsideTarget = path.join(dir, 'outside-pr.md')
+    fs.writeFileSync(outsideTarget, 'DO_NOT_TOUCH')
+    fs.symlinkSync(outsideTarget, prReadyPath)
+    await expect(pipeline.runFullDeliveryLoop({
+      goal: 'Add sum',
+      targetDir: dir,
+      level: 'L3'
+    })).rejects.toThrow(/non-regular|symlink/i)
+    expect(fs.readFileSync(outsideTarget, 'utf-8')).toBe('DO_NOT_TOUCH')
+  })
+
+  it('revokes stale signoff/readiness artifacts on failed or lower-level runs and syncs decision-cards.json with WorkspaceStatusInspector', async () => {
+    const kernel = await kernelForFixture()
+    const pipeline = new DeliveryPipeline(kernel)
+    const inspector = new WorkspaceStatusInspector(kernel)
+
+    // 1. Initial L3 run succeeds and creates DELIVERY_SIGNOFF.md + PR_READY.md
+    const first = await pipeline.runFullDeliveryLoop({
+      goal: 'Add sum',
+      targetDir: dir,
+      level: 'L3'
+    })
+    expect(first.success).toBe(true)
+    const signoffPath = path.join(dir, '.cronus-evidence', 'DELIVERY_SIGNOFF.md')
+    const prReadyPath = path.join(dir, '.cronus-evidence', 'PR_READY.md')
+    const decisionCardsPath = path.join(dir, '.cronus-evidence', 'decision-cards.json')
+    expect(fs.existsSync(signoffPath)).toBe(true)
+    expect(fs.existsSync(prReadyPath)).toBe(true)
+    expect(fs.existsSync(decisionCardsPath)).toBe(false)
+
+    // 2. Subsequent L3 run halts on code review blocker -> revokes stale signoff & PR_READY and writes decision-cards.json
+    const captureSpy = vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue({
+      branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+      files: [{ path: '.env.production', status: 'untracked' }], rawDiff: ''
+    })
+    const second = await pipeline.runFullDeliveryLoop({
+      goal: 'Add sum with blocker',
+      targetDir: dir,
+      level: 'L3'
+    })
+    expect(second.success).toBe(false)
+    expect(second.decisionCard?.reason).toBe('review_impasse')
+    expect(fs.existsSync(signoffPath)).toBe(false)
+    expect(fs.existsSync(prReadyPath)).toBe(false)
+    expect(fs.existsSync(decisionCardsPath)).toBe(true)
+
+    const blockedStatus = await inspector.inspect(dir)
+    expect(blockedStatus.pendingDecisionsCount).toBe(1)
+    expect(blockedStatus.lastSignoffTime).toBeUndefined()
+
+    // 3. Clean L1 run succeeds -> clears decision-cards.json, writes DELIVERY_SIGNOFF.md, keeps PR_READY.md absent
+    captureSpy.mockResolvedValue({
+      branch: 'fixture', commitSha: 'fixture', totalInsertions: 0, totalDeletions: 0,
+      files: [], rawDiff: ''
+    })
+    // Re-plant a stale PR_READY.md to ensure L1 completion revokes it
+    fs.writeFileSync(prReadyPath, 'STALE_PR_READY')
+    const third = await pipeline.runFullDeliveryLoop({
+      goal: 'Add sum L1',
+      targetDir: dir,
+      level: 'L1',
+      acceptanceEvidence: [
+        { criterion: 'Types declared without any escape hatches', outcome: 'PASS', evidence: ['add.cjs'] },
+        { criterion: 'Domain logic functional and pure where possible', outcome: 'PASS', evidence: ['add.cjs'] },
+        { criterion: 'Endpoints return typed responses', outcome: 'PASS', evidence: ['add.cjs'] },
+        { criterion: 'Error boundaries handle edge cases gracefully', outcome: 'PASS', evidence: ['add.cjs'] },
+        { criterion: '100% test passing rate', outcome: 'PASS', evidence: ['add.test.cjs'] },
+        { criterion: 'tsc --noEmit returns 0 errors', outcome: 'PASS', evidence: ['add.cjs'] }
+      ]
+    })
+    expect(third.success).toBe(true)
+    expect(fs.existsSync(signoffPath)).toBe(true)
+    expect(fs.existsSync(prReadyPath)).toBe(false)
+    expect(fs.existsSync(decisionCardsPath)).toBe(false)
+
+    const cleanStatus = await inspector.inspect(dir)
+    expect(cleanStatus.pendingDecisionsCount).toBe(0)
+    expect(cleanStatus.lastSignoffPassed).toBe(true)
+  })
+
+  it('aligns WorkspaceStatusInspector with configured protectedPaths and symlink-safe reads, and warns in CronusDoctor on failed signoffs', async () => {
+    const kernel = await kernelForFixture()
+    const inspector = new WorkspaceStatusInspector(kernel)
+    const doctor = new CronusDoctor(kernel)
+
+    saveCronusConfig(dir, {
+      name: 'gate-fixture',
+      protectedPaths: ['config/production.*']
+    })
+    vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue({
+      branch: 'fixture', commitSha: 'fixture', totalInsertions: 1, totalDeletions: 0,
+      files: [{ path: 'config/production.json', status: 'modified' }], rawDiff: ''
+    })
+
+    // Plant symlinked decision-cards.json and owner.json
+    const evidenceDir = path.join(dir, '.cronus-evidence')
+    const writerDir = path.join(evidenceDir, 'control', 'writer')
+    fs.mkdirSync(writerDir, { recursive: true })
+    const fakeCards = path.join(dir, 'fake-cards.json')
+    fs.writeFileSync(fakeCards, '[{"id":"card-1"}]')
+    fs.symlinkSync(fakeCards, path.join(evidenceDir, 'decision-cards.json'))
+    const fakeOwner = path.join(dir, 'fake-owner.json')
+    fs.writeFileSync(fakeOwner, '{"runId":"run-spoof","released":false}')
+    fs.symlinkSync(fakeOwner, path.join(writerDir, 'owner.json'))
+
+    const status = await inspector.inspect(dir)
+    expect(status.auditSafe).toBe(false)
+    expect(status.auditIssues).toContain('Protected path changed: config/production.json')
+    expect(status.pendingDecisionsCount).toBe(0)
+    expect(status.activeRunId).toBeUndefined()
+
+    // Failed DELIVERY_SIGNOFF.md must produce 'warn' in CronusDoctor
+    const signoffPath = path.join(evidenceDir, 'DELIVERY_SIGNOFF.md')
+    fs.writeFileSync(
+      signoffPath,
+      '# Cronus Delivery Signoff Package\n\n**Delivery Status:** 🔴 VERIFICATION FAILED\n'
+    )
+    const warnDoc = await doctor.diagnose(dir)
+    const signoffItem = warnDoc.items.find(i => i.name === 'Client Signoff Pack')
+    expect(signoffItem?.status).toBe('warn')
+    expect(signoffItem?.detail).toMatch(/failed or incomplete/i)
+  })
 })
+

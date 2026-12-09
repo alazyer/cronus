@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readSafeSignoffFile } from '@cronus/evidence'
+import { isSignoffReportClean, readSafeSignoffFile } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
 import { loadCronusConfig } from './config.js'
 import { GitHookManager } from './git-hook.js'
@@ -266,14 +266,22 @@ export class CronusDoctor {
     }
 
     // 8. Evidence Store & Signoff
-    const evidenceDir = path.join(resolvedTarget, loadedConfig.config.evidenceDir || '.cronus-evidence')
+    const evidenceDir = path.resolve(resolvedTarget, loadedConfig.config.evidenceDir || '.cronus-evidence')
     const signoff = readSafeSignoffFile(evidenceDir)
-    if (signoff) {
+    if (signoff && isSignoffReportClean(signoff.content)) {
       items.push({
         category: 'Evidence',
         name: 'Client Signoff Pack',
         status: 'ok',
         detail: `DELIVERY_SIGNOFF.md present (Updated: ${signoff.mtime.toLocaleDateString()})`
+      })
+    } else if (signoff) {
+      items.push({
+        category: 'Evidence',
+        name: 'Client Signoff Pack',
+        status: 'warn',
+        detail: 'DELIVERY_SIGNOFF.md present but verification failed or incomplete',
+        recommendation: 'Re-run "cronus signoff <goal>" after resolving verification failures'
       })
     } else {
       items.push({

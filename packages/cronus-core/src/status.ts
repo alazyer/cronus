@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { hasSignoffFile, isSignoffReportClean, readSafeSignoffFile } from '@cronus/evidence'
+import { hasSignoffFile, isSignoffReportClean, readSafeSignoffFile, resolveSafeDirectory } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
-import { loadCronusConfig, AUTONOMY_LEVELS, AutonomyLevel } from './config.js'
+import { loadCronusConfig, AUTONOMY_LEVELS, AutonomyLevel, filterConfiguredProtectedPaths } from './config.js'
 import { GitHookManager } from './git-hook.js'
 
 export interface WorkspaceStatus {
@@ -41,9 +41,13 @@ export class WorkspaceStatusInspector {
     const diff = await this.ctx.evidence.captureSnapshot(resolvedTarget)
     const changedPaths = diff.files.map(f => f.path)
     const pathCheck = this.ctx.guard.filterFiles(changedPaths)
+    const blockedPaths = new Set([
+      ...pathCheck.blocked,
+      ...filterConfiguredProtectedPaths(changedPaths, config.protectedPaths)
+    ])
     const auditIssues: string[] = []
 
-    for (const b of pathCheck.blocked) {
+    for (const b of blockedPaths) {
       auditIssues.push(`Protected path changed: ${b}`)
     }
     if (diff.rawDiff) {
@@ -54,7 +58,9 @@ export class WorkspaceStatusInspector {
     }
 
     // 3. Last signoff
-    const evidenceDir = path.join(resolvedTarget, config.evidenceDir || '.cronus-evidence')
+    const evidenceDir = path.isAbsolute(config.evidenceDir || '.cronus-evidence')
+      ? (config.evidenceDir || '.cronus-evidence')
+      : path.join(resolvedTarget, config.evidenceDir || '.cronus-evidence')
     let lastSignoffTime: string | undefined
     let lastSignoffPassed: boolean | undefined
 
@@ -69,28 +75,32 @@ export class WorkspaceStatusInspector {
 
     // 5. Decision cards check
     let pendingDecisionsCount = 0
-    const decisionCardsFile = path.join(evidenceDir, 'decision-cards.json')
-    if (fs.existsSync(decisionCardsFile)) {
-      try {
+    try {
+      const safeEvidenceDir = resolveSafeDirectory(evidenceDir, false)
+      const decisionCardsFile = path.join(safeEvidenceDir, 'decision-cards.json')
+      const stat = fs.lstatSync(decisionCardsFile, { throwIfNoEntry: false })
+      if (stat && stat.isFile() && stat.size <= 256 * 1024) {
         const parsed = JSON.parse(fs.readFileSync(decisionCardsFile, 'utf-8'))
         if (Array.isArray(parsed)) pendingDecisionsCount = parsed.length
-      } catch {
-        // ignore
       }
+    } catch {
+      // ignore
     }
 
     // 6. Active native delivery owner check
     let activeRunId: string | undefined
-    const ownerFile = path.join(resolvedTarget, '.cronus-evidence', 'control', 'writer', 'owner.json')
-    if (fs.existsSync(ownerFile)) {
-      try {
+    try {
+      const safeWriterDir = resolveSafeDirectory(path.join(resolvedTarget, '.cronus-evidence', 'control', 'writer'), false)
+      const ownerFile = path.join(safeWriterDir, 'owner.json')
+      const stat = fs.lstatSync(ownerFile, { throwIfNoEntry: false })
+      if (stat && stat.isFile() && stat.size <= 64 * 1024) {
         const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf-8'))
         if (owner && !owner.released && typeof owner.runId === 'string') {
           activeRunId = owner.runId
         }
-      } catch {
-        // ignore
       }
+    } catch {
+      // ignore
     }
 
     return {

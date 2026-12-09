@@ -3,7 +3,7 @@ import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { ProjectIntelReport } from '@cronus/repo-intel'
 import { VerificationReport } from '@cronus/self-verifier'
-import { GitDiffSnapshot, AcceptanceCriterionEvidence } from '@cronus/evidence'
+import { GitDiffSnapshot, AcceptanceCriterionEvidence, resolveSafeDirectory, isSafeReportFilename } from '@cronus/evidence'
 import { GitHookManager } from './git-hook.js'
 import {
   loadCronusConfig,
@@ -41,6 +41,66 @@ export interface Gate2Task {
   id: string
   title: string
   acceptanceCriteria: string[]
+}
+
+export function writeSafeEvidenceArtifact(
+  targetDir: string,
+  evidenceDirOption: string | undefined,
+  filename: string,
+  content: string,
+  redactFn?: (text: string) => { text: string }
+): string {
+  if (!isSafeReportFilename(filename)) {
+    throw new Error(`[Cronus Evidence] Invalid or unsafe evidence artifact filename: ${filename}`)
+  }
+  const configuredDir = evidenceDirOption || '.cronus-evidence'
+  const rawDir = path.isAbsolute(configuredDir) ? configuredDir : path.resolve(targetDir, configuredDir)
+  const safeDir = resolveSafeDirectory(rawDir, true)
+  const targetPath = path.join(safeDir, filename)
+  const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false })
+  if (existing && !existing.isFile()) {
+    throw new Error(`[Cronus Evidence] Refusing to overwrite non-regular file or symlink at ${targetPath}`)
+  }
+  const sanitized = redactFn ? redactFn(content).text : content
+  const tmpPath = path.join(safeDir, `.${filename}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
+  let fd: number | undefined
+  try {
+    fd = fs.openSync(tmpPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600)
+    fs.fchmodSync(fd, 0o600)
+    fs.writeFileSync(fd, sanitized, 'utf-8')
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fd = undefined
+    fs.renameSync(tmpPath, targetPath)
+  } catch (err) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* ignore */ }
+    }
+    try { fs.rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+    throw err
+  }
+  return targetPath
+}
+
+export function removeSafeEvidenceArtifact(
+  targetDir: string,
+  evidenceDirOption: string | undefined,
+  filename: string
+): void {
+  if (!isSafeReportFilename(filename)) return
+  const configuredDir = evidenceDirOption || '.cronus-evidence'
+  const rawDir = path.isAbsolute(configuredDir) ? configuredDir : path.resolve(targetDir, configuredDir)
+  try {
+    if (!fs.lstatSync(rawDir, { throwIfNoEntry: false })) return
+    const safeDir = resolveSafeDirectory(rawDir, false)
+    const targetPath = path.join(safeDir, filename)
+    const stat = fs.lstatSync(targetPath, { throwIfNoEntry: false })
+    if (stat && stat.isFile()) {
+      fs.unlinkSync(targetPath)
+    }
+  } catch {
+    // Ignore missing or unsafe directory during stale artifact cleanup
+  }
 }
 
 export interface Gate2Result {
@@ -424,9 +484,14 @@ export class DeliveryPipeline {
       passed: verification.ok && !failedCriteria
     }
 
-    if (result.passed && !options.deferSignoff) this.saveGate4Signoff(result, options)
-
-    if (!options.deferSignoff) this.recordDeliveryHistory(cwd, options.goal, result, result.passed)
+    if (!options.deferSignoff) {
+      if (result.passed) {
+        this.saveGate4Signoff(result, options)
+      } else {
+        removeSafeEvidenceArtifact(cwd, options.outputDir ?? config.evidenceDir, 'DELIVERY_SIGNOFF.md')
+      }
+      this.recordDeliveryHistory(cwd, options.goal, result, result.passed)
+    }
     return result
   }
 
@@ -557,10 +622,13 @@ export class DeliveryPipeline {
       let specContractPath: string | undefined
       if (prdContent) {
         decomposedPrd = await decomposePrd(prdContent, { strict: Boolean(options.prdPath) })
-        const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
-        fs.mkdirSync(evidenceDir, { recursive: true })
-        specContractPath = path.join(evidenceDir, 'spec-contract.json')
-        fs.writeFileSync(specContractPath, JSON.stringify(decomposedPrd, null, 2), 'utf-8')
+        specContractPath = writeSafeEvidenceArtifact(
+          targetDir,
+          config.evidenceDir,
+          'spec-contract.json',
+          JSON.stringify(decomposedPrd, null, 2),
+          text => this.ctx.guard.redact(text)
+        )
       }
 
       // Gate 2: Task Decomposition & ADR
@@ -596,6 +664,23 @@ export class DeliveryPipeline {
       const stop = (reason: string, state: 'halted' | 'failed', decisionCard?: DecisionCard): FullDeliveryResult & { autoRepaired?: boolean } => {
         this.stateMachine.transition(state, reason)
         this.stateMachine.updateContext(ctx => { ctx.haltReason = reason })
+        removeSafeEvidenceArtifact(targetDir, config.evidenceDir, 'DELIVERY_SIGNOFF.md')
+        removeSafeEvidenceArtifact(targetDir, config.evidenceDir, 'PR_READY.md')
+        if (decisionCard) {
+          try {
+            writeSafeEvidenceArtifact(
+              targetDir,
+              config.evidenceDir,
+              'decision-cards.json',
+              JSON.stringify([decisionCard], null, 2),
+              text => this.ctx.guard.redact(text)
+            )
+          } catch {
+            // Diagnostic persistence only
+          }
+        } else {
+          removeSafeEvidenceArtifact(targetDir, config.evidenceDir, 'decision-cards.json')
+        }
         this.recordDeliveryHistory(targetDir, options.goal, gate4, false, {
           autoRepaired,
           decisionCardReason: decisionCard?.reason,
@@ -707,27 +792,33 @@ export class DeliveryPipeline {
       this.stateMachine.transition('packaging', 'Final prerequisite reconciliation before writing delivery artifacts')
       if (!checkFreshness()) return stop('Requirement drift before finalization; reconciliation required', 'halted')
 
+      removeSafeEvidenceArtifact(targetDir, config.evidenceDir, 'decision-cards.json')
       this.saveGate4Signoff(gate4, { ...options, acceptanceCriteria: effectiveAcs })
       let prReadyPath: string | undefined
       if (preparePr) {
-        const evidenceDir = path.resolve(targetDir, config.evidenceDir ?? '.cronus-evidence')
-        fs.mkdirSync(evidenceDir, { recursive: true })
-        prReadyPath = path.join(evidenceDir, 'PR_READY.md')
         const reviewMethodLine = codeReview?.methodology && codeReview.methodology !== 'heuristic'
           ? `- Review method: independent adversarial subagents (${codeReview.methodology}); angles: Requirement, Correctness, Security.`
           : '- Review method: deterministic heuristics; not independent reviewer agents.'
-        fs.writeFileSync(prReadyPath, [
-          '# Pull Request Ready Summary',
-          `\n**Goal:** ${options.goal}`,
-          `**Autonomy Level:** ${level} (${levelSpec.title})`,
-          '**Status:** Local preparation only; no commit, push, PR, merge, or deployment performed.',
-          '\n## Verification Proof',
-          '- Gate 4 Verification: PASSED',
-          `- Changed Files: ${gate4.diffSnapshot.files.length}`,
-          reviewMethodLine,
-          '- Acceptance outcomes: see criterion-specific PASS / FAIL / UNVERIFIED in signoff report.',
-          ...(invocation.taste ? [formatTasteContext(invocation.taste, 'delivery')] : [])
-        ].join('\n'), 'utf-8')
+        prReadyPath = writeSafeEvidenceArtifact(
+          targetDir,
+          config.evidenceDir,
+          'PR_READY.md',
+          [
+            '# Pull Request Ready Summary',
+            `\n**Goal:** ${options.goal}`,
+            `**Autonomy Level:** ${level} (${levelSpec.title})`,
+            '**Status:** Local preparation only; no commit, push, PR, merge, or deployment performed.',
+            '\n## Verification Proof',
+            '- Gate 4 Verification: PASSED',
+            `- Changed Files: ${gate4.diffSnapshot.files.length}`,
+            reviewMethodLine,
+            '- Acceptance outcomes: see criterion-specific PASS / FAIL / UNVERIFIED in signoff report.',
+            ...(invocation.taste ? [formatTasteContext(invocation.taste, 'delivery')] : [])
+          ].join('\n'),
+          text => this.ctx.guard.redact(text)
+        )
+      } else {
+        removeSafeEvidenceArtifact(targetDir, config.evidenceDir, 'PR_READY.md')
       }
       const terminalAction = levelSpec.terminalState
       this.stateMachine.transition('completed', `Local delivery endpoint achieved: ${terminalAction}; remote milestones not performed`)

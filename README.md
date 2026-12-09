@@ -238,7 +238,7 @@ plugin capabilities or evidence of remote delivery actions:
   Existing archives must match the requirement binding; corrupt or unsafe
   records fail capture without replacing the previous pointer.
 * **Legacy Review Engine (`AdversarialReviewEngine`):** Heuristic plan/changed-scope checks across requirement, correctness and security dimensions. Its class name is not an independent-review guarantee.
-* **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval.
+* **Structured Decision Cards (`DecisionCardGenerator`):** Presents bounded choices when repair, review or safety gates block progress. A recommendation is not approval. Halted or failed delivery runs atomically persist redacted `decision-cards.json` (`0600`) and revoke stale `DELIVERY_SIGNOFF.md` / `PR_READY.md` artifacts; completed runs clear pending decision cards and publish redacted `PR_READY.md` / `spec-contract.json` (`0600`) only when authorized by the active autonomy level.
 
 ---
 
