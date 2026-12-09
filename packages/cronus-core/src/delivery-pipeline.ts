@@ -11,7 +11,9 @@ import {
   assertAutonomyLevel,
   AutonomyLevel,
   AUTONOMY_LEVELS,
-  filterConfiguredProtectedPaths
+  filterConfiguredProtectedPaths,
+  findConfiguredBlockedPatterns,
+  extractAddedDiffContent
 } from './config.js'
 import { AutoRepairEngine } from './auto-repair.js'
 import { DeliveryHistoryTracker } from './history.js'
@@ -359,6 +361,10 @@ export class DeliveryPipeline {
         secretsCount = red.redactedCount
         issues.push(`Secrets detected in uncommitted diff (${red.redactedCount} occurrence(s))`)
       }
+      const addedDiff = extractAddedDiffContent(diff.rawDiff)
+      for (const matchedPattern of findConfiguredBlockedPatterns(addedDiff, config.blockedPatterns)) {
+        issues.push(`Blocked pattern detected in uncommitted diff: ${this.ctx.guard.redact(matchedPattern).text}`)
+      }
     }
 
     return {
@@ -511,8 +517,7 @@ export class DeliveryPipeline {
         tsErrorsCount: verification.tsDiagnostics.length,
         testFailuresCount: verification.testFailures.length,
         changedFilesCount: diffSnapshot.files.length,
-        autoRepaired: extra?.autoRepaired,
-        ...(extra as any)
+        ...extra
       })
     } catch {
       // History is diagnostic, not delivery evidence.

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { RsiProposal } from './types.js'
 import { CronusKernelContext } from '../kernel.js'
-import { matchesConfiguredProtectedPath } from '../config.js'
+import { matchesConfiguredProtectedPath, findConfiguredBlockedPatterns } from '../config.js'
 
 export interface ReplayResult {
   passed: boolean
@@ -88,7 +88,7 @@ export class RsiReplayEngine {
             const stat = fs.lstatSync(full)
             if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
               const content = fs.readFileSync(full, 'utf-8')
-              if (activePatterns.some(pat => content.includes(pat))) {
+              if (findConfiguredBlockedPatterns(content, activePatterns).length > 0) {
                 flagged.push(rel)
               }
             }

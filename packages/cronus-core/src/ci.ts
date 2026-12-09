@@ -75,7 +75,8 @@ export class CronusCiRunner {
       totalDurationMs: verification.totalDurationMs,
       tsErrorsCount: verification.tsDiagnostics.length,
       testFailuresCount: verification.testFailures.length,
-      changedFilesCount: audit.changedFiles.length
+      changedFilesCount: audit.changedFiles.length,
+      ...(!audit.safe && audit.issues.length > 0 ? { blockers: audit.issues } : {})
     })
 
     // 4. Save CI report

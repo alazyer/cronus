@@ -87,12 +87,18 @@ function validMutation(value: unknown): boolean {
   return true
 }
 
-function configMutation(config: Pick<CronusProjectConfig, 'protectedPaths' | 'stages'>, mutation: RsiMutation): Partial<CronusProjectConfig> {
+function configMutation(
+  config: Pick<CronusProjectConfig, 'protectedPaths' | 'blockedPatterns' | 'stages'>,
+  mutation: RsiMutation
+): Partial<CronusProjectConfig> {
   const updates: Partial<CronusProjectConfig> = {}
-  if (mutation.guardRules?.protectedPaths) {
+  if (mutation.guardRules?.protectedPaths && mutation.guardRules.protectedPaths.length > 0) {
     updates.protectedPaths = [...new Set([...(config.protectedPaths || []), ...mutation.guardRules.protectedPaths])]
   }
-  if (mutation.additionalStages) {
+  if (mutation.guardRules?.blockedPatterns && mutation.guardRules.blockedPatterns.length > 0) {
+    updates.blockedPatterns = [...new Set([...(config.blockedPatterns || []), ...mutation.guardRules.blockedPatterns])]
+  }
+  if (mutation.additionalStages && mutation.additionalStages.length > 0) {
     updates.stages = [...new Set([...(config.stages || ['typecheck', 'test']), ...mutation.additionalStages])]
   }
   return updates
@@ -105,9 +111,11 @@ function historicalConfigSnapshot(revision: RsiRevision, targetDir: string): str
     const previous: unknown = JSON.parse(revision.previousConfigSnapshot)
     if (!isObject(previous) ||
       (previous.protectedPaths !== undefined && !isStrings(previous.protectedPaths)) ||
+      (previous.blockedPatterns !== undefined && !isStrings(previous.blockedPatterns)) ||
       (previous.stages !== undefined && !isStages(previous.stages))) return undefined
     const updates = configMutation({
       protectedPaths: isStrings(previous.protectedPaths) ? previous.protectedPaths : DEFAULT_CRONUS_CONFIG.protectedPaths,
+      blockedPatterns: isStrings(previous.blockedPatterns) ? previous.blockedPatterns : undefined,
       stages: isStages(previous.stages) ? previous.stages : DEFAULT_CRONUS_CONFIG.stages
     }, revision.mutation)
     return JSON.stringify({
@@ -386,7 +394,11 @@ export class RsiEvolutionEngine {
     const beforeRollback = new Map<string, string>()
     // Preflight the whole chain before touching any file or state.
     for (const revision of revisions) {
-      const configChanged = Boolean(revision.mutation.guardRules?.protectedPaths || revision.mutation.additionalStages)
+      const configChanged = Boolean(
+        revision.mutation.guardRules?.protectedPaths?.length ||
+        revision.mutation.guardRules?.blockedPatterns?.length ||
+        revision.mutation.additionalStages?.length
+      )
       const files = [
         { filename: configPath, changed: configChanged,
           before: revision.previousConfigSnapshot,

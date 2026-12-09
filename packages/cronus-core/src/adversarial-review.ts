@@ -2,7 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { Gate2Result } from './delivery-pipeline.js'
-import { filterConfiguredProtectedPaths, loadCronusConfig } from './config.js'
+import {
+  filterConfiguredProtectedPaths,
+  findConfiguredBlockedPatterns,
+  extractAddedDiffContent,
+  loadCronusConfig
+} from './config.js'
 import { GitDiffSnapshot } from '@cronus/evidence'
 import type { NativeReview, ReviewDimension } from './native/contracts.js'
 import { isRecord } from './native/contracts.js'
@@ -571,6 +576,15 @@ export class AdversarialReviewEngine {
           angle: 'security',
           severity: 'blocker',
           message: `Secret or sensitive credential pattern detected in git diff (${red.redactedCount} matches).`,
+          source: 'heuristic'
+        })
+      }
+      const addedDiff = extractAddedDiffContent(diff.rawDiff)
+      for (const matchedPattern of findConfiguredBlockedPatterns(addedDiff, config.blockedPatterns)) {
+        findings.push({
+          angle: 'security',
+          severity: 'blocker',
+          message: `Configured blocked pattern detected in git diff: ${this.ctx.guard.redact(matchedPattern).text}`,
           source: 'heuristic'
         })
       }

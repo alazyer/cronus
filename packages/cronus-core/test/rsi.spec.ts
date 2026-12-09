@@ -866,5 +866,129 @@ describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
         fs.rmSync(tempDir, { recursive: true, force: true })
       }
     })
+
+    it('persists redacted review_blocker and decision_card_escalation signals via DeliveryHistoryTracker.recordRun and drives RSI guard_rule evolution', async () => {
+      const kernel = await createCronusKernel()
+      const rsi = new RsiEvolutionEngine(kernel)
+      const tempDir = createTempWorkspace('history-signal-persistence')
+      const leakedToken = 'ghp_' + 'Z'.repeat(36)
+
+      try {
+        const recorded = DeliveryHistoryTracker.recordRun(tempDir, {
+          goal: `Rotate auth key ${leakedToken}`,
+          passed: false,
+          totalDurationMs: 75,
+          tsErrorsCount: 0,
+          testFailuresCount: 0,
+          decisionCardReason: 'review_impasse',
+          blockers: [`Security blocker: leaked ${leakedToken} in config`]
+        })
+
+        expect(recorded.decisionCardReason).toBe('review_impasse')
+        expect(recorded.blockers).toHaveLength(1)
+        expect(recorded.goal).not.toContain(leakedToken)
+        expect(recorded.blockers?.[0]).not.toContain(leakedToken)
+        expect(recorded.blockers?.[0]).toContain('[REDACTED_GITHUB_TOKEN]')
+
+        const fromDisk = DeliveryHistoryTracker.getRecords(tempDir)
+        expect(fromDisk).toHaveLength(1)
+        expect(fromDisk[0]?.decisionCardReason).toBe('review_impasse')
+        expect(fromDisk[0]?.blockers).toEqual(recorded.blockers)
+
+        const formatted = DeliveryHistoryTracker.formatRun(fromDisk[0]!)
+        expect(formatted).toContain('review_impasse')
+        expect(formatted).toContain('[REDACTED_GITHUB_TOKEN]')
+
+        // Triage and evolve directly from persisted history.json (no customRecords override)
+        const triageReport = rsi.triage(tempDir)
+        expect(triageReport.signals.some(s => s.kind === 'review_blocker')).toBe(true)
+        expect(triageReport.signals.some(s => s.kind === 'decision_card_escalation')).toBe(true)
+
+        const evolved = await rsi.evolve(tempDir)
+        expect(evolved.proposal?.target).toBe('guard_rule')
+        expect(evolved.proposal?.status).toBe('replay_passed')
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
+
+    it('persists and enforces RSI-evolved and configured blockedPatterns across audit, code review, auto-repair, and rollback', async () => {
+      const kernel = await createCronusKernel()
+      const pipeline = new DeliveryPipeline(kernel)
+      const reviewer = new AdversarialReviewEngine(kernel)
+      const repairEngine = new AutoRepairEngine(kernel)
+      const rsi = new RsiEvolutionEngine(kernel)
+      const tempDir = createTempWorkspace('enforced-blocked-patterns')
+
+      try {
+        const additionSnapshot = {
+          branch: 'main',
+          commitSha: 'abc1234',
+          files: [{ path: 'src/client.ts', status: 'modified' as const, insertions: 1, deletions: 0 }],
+          rawDiff: 'diff --git a/src/client.ts b/src/client.ts\n--- a/src/client.ts\n+++ b/src/client.ts\n+export const k = "LEGACY_DANGER_EXEC(cmd)"\n',
+          totalInsertions: 1,
+          totalDeletions: 0
+        }
+        const removalSnapshot = {
+          branch: 'main',
+          commitSha: 'abc1234',
+          files: [{ path: 'src/client.ts', status: 'modified' as const, insertions: 1, deletions: 1 }],
+          rawDiff: 'diff --git a/src/client.ts b/src/client.ts\n--- a/src/client.ts\n+++ b/src/client.ts\n-export const k = "LEGACY_DANGER_EXEC(cmd)"\n+export const k = "SAFE_CALL()"\n',
+          totalInsertions: 1,
+          totalDeletions: 1
+        }
+
+        // Apply RSI proposal with blockedPatterns only
+        stageProposal(rsi, tempDir, 'block-danger-pattern', {
+          guardRules: { blockedPatterns: ['LEGACY_DANGER_EXEC('] }
+        })
+        rsi.applyProposal(tempDir, 'block-danger-pattern')
+
+        const savedConfig = JSON.parse(fs.readFileSync(path.join(tempDir, 'cronus.config.json'), 'utf-8'))
+        expect(savedConfig.blockedPatterns).toEqual(['LEGACY_DANGER_EXEC('])
+
+        // Removing a blocked pattern must NOT be flagged
+        vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue(removalSnapshot)
+        expect((await pipeline.executeAudit(tempDir)).safe).toBe(true)
+        expect((await reviewer.reviewCode(tempDir, removalSnapshot)).passed).toBe(true)
+
+        // Adding a blocked pattern MUST fail audit and code review
+        vi.spyOn(kernel.evidence, 'captureSnapshot').mockResolvedValue(additionSnapshot)
+        const auditAfter = await pipeline.executeAudit(tempDir)
+        expect(auditAfter.safe).toBe(false)
+        expect(auditAfter.issues.some(i => i.includes('LEGACY_DANGER_EXEC('))).toBe(true)
+
+        const reviewAfter = await reviewer.reviewCode(tempDir, additionSnapshot)
+        expect(reviewAfter.passed).toBe(false)
+        expect(reviewAfter.hasBlockers).toBe(true)
+        expect(reviewAfter.findings.some(f => f.severity === 'blocker' && f.message.includes('LEGACY_DANGER_EXEC('))).toBe(true)
+
+        // AutoRepair must refuse LLM output containing configured blockedPatterns
+        fs.mkdirSync(path.join(tempDir, 'src'), { recursive: true })
+        fs.writeFileSync(path.join(tempDir, 'src', 'client.ts'), 'export const k = 1\n')
+        vi.spyOn(kernel.verifier, 'verify').mockResolvedValue({
+          ok: false,
+          totalDurationMs: 5,
+          stages: { typecheck: { stage: 'typecheck', ok: false, exitCode: 1, stdout: '', stderr: 'err', durationMs: 5 } },
+          tsDiagnostics: [{ file: 'src/client.ts', line: 1, column: 1, code: 'TS1005', message: 'err', severity: 'error' }],
+          testFailures: [],
+          feedbackPrompt: 'Fix error',
+          summary: '1 TS error'
+        })
+        vi.spyOn(kernel.llm, 'generateText').mockResolvedValue(
+          'FILE: src/client.ts\n```typescript\nexport const k = "LEGACY_DANGER_EXEC(cmd)"\n```'
+        )
+        await expect(repairEngine.repair({ targetDir: tempDir, maxRetries: 1 })).rejects.toThrow(
+          /blocked pattern/i
+        )
+
+        // Rollback restores config and allows additionSnapshot again
+        rsi.rollback(tempDir)
+        expect((await pipeline.executeAudit(tempDir)).safe).toBe(true)
+        expect((await reviewer.reviewCode(tempDir, additionSnapshot)).passed).toBe(true)
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
+      }
+    })
   })
 })

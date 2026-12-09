@@ -1,7 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { SecretRedactor } from '@cronus/guard'
 import { loadCronusConfig } from './config.js'
 import { atomicJSON } from './native/storage.js'
+
+const MAX_HISTORY_BYTES = 4 * 1024 * 1024
+const historyRedactor = new SecretRedactor()
 
 function isRunRecord(value: unknown): value is DeliveryRunRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -12,7 +16,9 @@ function isRunRecord(value: unknown): value is DeliveryRunRecord {
     typeof record.totalDurationMs === 'number' && Number.isFinite(record.totalDurationMs) && record.totalDurationMs >= 0 &&
     count(record.tsErrorsCount) && count(record.testFailuresCount) &&
     (record.autoRepaired === undefined || typeof record.autoRepaired === 'boolean') &&
-    (record.changedFilesCount === undefined || count(record.changedFilesCount))
+    (record.changedFilesCount === undefined || count(record.changedFilesCount)) &&
+    (record.decisionCardReason === undefined || (typeof record.decisionCardReason === 'string' && record.decisionCardReason.length > 0)) &&
+    (record.blockers === undefined || (Array.isArray(record.blockers) && record.blockers.every(b => typeof b === 'string' && b.length > 0)))
 }
 
 export interface DeliveryRunRecord {
@@ -25,6 +31,8 @@ export interface DeliveryRunRecord {
   testFailuresCount: number
   autoRepaired?: boolean
   changedFilesCount?: number
+  decisionCardReason?: string
+  blockers?: string[]
 }
 
 export interface HistorySummary {
@@ -53,17 +61,28 @@ export class DeliveryHistoryTracker {
    */
   static recordRun(targetDir: string, record: Omit<DeliveryRunRecord, 'id' | 'timestamp'> & { id?: string; timestamp?: string }): DeliveryRunRecord {
     const historyFile = this.getHistoryFilePath(targetDir)
+    const sanitizedGoal = typeof record.goal === 'string' ? historyRedactor.redact(record.goal).text : record.goal
+    const sanitizedReason = typeof record.decisionCardReason === 'string' && record.decisionCardReason.trim()
+      ? historyRedactor.redact(record.decisionCardReason.trim()).text
+      : undefined
+    const sanitizedBlockers = Array.isArray(record.blockers)
+      ? record.blockers
+        .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+        .map(b => historyRedactor.redact(b.trim()).text)
+      : undefined
 
     const fullRecord: DeliveryRunRecord = {
       id: record.id || `run-${Date.now().toString(36)}`,
       timestamp: record.timestamp || new Date().toISOString(),
-      goal: record.goal,
+      goal: sanitizedGoal,
       passed: record.passed,
       totalDurationMs: record.totalDurationMs,
       tsErrorsCount: record.tsErrorsCount,
       testFailuresCount: record.testFailuresCount,
       autoRepaired: record.autoRepaired,
-      changedFilesCount: record.changedFilesCount
+      changedFilesCount: record.changedFilesCount,
+      ...(sanitizedReason ? { decisionCardReason: sanitizedReason } : {}),
+      ...(sanitizedBlockers && sanitizedBlockers.length > 0 ? { blockers: sanitizedBlockers } : {})
     }
 
     const records = this.getRecords(targetDir)
@@ -73,6 +92,10 @@ export class DeliveryHistoryTracker {
     // Keep last 100 runs
     const capped = records.slice(-100)
     try {
+      const parentStat = fs.lstatSync(path.dirname(historyFile), { throwIfNoEntry: false })
+      if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
+        throw new Error('History directory must be a regular, non-symlink directory')
+      }
       atomicJSON(historyFile, capped)
     } catch (error) {
       throw new Error(`[Cronus History] Cannot save history ${historyFile}: ${String(error)}`, { cause: error })
@@ -87,7 +110,13 @@ export class DeliveryHistoryTracker {
     const historyFile = this.getHistoryFilePath(targetDir)
     let content: string
     try {
-      if (!fs.lstatSync(historyFile).isFile()) throw new Error('Expected a regular, non-symlink history file')
+      const parentStat = fs.lstatSync(path.dirname(historyFile), { throwIfNoEntry: false })
+      if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
+        throw new Error('History directory must be a regular, non-symlink directory')
+      }
+      const stat = fs.lstatSync(historyFile)
+      if (!stat.isFile()) throw new Error('Expected a regular, non-symlink history file')
+      if (stat.size > MAX_HISTORY_BYTES) throw new Error('History file exceeds 4 MiB limit')
       const bytes = fs.readFileSync(historyFile)
       content = bytes.toString('utf8')
       if (!bytes.equals(Buffer.from(content, 'utf8'))) throw new Error('Invalid UTF-8 history')
@@ -125,7 +154,9 @@ export class DeliveryHistoryTracker {
       `- **TS Errors**: ${record.tsErrorsCount}`,
       `- **Test Failures**: ${record.testFailuresCount}`,
       ...(record.autoRepaired ? [`- **Auto-Repaired**: YES 🔧`] : []),
-      ...(record.changedFilesCount !== undefined ? [`- **Files Changed**: ${record.changedFilesCount}`] : [])
+      ...(record.changedFilesCount !== undefined ? [`- **Files Changed**: ${record.changedFilesCount}`] : []),
+      ...(record.decisionCardReason ? [`- **Decision Card Reason**: ${record.decisionCardReason}`] : []),
+      ...(record.blockers && record.blockers.length > 0 ? [`- **Blockers**: ${record.blockers.join('; ')}`] : [])
     ].join('\n')
   }
 

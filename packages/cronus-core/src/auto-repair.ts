@@ -4,7 +4,11 @@ import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { ProtectedPathViolationError } from '@cronus/guard'
 import { VerificationReport } from '@cronus/self-verifier'
-import { loadCronusConfig, matchesConfiguredProtectedPath } from './config.js'
+import {
+  loadCronusConfig,
+  matchesConfiguredProtectedPath,
+  findConfiguredBlockedPatterns
+} from './config.js'
 import { productInputPath } from './native/storage.js'
 import { formatTasteContext, validateTasteSnapshot, type TasteSnapshot } from './taste.js'
 import {
@@ -362,6 +366,7 @@ export class AutoRepairEngine {
       }
       const { config } = loadCronusConfig(targetDir)
       const configuredProtectedPaths = config.protectedPaths ?? []
+      const configuredBlockedPatterns = config.blockedPatterns ?? []
       const notify = options.onIteration ?? ((iter, msg) => console.log(`🔧 [Repair Loop ${iter}] ${msg}`))
 
       // Initial Gate 4 check
@@ -422,6 +427,9 @@ export class AutoRepairEngine {
             const content = loaded.bytes.toString('utf-8')
             if (this.ctx.guard.containsSecrets(content)) {
               throw new Error(`AutoRepair aborted: source file contains secret credentials: ${displayPath}`)
+            }
+            if (findConfiguredBlockedPatterns(content, configuredBlockedPatterns).length > 0) {
+              throw new Error(`AutoRepair aborted: source file contains configured blocked pattern: ${displayPath}`)
             }
             fileContexts.push({ path: displayPath, content })
           }
@@ -494,6 +502,9 @@ export class AutoRepairEngine {
           }
           if (this.ctx.guard.containsSecrets(repair.content)) {
             throw new Error(`AutoRepair aborted: LLM output contained secret credentials`)
+          }
+          if (findConfiguredBlockedPatterns(repair.content, configuredBlockedPatterns).length > 0) {
+            throw new Error(`AutoRepair aborted: LLM output contained configured blocked pattern`)
           }
           const original = readBoundedRegularFileBytes(absPath, 'repair target')
           return {

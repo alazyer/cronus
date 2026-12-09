@@ -76,6 +76,7 @@ export interface CronusProjectConfig {
   stages?: ('typecheck' | 'lint' | 'test')[]
   evidenceDir?: string
   protectedPaths?: string[]
+  blockedPatterns?: string[]
   autoRepairMaxRetries?: number
   llmProvider?: string
   llmModel?: string
@@ -83,7 +84,7 @@ export interface CronusProjectConfig {
   review?: ReviewConfig
 }
 
-export const DEFAULT_CRONUS_CONFIG: Required<Omit<CronusProjectConfig, 'customRules'>> & { customRules: string[] } = {
+export const DEFAULT_CRONUS_CONFIG: Required<Omit<CronusProjectConfig, 'customRules' | 'blockedPatterns'>> & { customRules: string[] } = {
   name: 'cronus-project',
   version: '1.0',
   clientName: 'Enterprise Client',
@@ -281,6 +282,7 @@ function validateCronusConfig(
   }
 
   assertOptionalStringArrayField(raw, 'protectedPaths')
+  assertOptionalStringArrayField(raw, 'blockedPatterns')
   assertOptionalStringArrayField(raw, 'customRules')
 
   if (Object.hasOwn(raw, 'review') && raw.review !== undefined) {
@@ -433,6 +435,7 @@ export function loadCronusConfig(targetDir: string = process.cwd()): LoadedConfi
         ...(normalizedEvidenceDir !== undefined ? { evidenceDir: normalizedEvidenceDir } : {}),
         ...(parsed.stages !== undefined ? { stages: [...parsed.stages] } : {}),
         ...(parsed.protectedPaths !== undefined ? { protectedPaths: [...parsed.protectedPaths] } : {}),
+        ...(parsed.blockedPatterns !== undefined ? { blockedPatterns: [...parsed.blockedPatterns] } : {}),
         ...(parsed.customRules !== undefined ? { customRules: [...parsed.customRules] } : {}),
         ...(parsed.review !== undefined ? {
           review: {
@@ -531,7 +534,10 @@ export function formatConfig(loaded: LoadedConfigResult): string {
     `| Auto-Repair Max Retries | ${formatCodeCell(config.autoRepairMaxRetries)} |`,
     `| LLM Provider | ${formatCodeCell(config.llmProvider)} |`,
     `| LLM Model | ${formatCodeCell(config.llmModel)} |`,
-    `| Protected Paths | ${formatCodeCell(config.protectedPaths?.length ? config.protectedPaths.join(', ') : 'None')} |`
+    `| Protected Paths | ${formatCodeCell(config.protectedPaths?.length ? config.protectedPaths.join(', ') : 'None')} |`,
+    ...(config.blockedPatterns?.length
+      ? [`| Blocked Patterns | ${formatCodeCell(config.blockedPatterns.join(', '))} |`]
+      : [])
   ].join('\n')
 }
 
@@ -615,5 +621,38 @@ export function filterConfiguredProtectedPaths(
   }
   return paths.filter(p => matchesConfiguredProtectedPath(p, protectedPaths) !== undefined)
 }
+
+export function findConfiguredBlockedPatterns(
+  content: string,
+  blockedPatterns: readonly string[] = []
+): string[] {
+  if (typeof content !== 'string' || !content || !Array.isArray(blockedPatterns) || blockedPatterns.length === 0) {
+    return []
+  }
+  const matched: string[] = []
+  for (const rawPattern of blockedPatterns) {
+    if (typeof rawPattern !== 'string') continue
+    const pattern = rawPattern.trim()
+    if (!pattern) continue
+    if (content.includes(pattern) && !matched.includes(rawPattern)) {
+      matched.push(rawPattern)
+    }
+  }
+  return matched
+}
+
+export function extractAddedDiffContent(rawDiff: string): string {
+  if (typeof rawDiff !== 'string' || !rawDiff) return ''
+  const lines = rawDiff.split('\n')
+  const hasDiffMarkers = lines.some(
+    line => line.startsWith('diff --git ') || line.startsWith('@@') || line.startsWith('+') || line.startsWith('-')
+  )
+  if (!hasDiffMarkers) return rawDiff
+  return lines
+    .filter(line => line.startsWith('+') && !line.startsWith('+++ '))
+    .map(line => line.slice(1))
+    .join('\n')
+}
+
 
 
