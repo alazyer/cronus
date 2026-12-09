@@ -754,11 +754,11 @@ function checkPlanSections(content, requiredSections) {
     const trimmed = rawLine.trim();
     const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
     if (fenceMatch) {
-      const marker = fenceMatch[1][0];
+      const marker = fenceMatch[1];
       if (!inFence) {
         inFence = true;
         fenceMarker = marker;
-      } else if (marker === fenceMarker && trimmed.replace(new RegExp(`^${marker}+`), "").trim() === "") {
+      } else if (marker[0] === fenceMarker[0] && marker.length >= fenceMarker.length && trimmed.slice(marker.length).trim() === "") {
         inFence = false;
         fenceMarker = "";
       }

@@ -159,6 +159,29 @@ it('checks required Markdown plan sections while ignoring fenced code blocks and
   ])
 })
 
+it.each(['`', '~'])('keeps headings fenced after a shorter %s closing delimiter', marker => {
+  const required = ['Root Cause', 'Fix Plan']
+  const realPlan = '## Root Cause\nObserved cause.\n## Fix Plan\nMinimal fix.'
+  const fenced = [marker.repeat(4) + 'md', marker.repeat(3), realPlan].join('\n')
+  expect(checkPlanSections(fenced, required)).toEqual(required)
+  expect(checkPlanSections([fenced, marker.repeat(4), realPlan].join('\n'), required)).toEqual([])
+})
+
+it.each(['`', '~'])('matches %s closing fences by type, length and whitespace-only suffix', marker => {
+  const required = ['Root Cause']
+  const realPlan = '## Root Cause\nObserved cause.'
+  for (const closing of [marker.repeat(4), marker.repeat(5), marker.repeat(4) + ' \t']) {
+    const content = [marker.repeat(4) + 'md', '## Fenced heading', closing, realPlan].join('\r\n')
+    expect(checkPlanSections(content, required)).toEqual([])
+  }
+  const other = marker === '`' ? '~' : '`'
+  for (const closing of [other.repeat(4), marker.repeat(4) + 'md']) {
+    expect(checkPlanSections([marker.repeat(4), closing, realPlan].join('\n'), required)).toEqual(required)
+  }
+  expect(checkPlanSections(['## Root Cause', marker.repeat(4), 'Evidence code.', marker.repeat(4)]
+    .join('\n'), required)).toEqual([])
+})
+
 it('projects compact stage-scoped playbook view and formats human summary', () => {
   const bugFix = listBuiltinPlaybooks().find(p => p.id === 'bug-fix')!
   const planView = projectPlaybookView(bugFix, 'plan', 1)

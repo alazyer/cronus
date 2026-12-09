@@ -177,6 +177,27 @@ it('enforces requiredPlanSections with PLAN_INCOMPLETE and names missing section
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
 })
 
+it.each(['`', '~'])('rejects a shorter %s fence before publishing a native plan', marker => {
+  const f = fixture({ playbookId: 'bug-fix' })
+  f.start()
+  activateDelivery(f.delivery)
+  const before = f.read()
+  const fenced = [marker.repeat(4) + 'md', marker.repeat(3), VALID_BUG_FIX_PLAN].join('\n')
+  let thrown: unknown
+  try {
+    f.submitPlan(fenced, 'fenced-plan')
+  } catch (error) {
+    thrown = error
+  }
+  expect(thrown).toBeInstanceOf(NativeDeliveryError)
+  expect(thrown).toMatchObject({ code: 'PLAN_INCOMPLETE' })
+  expect(f.read()).toEqual(before)
+
+  const planned = f.submitPlan([fenced, marker.repeat(4), VALID_BUG_FIX_PLAN].join('\n'), 'real-plan')
+  expect(planned.stage).toBe('plan')
+  expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
+})
+
 it('counts consecutive failed verify waves (not individual checks) and halts back to plan after limit', () => {
   const f = fixture({ playbookId: 'bug-fix', twoChecks: true })
   f.start()
