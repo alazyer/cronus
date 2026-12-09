@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { CronusKernelContext } from '../kernel.js'
 import { DEFAULT_CRONUS_CONFIG, loadCronusConfig, saveCronusConfig } from '../config.js'
 import type { CronusProjectConfig } from '../config.js'
@@ -38,6 +39,41 @@ function readSnapshot(filename: string): string | undefined {
   } catch (error) {
     if (isObject(error) && error.code === 'ENOENT') return undefined
     throw new Error(`[Cronus RSI] Cannot snapshot ${filename}: ${String(error)}`, { cause: error })
+  }
+}
+
+function writeSnapshotAtomically(filename: string, content: string | undefined): void {
+  const existing = fs.lstatSync(filename, { throwIfNoEntry: false })
+  if (existing && !existing.isFile()) {
+    throw new Error(`[Cronus RSI] Refusing to modify non-regular file: ${filename}`)
+  }
+  if (content === undefined) {
+    if (existing) fs.unlinkSync(filename)
+    return
+  }
+  const mode = existing ? (existing.mode & 0o777) : 0o644
+  const tmpPath = path.join(path.dirname(filename), `.rsi-${randomUUID()}.tmp`)
+  let fd: number | undefined
+  let created = false
+  try {
+    fd = fs.openSync(
+      tmpPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      mode
+    )
+    created = true
+    fs.writeFileSync(fd, content, 'utf-8')
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fd = undefined
+    fs.renameSync(tmpPath, filename)
+    created = false
+  } finally {
+    try {
+      if (fd !== undefined) fs.closeSync(fd)
+    } finally {
+      if (created) fs.rmSync(tmpPath, { force: true })
+    }
   }
 }
 
@@ -257,7 +293,8 @@ export class RsiEvolutionEngine {
    * Applies an approved RSI proposal.
    */
   applyProposal(targetDir: string = process.cwd(), proposalId: string): { success: boolean; version: number; message: string } {
-    const state = this.loadState(targetDir)
+    const stateFile = RsiEvolutionEngine.getStateFilePath(targetDir)
+    const state = this.readStateFile(stateFile)
     const proposal = state.proposals.find(p => p.id === proposalId)
 
     if (!proposal) {
@@ -265,6 +302,11 @@ export class RsiEvolutionEngine {
     }
     if (proposal.status === 'applied') {
       return { success: true, version: state.currentVersion, message: `Proposal ${proposalId} is already applied.` }
+    }
+    if (proposal.status !== 'replay_passed') {
+      throw new Error(
+        `[Cronus RSI] Cannot apply proposal ${proposalId} with status "${proposal.status}": proposal must pass holdout replay first`
+      )
     }
 
     const configPath = path.resolve(targetDir, 'cronus.config.json')
@@ -277,34 +319,45 @@ export class RsiEvolutionEngine {
     const { config } = loadCronusConfig(targetDir)
     const updates = configMutation(config, proposal.mutation)
     const configModified = Object.keys(updates).length > 0
+    const agentsModified = Boolean(proposal.mutation.promptGuidance)
     Object.assign(config, updates)
 
-    if (configModified) {
-      saveCronusConfig(targetDir, config)
-    }
-
-    if (proposal.mutation.promptGuidance) {
-      const existingGuidance = previousAgentsMdSnapshot || '# Agent Guidelines\n'
-      const updatedGuidance = existingGuidance + '\n' + proposal.mutation.promptGuidance + '\n'
-      fs.writeFileSync(agentsMdPath, updatedGuidance, 'utf-8')
-    }
-
     const nextVersion = state.currentVersion + 1
-    const revision: RsiRevision = {
-      version: nextVersion,
-      proposalId: proposal.id,
-      appliedAt: new Date().toISOString(),
-      previousConfigSnapshot: previousConfigSnapshot ?? null,
-      previousAgentsMdSnapshot: previousAgentsMdSnapshot ?? null,
-      appliedConfigSnapshot: configModified ? readSnapshot(configPath) : undefined,
-      appliedAgentsMdSnapshot: proposal.mutation.promptGuidance ? readSnapshot(agentsMdPath) : undefined,
-      mutation: proposal.mutation
-    }
+    try {
+      if (configModified) {
+        saveCronusConfig(targetDir, config)
+      }
 
-    state.currentVersion = nextVersion
-    state.revisions.push(revision)
-    proposal.status = 'applied'
-    this.saveState(targetDir, state)
+      if (proposal.mutation.promptGuidance) {
+        const existingGuidance = previousAgentsMdSnapshot || '# Agent Guidelines\n'
+        const updatedGuidance = existingGuidance + '\n' + proposal.mutation.promptGuidance + '\n'
+        writeSnapshotAtomically(agentsMdPath, updatedGuidance)
+      }
+
+      const revision: RsiRevision = {
+        version: nextVersion,
+        proposalId: proposal.id,
+        appliedAt: new Date().toISOString(),
+        previousConfigSnapshot: previousConfigSnapshot ?? null,
+        previousAgentsMdSnapshot: previousAgentsMdSnapshot ?? null,
+        appliedConfigSnapshot: configModified ? readSnapshot(configPath) : undefined,
+        appliedAgentsMdSnapshot: agentsModified ? readSnapshot(agentsMdPath) : undefined,
+        mutation: proposal.mutation
+      }
+
+      state.currentVersion = nextVersion
+      state.revisions.push(revision)
+      proposal.status = 'applied'
+      this.writeStateFile(stateFile, state)
+    } catch (error) {
+      if (configModified) {
+        try { writeSnapshotAtomically(configPath, previousConfigSnapshot) } catch { /* preserve primary error */ }
+      }
+      if (agentsModified) {
+        try { writeSnapshotAtomically(agentsMdPath, previousAgentsMdSnapshot) } catch { /* preserve primary error */ }
+      }
+      throw error
+    }
 
     return {
       success: true,
@@ -330,6 +383,7 @@ export class RsiEvolutionEngine {
     const configPath = path.resolve(targetDir, 'cronus.config.json')
     const agentsMdPath = path.resolve(targetDir, 'AGENTS.md')
     const restorations = new Map<string, string | undefined>()
+    const beforeRollback = new Map<string, string>()
     // Preflight the whole chain before touching any file or state.
     for (const revision of revisions) {
       const configChanged = Boolean(revision.mutation.guardRules?.protectedPaths || revision.mutation.additionalStages)
@@ -353,21 +407,30 @@ export class RsiEvolutionEngine {
         if (current !== file.after) {
           throw new Error(`[Cronus RSI] Rollback conflict: ${file.filename} differs from RSI v${revision.version}`)
         }
+        if (!beforeRollback.has(file.filename)) {
+          beforeRollback.set(file.filename, current)
+        }
         restorations.set(file.filename, file.before ?? undefined)
       }
     }
-    for (const [filename, content] of restorations) {
-      if (content === undefined) fs.unlinkSync(filename)
-      else fs.writeFileSync(filename, content, 'utf-8')
-    }
-    for (const revision of revisions) {
-      revision.rolledBackAt = new Date().toISOString()
-      const proposal = state.proposals.find(p => p.id === revision.proposalId)
-      if (proposal) proposal.status = 'rolled_back'
-    }
     const previousVersion = state.currentVersion
-    state.currentVersion = targetVer
-    this.writeStateFile(stateFile, state)
+    try {
+      for (const [filename, content] of restorations) {
+        writeSnapshotAtomically(filename, content)
+      }
+      for (const revision of revisions) {
+        revision.rolledBackAt = new Date().toISOString()
+        const proposal = state.proposals.find(p => p.id === revision.proposalId)
+        if (proposal) proposal.status = 'rolled_back'
+      }
+      state.currentVersion = targetVer
+      this.writeStateFile(stateFile, state)
+    } catch (error) {
+      for (const [filename, originalContent] of beforeRollback) {
+        try { writeSnapshotAtomically(filename, originalContent) } catch { /* preserve primary error */ }
+      }
+      throw error
+    }
 
     return {
       success: true,

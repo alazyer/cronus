@@ -220,6 +220,10 @@ plugin capabilities or evidence of remote delivery actions:
   Verifier exceptions fail holdout replay: proposals record `replay_failed` and
   recommend rejection, never certify an unavailable baseline. Replay notes omit
   raw exception text; a later replay can retry verification normally.
+  `applyProposal` only accepts proposals with `replay_passed` status (or returns
+  idempotently when already `applied`), writes `AGENTS.md` and rollback
+  restorations atomically without clobbering hardlinks, and rolls back workspace
+  files if state persistence fails during apply or rollback.
 * **Spec Freshness Engine (`SpecFreshnessEngine`):** Freezes requirement inputs separately from generated topology; intentional code changes are not automatically requirement drift.
   Requirement discovery rejects linked/nonregular files and linked docs directories.
   Raw-byte hashing is bounded to 2 MiB per file, 16 MiB per capture/verification,

@@ -228,6 +228,141 @@ describe('Cronus RSI (Recursive Self-Improvement) Engine', () => {
         expect(state.currentVersion).toBe(0)
         expect(state.revisions).toEqual([])
         expect([fs.readFileSync(configPath), fs.readFileSync(agentsPath)]).toEqual(before)
+        expect(() => rsi.applyProposal(dir, result.proposal!.id)).toThrow('must pass holdout replay first')
+        expect([fs.readFileSync(configPath), fs.readFileSync(agentsPath)]).toEqual(before)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it.each(['draft', 'replay_failed', 'rejected', 'rolled_back'] as const)(
+      'rejects applying proposal in %s status without touching workspace files or state',
+      async status => {
+        const rsi = new RsiEvolutionEngine(await createCronusKernel())
+        const dir = createTempWorkspace(`unapproved-${status}`)
+        const configPath = path.join(dir, 'cronus.config.json')
+        const agentsPath = path.join(dir, 'AGENTS.md')
+        const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        try {
+          const state = rsi.loadState(dir)
+          state.proposals.push({
+            id: `prop-${status}`,
+            version: 1,
+            title: 'Unapproved rule',
+            rationale: 'Unverified',
+            target: 'prompt_spec',
+            mutation: { additionalStages: ['lint'], promptGuidance: 'Should not apply' },
+            evidenceRunIds: [],
+            status,
+            createdAt: new Date().toISOString()
+          })
+          rsi.saveState(dir, state)
+          const before = [configPath, agentsPath, stateFile].map(f => fs.readFileSync(f))
+
+          expect(() => rsi.applyProposal(dir, `prop-${status}`)).toThrow('must pass holdout replay first')
+          expect([configPath, agentsPath, stateFile].map(f => fs.readFileSync(f))).toEqual(before)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    )
+
+    it('detaches hardlinked AGENTS.md and cronus.config.json during applyProposal and rollback', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('hardlink-safety')
+      const configPath = path.join(dir, 'cronus.config.json')
+      const agentsPath = path.join(dir, 'AGENTS.md')
+      const externalConfig = path.join(dir, 'external-config.json')
+      const externalAgents = path.join(dir, 'external-agents.md')
+      try {
+        const origConfig = fs.readFileSync(configPath, 'utf8')
+        const origAgents = fs.readFileSync(agentsPath, 'utf8')
+        fs.linkSync(configPath, externalConfig)
+        fs.linkSync(agentsPath, externalAgents)
+
+        stageProposal(rsi, dir, 'hl-1', { additionalStages: ['lint'], promptGuidance: 'Hardlink safe guidance' })
+        rsi.applyProposal(dir, 'hl-1')
+
+        expect(fs.readFileSync(externalConfig, 'utf8')).toBe(origConfig)
+        expect(fs.readFileSync(externalAgents, 'utf8')).toBe(origAgents)
+        expect(fs.statSync(configPath).nlink).toBe(1)
+        expect(fs.statSync(agentsPath).nlink).toBe(1)
+
+        const appliedConfig = fs.readFileSync(configPath, 'utf8')
+        const appliedAgents = fs.readFileSync(agentsPath, 'utf8')
+        const postApplyExternalConfig = path.join(dir, 'post-apply-config.json')
+        const postApplyExternalAgents = path.join(dir, 'post-apply-agents.md')
+        fs.linkSync(configPath, postApplyExternalConfig)
+        fs.linkSync(agentsPath, postApplyExternalAgents)
+
+        expect(rsi.rollback(dir).version).toBe(0)
+        expect(fs.readFileSync(postApplyExternalConfig, 'utf8')).toBe(appliedConfig)
+        expect(fs.readFileSync(postApplyExternalAgents, 'utf8')).toBe(appliedAgents)
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(origConfig)
+        expect(fs.readFileSync(agentsPath, 'utf8')).toBe(origAgents)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('restores workspace files when state persistence fails during applyProposal or rollback', async () => {
+      const rsi = new RsiEvolutionEngine(await createCronusKernel())
+      const dir = createTempWorkspace('transactional-apply-rollback')
+      const configPath = path.join(dir, 'cronus.config.json')
+      const agentsPath = path.join(dir, 'AGENTS.md')
+      const stateFile = RsiEvolutionEngine.getStateFilePath(dir)
+      try {
+        const origConfig = fs.readFileSync(configPath, 'utf8')
+        const origAgents = fs.readFileSync(agentsPath, 'utf8')
+        stageProposal(rsi, dir, 'tx-1', { additionalStages: ['lint'], promptGuidance: 'Transactional rule' })
+        const origState = fs.readFileSync(stateFile, 'utf8')
+
+        const realRename = fs.renameSync.bind(fs)
+        vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+          if (String(newPath) === stateFile) throw new Error('Simulated state persistence failure')
+          return realRename(oldPath, newPath)
+        })
+
+        expect(() => rsi.applyProposal(dir, 'tx-1')).toThrow('Simulated state persistence failure')
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(origConfig)
+        expect(fs.readFileSync(agentsPath, 'utf8')).toBe(origAgents)
+        expect(fs.readFileSync(stateFile, 'utf8')).toBe(origState)
+
+        vi.restoreAllMocks()
+        expect(rsi.applyProposal(dir, 'tx-1').version).toBe(1)
+        const appliedConfig = fs.readFileSync(configPath, 'utf8')
+        const appliedAgents = fs.readFileSync(agentsPath, 'utf8')
+        const appliedState = fs.readFileSync(stateFile, 'utf8')
+
+        vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+          if (String(newPath) === stateFile) throw new Error('Simulated rollback persistence failure')
+          return realRename(oldPath, newPath)
+        })
+
+        expect(() => rsi.rollback(dir)).toThrow('Simulated rollback persistence failure')
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(appliedConfig)
+        expect(fs.readFileSync(agentsPath, 'utf8')).toBe(appliedAgents)
+        expect(fs.readFileSync(stateFile, 'utf8')).toBe(appliedState)
+
+        vi.restoreAllMocks()
+        expect(rsi.rollback(dir).version).toBe(0)
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(origConfig)
+        expect(fs.readFileSync(agentsPath, 'utf8')).toBe(origAgents)
+
+        fs.unlinkSync(configPath)
+        fs.unlinkSync(agentsPath)
+        stageProposal(rsi, dir, 'tx-created', { additionalStages: ['lint'], promptGuidance: 'Created rule' })
+        const createdStateFile = RsiEvolutionEngine.getStateFilePath(dir)
+        const stateBeforeCreated = fs.readFileSync(createdStateFile, 'utf8')
+        vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+          if (String(newPath) === createdStateFile) throw new Error('Simulated created-file persistence failure')
+          return realRename(oldPath, newPath)
+        })
+
+        expect(() => rsi.applyProposal(dir, 'tx-created')).toThrow('Simulated created-file persistence failure')
+        expect(fs.existsSync(configPath)).toBe(false)
+        expect(fs.existsSync(agentsPath)).toBe(false)
+        expect(fs.readFileSync(createdStateFile, 'utf8')).toBe(stateBeforeCreated)
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }

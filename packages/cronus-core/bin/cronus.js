@@ -641,7 +641,9 @@ async function main() {
             console.log(`Replay Notes: ${result.proposal.replayNotes}`)
             if (result.decisionCard) {
               console.log(`\n${result.decisionCard.formattedMarkdown}\n`)
-              console.log(`To apply this proposal, run: cronus rsi apply ${result.proposal.id} ${targetDir}`)
+              if (result.proposal.status === 'replay_passed') {
+                console.log(`To apply this proposal, run: cronus rsi apply ${result.proposal.id} ${targetDir}`)
+              }
             }
           }
           break
