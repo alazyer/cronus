@@ -264,6 +264,33 @@ describe('Cronus CLI Evolution: Config, Doctor, Status, and Pipeline Enhancement
         fs.rmSync(dir, { recursive: true, force: true })
       }
     })
+
+    it('enforces configured blockedPatterns in WorkspaceStatusInspector for parity with executeAudit', async () => {
+      const kernel = await createCronusKernel()
+      const inspector = new WorkspaceStatusInspector(kernel)
+      const pipeline = new DeliveryPipeline(kernel)
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-status-blocked-pattern-'))
+      try {
+        execFileSync('git', ['init', '-q'], { cwd: dir })
+        saveCronusConfig(dir, {
+          name: 'status-parity-app',
+          blockedPatterns: ['FORBIDDEN_DEBUG_TOKEN=']
+        })
+        fs.writeFileSync(path.join(dir, 'index.ts'), 'export const cfg = "FORBIDDEN_DEBUG_TOKEN=enabled";\n')
+
+        const audit = await pipeline.executeAudit(dir)
+        const status = await inspector.inspect(dir)
+
+        expect(audit.safe).toBe(false)
+        expect(status.auditSafe).toBe(false)
+        expect(status.auditIssues).toContain('Configured blocked pattern detected in diff: FORBIDDEN_DEBUG_TOKEN=')
+        const formatted = inspector.formatStatus(status)
+        expect(formatted).toContain('🔴 BLOCKED (Audit issues present)')
+        expect(formatted).toContain('BLOCKED ❌')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
   })
 
   describe('DeliveryPipeline Auto-Repair Loop in runFullDeliveryLoop', () => {

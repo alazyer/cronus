@@ -2,7 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { hasSignoffFile, isSignoffReportClean, readSafeSignoffFile, resolveSafeDirectory } from '@cronus/evidence'
 import { CronusKernelContext } from './kernel.js'
-import { loadCronusConfig, AUTONOMY_LEVELS, AutonomyLevel, filterConfiguredProtectedPaths } from './config.js'
+import {
+  loadCronusConfig,
+  AUTONOMY_LEVELS,
+  AutonomyLevel,
+  filterConfiguredProtectedPaths,
+  extractAddedDiffContent,
+  findConfiguredBlockedPatterns
+} from './config.js'
 import { GitHookManager } from './git-hook.js'
 
 export interface WorkspaceStatus {
@@ -54,6 +61,13 @@ export class WorkspaceStatusInspector {
       const red = this.ctx.guard.redact(diff.rawDiff)
       if (red.redactedCount > 0) {
         auditIssues.push(`Secrets detected in uncommitted diff (${red.redactedCount})`)
+      }
+      const blockedPatterns = findConfiguredBlockedPatterns(
+        extractAddedDiffContent(diff.rawDiff),
+        config.blockedPatterns
+      )
+      for (const pattern of blockedPatterns) {
+        auditIssues.push(`Configured blocked pattern detected in diff: ${this.ctx.guard.redact(pattern).text}`)
       }
     }
 

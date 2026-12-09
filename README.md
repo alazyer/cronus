@@ -175,14 +175,18 @@ flowchart LR
 | `cronus run <goal> [targetDir] [--level L1..L5] [--fix]` | Execute complete SDLC delivery loop with autonomy level boundaries |
 | `cronus taste run <goal> [targetDir] --profile <name> [--overrides <json>] [--level L1..L5] [--fix]` | Explicit taste-aware legacy delivery; structured context digest and actual result |
 
-Watch mode blocks verification and auto-repair when Gate 3 detects secrets or
-protected-path changes, including with `--fix`. Resolve audit issues; the next
+Watch mode blocks verification and auto-repair when Gate 3 detects secrets,
+protected-path changes, or configured `blockedPatterns` (also enforced in
+`cronus status`), including with `--fix`. Resolve audit issues; the next
 watched change is audited again before checks run.
 
 CI reports publish atomically with owner-only permissions (`0600`) in configured
-`evidenceDir`. Symlinked or nonregular report targets are refused; persistence
-failures fail the run without replacing previous report bytes or publishing a
-new GitHub summary. Delivery history is recorded separately, not transactionally.
+`evidenceDir` with secret-redacted stage outputs, summaries, and escaped GitHub
+Actions annotations (covering TypeScript, linter, test, and unparsed stage
+failures). Symlinked or nonregular `ci-report.json` or `$GITHUB_STEP_SUMMARY`
+targets are refused; persistence failures fail the run without replacing
+previous report bytes or publishing a new GitHub summary. Delivery history is
+recorded separately, not transactionally.
 
 Dashboard binds only to `127.0.0.1`; port `0` selects a free port. Open its printed
 URL to inspect topology and run one action at a time. Action requests require

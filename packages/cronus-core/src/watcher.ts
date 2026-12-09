@@ -71,7 +71,7 @@ export class CronusWatcher {
       if (!audit.safe) {
         console.error(`🛡️  [Gate 3: Security Alert] Found ${audit.issues.length} issue(s):`)
         for (const issue of audit.issues) {
-          console.error(`  - ${issue}`)
+          console.error(`  - ${this.ctx.guard.redact(issue).text}`)
         }
         console.error(`🛡️  [Gate 3: BLOCKED] Verification and auto-repair blocked until audit issues are resolved.`)
         if (this.stateMachine.canTransitionTo('idle')) {
@@ -93,9 +93,9 @@ export class CronusWatcher {
         return true
       }
 
-      console.error(`❌ [Gate 4: RED] ${verification.summary}`)
+      console.error(`❌ [Gate 4: RED] ${this.ctx.guard.redact(verification.summary).text}`)
       if (verification.feedbackPrompt) {
-        console.error(`\n${verification.feedbackPrompt}\n`)
+        console.error(`\n${this.ctx.guard.redact(verification.feedbackPrompt).text}\n`)
       }
 
       if (autoFix) {

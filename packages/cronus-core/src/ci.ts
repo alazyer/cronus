@@ -2,10 +2,52 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CronusKernelContext } from './kernel.js'
 import { DeliveryPipeline, AuditResult } from './delivery-pipeline.js'
-import { VerificationReport } from '@cronus/self-verifier'
-import { writeFileAtomically } from '@cronus/evidence'
+import { VerificationReport, StageResult } from '@cronus/self-verifier'
+import { resolveSafeDirectory, writeFileAtomically } from '@cronus/evidence'
 import { loadCronusConfig } from './config.js'
 import { DeliveryHistoryTracker } from './history.js'
+
+function escapeActionsData(value: string): string {
+  return value
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A')
+}
+
+function escapeActionsProperty(value: string): string {
+  return escapeActionsData(value)
+    .replace(/:/g, '%3A')
+    .replace(/,/g, '%2C')
+}
+
+function appendSafeStepSummary(summaryFile: string, content: string): void {
+  if (typeof summaryFile !== 'string' || !summaryFile.trim() || summaryFile.includes('\0')) {
+    throw new Error('GITHUB_STEP_SUMMARY must be a non-empty path')
+  }
+  const resolved = path.resolve(summaryFile.trim())
+  const safeParent = resolveSafeDirectory(path.dirname(resolved), false)
+  const targetPath = path.join(safeParent, path.basename(resolved))
+  const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false })
+  if (existing && !existing.isFile()) {
+    throw new Error('GITHUB_STEP_SUMMARY target is not a regular file')
+  }
+  let fd: number | undefined
+  try {
+    fd = fs.openSync(
+      targetPath,
+      fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW,
+      0o600
+    )
+    if (!fs.fstatSync(fd).isFile()) {
+      throw new Error('GITHUB_STEP_SUMMARY file descriptor is not a regular file')
+    }
+    fs.writeFileSync(fd, content, 'utf-8')
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* ignore */ }
+    }
+  }
+}
 
 export interface CiRunResult {
   passed: boolean
@@ -64,9 +106,32 @@ export class CronusCiRunner {
           file: fail.suite
         })
       }
+      const stageEntries = Object.values(verification.stages)
+      for (const stage of stageEntries) {
+        if (!stage || stage.passed) continue
+        if (stage.stage === 'typecheck' && verification.tsDiagnostics.length > 0) continue
+        if (stage.stage === 'test' && verification.testFailures.length > 0) continue
+        const detail = (stage.stderr || stage.stdout || verification.summary || 'Stage verification failed').trim()
+        this.emitCiAnnotation('error', `Stage "${stage.stage}" failed: ${detail}`)
+      }
+      if (stageEntries.length === 0 && verification.tsDiagnostics.length === 0 && verification.testFailures.length === 0) {
+        this.emitCiAnnotation('error', verification.summary || 'Verification failed')
+      }
     }
 
     const passed = audit.safe && verification.ok
+    const redactText = (text: string): string => this.ctx.guard.redact(text).text
+    const sanitizedIssues = audit.issues.map(redactText)
+    const sanitizedStages: Record<string, StageResult> = {}
+    for (const [stageKey, stageVal] of Object.entries(verification.stages ?? {})) {
+      if (!stageVal) continue
+      sanitizedStages[stageKey] = {
+        ...stageVal,
+        ...(typeof stageVal.command === 'string' ? { command: redactText(stageVal.command) } : {}),
+        ...(typeof stageVal.stdout === 'string' ? { stdout: redactText(stageVal.stdout) } : {}),
+        ...(typeof stageVal.stderr === 'string' ? { stderr: redactText(stageVal.stderr) } : {})
+      }
+    }
 
     // 3. Record in delivery history
     DeliveryHistoryTracker.recordRun(resolvedTarget, {
@@ -76,7 +141,7 @@ export class CronusCiRunner {
       tsErrorsCount: verification.tsDiagnostics.length,
       testFailuresCount: verification.testFailures.length,
       changedFilesCount: audit.changedFiles.length,
-      ...(!audit.safe && audit.issues.length > 0 ? { blockers: audit.issues } : {})
+      ...(!audit.safe && sanitizedIssues.length > 0 ? { blockers: sanitizedIssues } : {})
     })
 
     // 4. Save CI report
@@ -89,17 +154,17 @@ export class CronusCiRunner {
       targetDir: resolvedTarget,
       audit: {
         safe: audit.safe,
-        issues: audit.issues,
+        issues: sanitizedIssues,
         changedFiles: audit.changedFiles,
         secretsCount: audit.secretsCount
       },
       verification: {
         ok: verification.ok,
         totalDurationMs: verification.totalDurationMs,
-        stages: verification.stages,
+        stages: sanitizedStages,
         tsErrorsCount: verification.tsDiagnostics.length,
         testFailuresCount: verification.testFailures.length,
-        summary: verification.summary
+        summary: redactText(verification.summary ?? '')
       }
     }
 
@@ -111,7 +176,7 @@ export class CronusCiRunner {
     if (githubSummaryFile) {
       try {
         const markdown = this.generateSummaryMarkdown(ciReport)
-        fs.appendFileSync(githubSummaryFile, markdown + '\n', 'utf-8')
+        appendSafeStepSummary(githubSummaryFile, markdown + '\n')
         githubSummaryWritten = true
       } catch (err) {
         console.warn(`[CI Runner] Could not write to GITHUB_STEP_SUMMARY: ${String(err)}`)
@@ -131,16 +196,19 @@ export class CronusCiRunner {
    * Emits workflow annotation for GitHub Actions / GitLab CI.
    */
   private emitCiAnnotation(level: 'error' | 'warning' | 'notice', message: string, opts?: { file?: string; line?: number }): void {
+    const safeMessage = this.ctx.guard.redact(message).text
+    const safeFile = opts?.file ? this.ctx.guard.redact(opts.file).text : undefined
     if (process.env['GITHUB_ACTIONS']) {
       const parts: string[] = []
-      if (opts?.file) parts.push(`file=${opts.file}`)
-      if (opts?.line) parts.push(`line=${opts.line}`)
+      if (safeFile) parts.push(`file=${escapeActionsProperty(safeFile)}`)
+      if (opts?.line !== undefined && Number.isFinite(opts.line)) parts.push(`line=${escapeActionsProperty(String(opts.line))}`)
       const params = parts.length > 0 ? ` ${parts.join(',')}` : ''
-      console.log(`::${level}${params}::${message}`)
+      console.log(`::${level}${params}::${escapeActionsData(safeMessage)}`)
     } else {
       const prefix = level === 'error' ? '❌' : level === 'warning' ? '⚠️' : 'ℹ️'
-      const loc = opts?.file ? ` [${opts.file}${opts.line ? `:${opts.line}` : ''}]` : ''
-      console.log(`${prefix}${loc} ${message}`)
+      const cleanFile = safeFile ? safeFile.replace(/[\r\n]+/g, ' ') : undefined
+      const loc = cleanFile ? ` [${cleanFile}${opts?.line ? `:${opts.line}` : ''}]` : ''
+      console.log(`${prefix}${loc} ${safeMessage.replace(/[\r\n]+/g, ' ')}`)
     }
   }
 
@@ -149,6 +217,30 @@ export class CronusCiRunner {
   }
 
   private generateSummaryMarkdown(report: any): string {
+    const stages = report?.verification?.stages ?? {}
+    const tsStage = stages.typecheck
+    const lintStage = stages.lint
+    const testStage = stages.test
+    const tsErrorsCount = Number(report?.verification?.tsErrorsCount ?? 0)
+    const testFailuresCount = Number(report?.verification?.testFailuresCount ?? 0)
+    const verificationOk = Boolean(report?.verification?.ok ?? report?.passed)
+
+    const tsPassed = tsStage ? Boolean(tsStage.passed) && tsErrorsCount === 0 : tsErrorsCount === 0 && verificationOk
+    const tsDetail = tsErrorsCount > 0 || tsPassed ? `${tsErrorsCount} diagnostic errors` : 'Typecheck stage failed'
+
+    const testPassed = testStage ? Boolean(testStage.passed) && testFailuresCount === 0 : testFailuresCount === 0 && verificationOk
+    const testDetail = testFailuresCount > 0 || testPassed ? `${testFailuresCount} failed tests` : 'Test stage failed'
+
+    const rows = [
+      `| Gate 3 | Secret & Path Audit | ${report.audit.safe ? '✅ Pass' : '❌ Fail'} | ${report.audit.issues.length} issues |`,
+      `| Gate 4 | TypeScript Verification | ${tsPassed ? '✅ Clean' : '❌ Errors'} | ${tsDetail} |`
+    ]
+    if (lintStage !== undefined) {
+      const lintPassed = Boolean(lintStage.passed)
+      rows.push(`| Gate 4 | Linter Verification | ${lintPassed ? '✅ Clean' : '❌ Errors'} | ${lintPassed ? '0 lint errors' : 'Lint stage failed'} |`)
+    }
+    rows.push(`| Gate 4 | Test Suite Verification | ${testPassed ? '✅ Clean' : '❌ Failures'} | ${testDetail} |`)
+
     return [
       `# Cronus SDLC Quality Gate Report`,
       `\n**Overall Status:** ${report.passed ? '🟢 PASSED' : '🔴 FAILED'}`,
@@ -157,9 +249,7 @@ export class CronusCiRunner {
       `\n## Gate Results`,
       `| Gate | Check | Status | Details |`,
       `| :--- | :--- | :--- | :--- |`,
-      `| Gate 3 | Secret & Path Audit | ${report.audit.safe ? '✅ Pass' : '❌ Fail'} | ${report.audit.issues.length} issues |`,
-      `| Gate 4 | TypeScript Verification | ${report.verification.tsErrorsCount === 0 ? '✅ Clean' : '❌ Errors'} | ${report.verification.tsErrorsCount} diagnostic errors |`,
-      `| Gate 4 | Test Suite Verification | ${report.verification.testFailuresCount === 0 ? '✅ Clean' : '❌ Failures'} | ${report.verification.testFailuresCount} failed tests |`
+      ...rows
     ].join('\n')
   }
 }

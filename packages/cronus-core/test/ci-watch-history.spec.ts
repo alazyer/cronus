@@ -259,6 +259,104 @@ describe('Cronus CLI Evolution: CI, Watch, and History Engines', () => {
         delete process.env['GITHUB_STEP_SUMMARY']
       }
     })
+
+    it('redacts secrets in ci-report.json and annotations, escapes GitHub Actions commands, reports lint/unparsed stage failures, and blocks symlinked GITHUB_STEP_SUMMARY', async () => {
+      const kernel = await createCronusKernel()
+      const ciRunner = new CronusCiRunner(kernel)
+      const rawSecret = 'ghp_' + 'Z'.repeat(36)
+
+      vi.spyOn(kernel.verifier, 'verify').mockResolvedValueOnce({
+        ok: false,
+        totalDurationMs: 55,
+        stages: {
+          typecheck: {
+            stage: 'typecheck',
+            command: 'pnpm run typecheck',
+            exitCode: 1,
+            passed: false,
+            durationMs: 25,
+            stdout: '',
+            stderr: `UNVERIFIED: typecheck crashed with token ${rawSecret}`
+          },
+          lint: {
+            stage: 'lint',
+            command: 'pnpm run lint',
+            exitCode: 1,
+            passed: false,
+            durationMs: 15,
+            stdout: `Lint error in src/a,b:c.ts with ${rawSecret}`,
+            stderr: ''
+          },
+          test: {
+            stage: 'test',
+            command: 'pnpm run test',
+            exitCode: 1,
+            passed: false,
+            durationMs: 15,
+            stdout: '',
+            stderr: `Test leaked ${rawSecret}`
+          }
+        },
+        tsDiagnostics: [],
+        testFailures: [
+          {
+            suite: 'src/evil,file:name\n::set-output.spec.ts',
+            testName: 'handles 100% of tokens\r\n::error::injected',
+            message: `Expected ${rawSecret} to be masked`
+          }
+        ],
+        feedbackPrompt: `Fix ${rawSecret}`,
+        summary: `FAIL: Verification failed (${rawSecret})`
+      })
+
+      const targetSummary = path.join(tempDir, 'outside-target.md')
+      fs.writeFileSync(targetSummary, 'untouched', 'utf-8')
+      const symlinkSummary = path.join(tempDir, 'symlink-summary.md')
+      fs.symlinkSync(targetSummary, symlinkSummary)
+
+      vi.stubEnv('GITHUB_ACTIONS', 'true')
+      vi.stubEnv('GITHUB_STEP_SUMMARY', symlinkSummary)
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const result = await ciRunner.run(tempDir)
+      expect(result.passed).toBe(false)
+      expect(result.githubSummaryWritten).toBe(false)
+      expect(fs.readFileSync(targetSummary, 'utf-8')).toBe('untouched')
+      expect(warnSpy).toHaveBeenCalled()
+
+      // Verify ci-report.json contains zero raw secrets
+      const reportRaw = fs.readFileSync(result.reportPath, 'utf-8')
+      expect(reportRaw).not.toContain(rawSecret)
+      const reportJson = JSON.parse(reportRaw)
+      expect(reportJson.verification.stages.typecheck.stderr).toContain('[REDACTED_')
+      expect(reportJson.verification.stages.lint.stdout).toContain('[REDACTED_')
+      expect(reportJson.verification.stages.test.stderr).toContain('[REDACTED_')
+      expect(reportJson.verification.summary).toContain('[REDACTED_')
+
+      // Verify GitHub Actions annotations are redacted, escaped against workflow injection, and cover lint + unparsed typecheck failure
+      const loggedLines = logSpy.mock.calls.map(call => call.join(' '))
+      const allLogged = loggedLines.join('\n')
+      expect(allLogged).not.toContain(rawSecret)
+      const errorAnnotations = loggedLines.filter(line => line.startsWith('::error'))
+      expect(errorAnnotations.length).toBeGreaterThanOrEqual(3)
+      for (const line of errorAnnotations) {
+        expect(line).not.toContain('\n')
+        expect(line).not.toContain('\r')
+      }
+      expect(errorAnnotations.some(line =>
+        line.includes('file=src/evil%2Cfile%3Aname%0A%3A%3Aset-output.spec.ts') &&
+        line.includes('100%25 of tokens%0D%0A::error::injected')
+      )).toBe(true)
+      expect(errorAnnotations.some(line => line.includes('Stage "typecheck" failed:'))).toBe(true)
+      expect(errorAnnotations.some(line => line.includes('Stage "lint" failed:'))).toBe(true)
+
+      // Verify summary markdown truthfully reports failed typecheck (even with 0 parsed tsDiagnostics) and failed lint stage
+      const summaryMd = ciRunner.formatCiSummary(reportJson)
+      expect(summaryMd).toContain('| Gate 4 | TypeScript Verification | ❌ Errors |')
+      expect(summaryMd).toContain('| Gate 4 | Linter Verification | ❌ Errors |')
+      expect(summaryMd).toContain('| Gate 4 | Test Suite Verification | ❌ Failures |')
+    })
   })
 
   describe('CronusWatcher', () => {
