@@ -1,17 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { stripVTControlCharacters } from 'node:util'
 import { SecretRedactor } from '@cronus/guard'
 import { resolveSafeDirectory } from '@cronus/evidence'
 import { loadCronusConfig } from './config.js'
 import { atomicJSON } from './native/storage.js'
+import { safeTerminalText } from './safe-catalog.js'
 
 const MAX_HISTORY_BYTES = 4 * 1024 * 1024
 const historyRedactor = new SecretRedactor()
-
-function safeHistoryText(text: string): string {
-  return stripVTControlCharacters(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
-}
 
 function isRunRecord(value: unknown): value is DeliveryRunRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -166,7 +162,7 @@ export class DeliveryHistoryTracker {
    */
   static formatRun(record: DeliveryRunRecord): string {
     const icon = record.passed ? 'PASSED ✅' : 'FAILED ❌'
-    return safeHistoryText([
+    return safeTerminalText([
       `### Delivery Run: \`${record.id}\``,
       `- **Goal**: ${record.goal}`,
       `- **Outcome**: ${icon}`,
@@ -230,7 +226,7 @@ export class DeliveryHistoryTracker {
 
     if (summary.records.length === 0) {
       lines.push(`\n_No delivery history recorded yet. Run "cronus verify" or "cronus run" to build metrics._`)
-      return safeHistoryText(lines.join('\n'))
+      return safeTerminalText(lines.join('\n'))
     }
 
     lines.push(`\n--- Recent Executions (Last 10) ---`)
@@ -242,7 +238,7 @@ export class DeliveryHistoryTracker {
       lines.push(`${icon} ${timeStr} | "${r.goal}" | ${r.totalDurationMs}ms | TS Errors: ${r.tsErrorsCount}, Tests Failed: ${r.testFailuresCount}${repairBadge}`)
     }
 
-    return safeHistoryText(lines.join('\n'))
+    return safeTerminalText(lines.join('\n'))
   }
 }
 

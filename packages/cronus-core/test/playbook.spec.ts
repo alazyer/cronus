@@ -44,6 +44,53 @@ const sampleCustomCatalog = {
   }
 }
 
+it.each([
+  { name: 'CSI', controls: '\u001b[31m\u001b[0m' },
+  { name: 'OSC', controls: '\u001b]52;c;c2FmZQ==\u0007\u001b]0;title\u001b\\' },
+  { name: 'C0 and C1', controls: '\u0007\b\r\u001bZ\u007f\u0085\u009b2J\u009f' }
+])('safely displays $name playbook data without changing canonical metadata', ({ controls }) => {
+  const root = worktree()
+  const catalog = structuredClone(sampleCustomCatalog)
+  const definition = catalog.playbooks['db-migration']
+  definition.title = controls + 'Visible \u754c'
+  definition.summary = controls + 'Summary\nline\tcolumn'
+  definition.requiredPlanSections = [controls + 'Migration Steps']
+  definition.stages.plan = [controls + 'Plan guidance']
+  definition.stopRules = [controls + 'Stop guidance']
+  definition.reviewFocus = [controls + 'Review guidance']
+  const filename = path.join(root, 'cronus.playbooks.json')
+  fs.writeFileSync(filename, JSON.stringify(catalog))
+  const before = fs.readFileSync(filename)
+  const snapshot = resolvePlaybook(root, { id: 'db-migration' })!
+  const original = JSON.stringify(snapshot)
+  for (const output of [
+    formatPlaybookDetail(snapshot),
+    formatPlaybookContext(projectPlaybookView(snapshot, 'plan', 0))
+  ]) {
+    expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(output)).toBe(false)
+    expect(output).toContain('Terminal controls removed')
+    expect(output).toContain('Migration Steps')
+    expect(output).toContain('Plan guidance')
+  }
+  expect(formatPlaybookDetail(snapshot)).toContain('Visible \u754c')
+  expect(formatPlaybookDetail(snapshot)).toContain('Summary\nline\tcolumn')
+  const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/cronus.js')
+  for (const args of [['list', root], ['show', 'db-migration', root]]) {
+    const plain = spawnSync(process.execPath, [cliPath, 'playbook', ...args], { encoding: 'utf8', timeout: 5000 })
+    expect(plain.status).toBe(0)
+    expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(plain.stdout)).toBe(false)
+    expect(plain.stdout).toContain('Terminal controls removed')
+    const json = spawnSync(process.execPath, [cliPath, 'playbook', ...args, '--json'], { encoding: 'utf8', timeout: 5000 })
+    expect(json.status).toBe(0)
+    expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(json.stdout)).toBe(false)
+    const result = JSON.parse(json.stdout)
+    expect(args[0] === 'show' ? result.playbook : result.playbooks.find((pb: { id: string }) => pb.id === snapshot.id)).toEqual(snapshot)
+  }
+  expect(JSON.stringify(snapshot)).toBe(original)
+  expect(validatePlaybookSnapshot(snapshot).digest).toBe(snapshot.digest)
+  expect(fs.readFileSync(filename).equals(before)).toBe(true)
+})
+
 it('ships 4 deeply frozen built-in playbooks resolvable with zero catalog file', () => {
   const builtins = listBuiltinPlaybooks()
   expect(builtins.map(p => p.id)).toEqual([...BUILTIN_PLAYBOOK_IDS])

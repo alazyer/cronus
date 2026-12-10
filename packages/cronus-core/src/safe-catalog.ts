@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { stripVTControlCharacters } from 'node:util'
 
 export interface SafeCatalogBytes {
   readonly bytes: Buffer
@@ -53,4 +54,20 @@ export function readSafeCatalog(
     text,
     sha256: createHash('sha256').update(bytes).digest('hex')
   }
+}
+
+export function safeTerminalText(text: string): string {
+  return stripVTControlCharacters(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+}
+
+export function formatTerminalText(text: string): string {
+  const safe = safeTerminalText(text)
+  return safe === text ? safe : `[Cronus Display] Terminal controls removed; inspect JSON for canonical metadata.\n${safe}`
+}
+
+export function formatTerminalJSON(value: unknown): string {
+  const json = JSON.stringify(value, null, 2)
+  if (json === undefined) throw new TypeError('Cannot serialize JSON value')
+  return json.replace(/[\u007f-\u009f]/g, character =>
+    `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }

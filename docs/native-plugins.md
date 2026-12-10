@@ -316,6 +316,11 @@ plans, human/independent reviews, final signoff and optional historical
 failure streak without re-reading `cronus.playbooks.json`. See the runnable
 [playbook demo](../examples/playbook-demo/README.md).
 
+Plain-text playbook displays remove VT sequences and unsafe C0/C1 controls,
+preserving Unicode, LF and TAB. Changed displays warn that JSON contains the
+canonical metadata; catalogs, snapshots and enforced section names are not
+rewritten. Playbook CLI JSON escapes DEL/C1 without changing decoded data.
+
 ## Managed workflow
 
 Launch at the Git worktree root. Pi's native bash has no per-call cwd option;

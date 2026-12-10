@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { SecretRedactor } from '@cronus/guard/secret-redactor'
-import { readSafeCatalog } from './safe-catalog.js'
+import { formatTerminalText, readSafeCatalog } from './safe-catalog.js'
 
 export type PlaybookStage = 'understand' | 'plan' | 'implement' | 'verify' | 'review' | 'finalize'
 export type PlaybookSource = 'builtin' | 'project'
@@ -609,7 +609,7 @@ export function formatPlaybookContext(view?: PlaybookView): string {
   pushSection(lines, `Active Stage (${view.activeStage})`, view.activeStageSteps)
   pushSection(lines, 'Review Focus', view.reviewFocus)
   pushSection(lines, 'Stop Rules', view.stopRules)
-  return lines.join('\n')
+  return formatTerminalText(lines.join('\n'))
 }
 
 export function formatPlaybookDetail(snapshot: PlaybookSnapshot): string {
@@ -629,5 +629,5 @@ export function formatPlaybookDetail(snapshot: PlaybookSnapshot): string {
   }
   pushSection(lines, 'Review Focus', snapshot.reviewFocus)
   pushSection(lines, 'Stop Rules', snapshot.stopRules)
-  return lines.join('\n')
+  return formatTerminalText(lines.join('\n'))
 }

@@ -22,7 +22,7 @@ import { CronusWatcher } from '../dist/watcher.js'
 import { AdversarialReviewEngine } from '../dist/adversarial-review.js'
 import { decomposePrd, formatPrdContractMarkdown } from '../dist/prd-decomposer.js'
 import { preparePrdDraft, writePrdDraft } from '../dist/prd-draft.js'
-import { readSafeCatalog } from '../dist/safe-catalog.js'
+import { formatTerminalJSON, formatTerminalText, readSafeCatalog } from '../dist/safe-catalog.js'
 import { productInputPath, scopedPath } from '../dist/native/storage.js'
 import { RsiEvolutionEngine } from '../dist/rsi/index.js'
 
@@ -66,16 +66,18 @@ function runPlaybookCommand(args) {
       if (rest.length > 1) throw new PlaybookError('Usage: cronus playbook list [targetDir] [--json]')
       const inspection = listAvailablePlaybooks(path.resolve(process.cwd(), rest[0] ?? '.'))
       if (isJson) {
-        console.log(JSON.stringify({ ok: true, ...inspection }, null, 2))
+        console.log(formatTerminalJSON({ ok: true, ...inspection }))
         return
       }
       console.log(`Available Playbooks (${inspection.playbooks.length}):`)
       for (const pb of inspection.playbooks) {
         const streak = pb.maxConsecutiveVerifyFailures !== undefined
           ? ` | stop: ${pb.maxConsecutiveVerifyFailures} failed waves` : ''
-        console.log(`  - ${pb.id} [${pb.source}] (${pb.minLevel}${streak}) ${pb.digest.slice(0, 12)}`)
-        console.log(`    ${pb.summary}`)
-        console.log(`    Sections: ${pb.requiredPlanSections.map(s => `## ${s}`).join(', ')}`)
+        console.log(formatTerminalText([
+          `  - ${pb.id} [${pb.source}] (${pb.minLevel}${streak}) ${pb.digest.slice(0, 12)}`,
+          `    ${pb.summary}`,
+          `    Sections: ${pb.requiredPlanSections.map(s => `## ${s}`).join(', ')}`
+        ].join('\n')))
       }
       return
     }
@@ -84,7 +86,7 @@ function runPlaybookCommand(args) {
         throw new PlaybookError('Usage: cronus playbook show <id> [targetDir] [--json]')
       }
       const snapshot = resolvePlaybook(path.resolve(process.cwd(), rest[1] ?? '.'), { id: rest[0] })
-      console.log(isJson ? JSON.stringify({ ok: true, playbook: snapshot }, null, 2) : formatPlaybookDetail(snapshot))
+      console.log(isJson ? formatTerminalJSON({ ok: true, playbook: snapshot }) : formatPlaybookDetail(snapshot))
       return
     }
     if (sub === 'validate') {
@@ -93,13 +95,13 @@ function runPlaybookCommand(args) {
       const projectPlaybooks = inspection.playbooks.filter(pb => pb.source === 'project').map(pb => pb.id)
       const builtinCount = inspection.playbooks.length - projectPlaybooks.length
       if (isJson) {
-        console.log(JSON.stringify({
+        console.log(formatTerminalJSON({
           ok: true,
           hasProjectCatalog: inspection.hasProjectCatalog,
           ...(inspection.catalogPath ? { catalogPath: inspection.catalogPath, catalogSha256: inspection.catalogSha256 } : {}),
           builtinCount,
           projectPlaybooks
-        }, null, 2))
+        }))
         return
       }
       console.log(inspection.hasProjectCatalog
@@ -113,9 +115,9 @@ function runPlaybookCommand(args) {
       ? error.message
       : '[Cronus Playbook] Playbook command failed; check target directory and catalog'
     if (isJson || args.slice(1).includes('--json')) {
-      console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+      console.log(formatTerminalJSON({ ok: false, error: message }))
     } else {
-      console.error(message)
+      console.error(formatTerminalText(message))
     }
     process.exitCode = 1
   }
