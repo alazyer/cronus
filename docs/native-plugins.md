@@ -42,6 +42,7 @@ cronus plugin doctor pi --project /path/to/repo
 cronus plugin uninstall pi --project /path/to/repo --apply
 
 cronus plugin install opencode --project /path/to/repo --apply
+cronus plugin doctor opencode --project /path/to/repo
 
 cronus plugin install copilot --project /path/to/repo --apply
 cronus plugin doctor copilot --project /path/to/repo
@@ -58,6 +59,17 @@ roll back only files changed by that operation. Uninstall preserves other
 plugins, host settings and delivery evidence.
 Ownership and failed-write cleanup compare exact on-disk bytes, not decoded
 text; byte edits that decode identically still count as modifications.
+
+OpenCode selects an adapter for exact CLI versions `1.19.3` or `2.5.1` by
+probing `opencode --version`; other versions are not selected. The `2.5.1`
+adapter requires a local workspace and rejects Code Mode during managed runs.
+Missing or ambiguous shell evidence cannot pass verification. If the host
+cannot be probed, select the intended version explicitly, for example
+`cronus plugin install opencode --host-version 2.5.1 --apply`. Doctor still
+reports the missing probe; an explicit version cannot override a detected
+different version. An owned legacy installation can be upgraded with install
+after upgrading the host. A manually installed, unowned `cronus.js` is never
+adopted or overwritten: back it up and remove it yourself before installation.
 
 User scope is explicit and requires an **existing native directory**, not an
 inferred home location:
@@ -641,8 +653,9 @@ Missing, oversized, malformed or truncated metadata cannot pass.
 
 Build all packages before the test suite. Pi's tests use its actual SDK loader
 and native dispatcher, with synthetic assistant messages rather than a model.
-DSH needs the inspected built rc.5 checkout. OpenCode needs CLI `1.19.3` and the
-isolated probe dependency bootstrap. Copilot CLI has no scriptable way to reply
+DSH needs the inspected built rc.5 checkout. The original OpenCode smoke needs
+CLI `1.19.3` and the isolated probe dependency bootstrap; the v2 smoke needs
+CLI `2.5.1`. Copilot CLI has no scriptable way to reply
 to an interactive host permission prompt headlessly, so its evidence drives
 `createCronusExtension`'s hooks/tools directly with real shell execution and a
 fake session event emitter instead of a live `copilot` process:
@@ -657,6 +670,9 @@ rtk proxy node scripts/smoke-opencode.js
 rtk proxy node scripts/smoke-opencode.js --l2
 rtk proxy node scripts/smoke-opencode.js --deny-inventory
 rtk proxy node scripts/smoke-opencode.js --auto-allow
+# With OpenCode 2.5.1 instead of 1.19.3:
+rtk proxy node scripts/smoke-opencode-v2.js
+rtk proxy node scripts/smoke-opencode-v2.js --autodiscovery
 rtk proxy pnpm --filter @cronus/copilot test
 rtk proxy pnpm run pack
 ```

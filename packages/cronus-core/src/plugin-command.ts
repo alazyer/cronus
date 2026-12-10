@@ -16,6 +16,7 @@ interface Options {
   project?: string
   configDir?: string
   profile?: string
+  hostVersion?: string
 }
 
 export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|opencode|copilot [options]
@@ -28,11 +29,17 @@ export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|openco
   --profile <name>        DSH only: explicit existing named native profile
   --overlay               DSH only: emit an explicit --patch overlay instead
                           of owning the profile's cordis.patch.yml
+  --host-version <version>
+                          OpenCode only: select exact available version when
+                          the executable cannot be probed
   --apply                 Write/remove owned files; default is read-only preview
-Doctor checks files, runtime and exact CLI pin, not live hook behavior.
+Doctor checks files, runtime and exact CLI version, not live hook behavior.
 No host upgrade, global configuration merge, credentials or model loop.`
 
-const pins: Record<Host, string> = { pi: '1.5.1', dsh: '0.1.0-rc.5', opencode: '1.19.3', copilot: '1.0.106' }
+const openCodeV2Version = '2.5.1'
+const versions: Record<Host, readonly string[]> = {
+  pi: ['1.5.1'], dsh: ['0.1.0-rc.5'], opencode: ['1.19.3', openCodeV2Version], copilot: ['1.0.106']
+}
 
 function invalid(message: string): never {
   throw new NativeDeliveryError('INVALID_INSTALLATION', message + '\n' + PLUGIN_HELP)
@@ -59,9 +66,13 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
     } else if (flag === '--project') options.project = value
     else if (flag === '--config-dir') options.configDir = value
     else if (flag === '--profile') options.profile = value
+    else if (flag === '--host-version') options.hostVersion = value
     else invalid(`Unknown option: ${flag}`)
   }
   if (action === 'doctor' && options.apply) invalid('Doctor is read-only; do not use --apply')
+  if (options.hostVersion && (host !== 'opencode' || action === 'uninstall' || !versions.opencode.includes(options.hostVersion))) {
+    invalid('--host-version requires install or doctor for an exact available OpenCode version')
+  }
   if (host === 'dsh') {
     if (options.scope !== 'profile' || options.project || !options.configDir
       || !options.profile || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(options.profile)) {
@@ -122,13 +133,22 @@ function layout(options: Options, cwd: string) {
   }
 }
 
-function payload(host: Host, target: ReturnType<typeof layout>, assetDirectories: string[]): PluginFile[] {
-  const filename = assetDirectories.map(root => path.join(root, host, 'index.mjs')).find(file => fs.existsSync(file))
+function payload(host: Host, target: ReturnType<typeof layout>, assetDirectories: string[], hostVersion?: string): PluginFile[] {
+  const asset = host === 'opencode' && hostVersion === openCodeV2Version ? 'index-v2.mjs' : 'index.mjs'
+  const filename = assetDirectories.map(root => path.join(root, host, asset)).find(file => fs.existsSync(file))
   if (!filename) throw new NativeDeliveryError('MISSING_PLUGIN_ASSET', `Missing bundled ${host} asset; distribute plugins/ with the CLI or build all native packages`)
   return [
     { path: target.module, content: fs.readFileSync(filename, 'utf8') },
     ...(target.patch ? [{ path: target.patch, content: `- insert:\n    - id: cronus\n      name: ${JSON.stringify(target.module)}\n` }] : [])
   ]
+}
+
+function probeVersion(host: Host): string | undefined {
+  const probe = childProcess.spawnSync(host, ['--version'], { encoding: 'utf8', timeout: 5000 })
+  const line = probe.status === 0 ? (probe.stdout.split('\n')[0] ?? '').trim() : undefined
+  return line === undefined ? undefined : host === 'copilot'
+    ? line.match(/^GitHub Copilot CLI (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.?$/)?.[1]
+    : line.match(/^(?:(?:pi|dsh|opencode)\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1]
 }
 
 function runtimeCompatible(host: Host): boolean {
@@ -144,28 +164,41 @@ export function nativePluginCommand(
   const { action, options } = parse(args)
   const target = layout(options, context.cwd)
   const base = {
-    host: options.host, scope: options.scope, supportedHostVersion: pins[options.host],
+    host: options.host, scope: options.scope,
+    ...(options.host === 'opencode'
+      ? { supportedHostVersions: versions.opencode }
+      : { supportedHostVersion: versions[options.host][0] }),
     activation: target.activation
   }
   if (action === 'uninstall') return {
     ...base, ...uninstallPluginFiles(target.record, target.targets, options.apply)
   }
-  const files = payload(options.host, target, context.assetDirectories)
+  const hostVersion = options.host === 'opencode' || action === 'doctor' ? probeVersion(options.host) : undefined
+  const issues: string[] = []
+  if (options.host === 'opencode') {
+    if (hostVersion && !versions.opencode.includes(hostVersion)) issues.push(`Unsupported host version ${hostVersion}; available exact versions: ${versions.opencode.join(', ')}`)
+    if (hostVersion && options.hostVersion && hostVersion !== options.hostVersion) issues.push(`Requested host version ${options.hostVersion} does not match detected version ${hostVersion}`)
+    if (!hostVersion && !options.hostVersion) issues.push('Host version probe failed or executable is missing; select an exact version with --host-version')
+    if (action === 'install' && issues.length) invalid(issues.join('; '))
+  }
+  const selectedVersion = hostVersion ?? options.hostVersion
+  const canSelect = options.host !== 'opencode' || (!!selectedVersion && versions.opencode.includes(selectedVersion)
+    && (!options.hostVersion || !hostVersion || options.hostVersion === hostVersion))
+  const files = canSelect ? payload(options.host, target, context.assetDirectories, selectedVersion) : undefined
   if (action === 'install') return {
-    ...base, ...installPluginFiles(files, target.record, options.apply),
+    ...base, ...installPluginFiles(files!, target.record, options.apply),
     note: 'Files only; restart the selected native host and run plugin doctor. Existing host settings are not merged or overwritten.'
   }
-  const issues: string[] = []
   let installed = false
   let updateAvailable = false
   let remediation: string | undefined
   try {
-    const preview = installPluginFiles(files, target.record)
+    const preview = installPluginFiles(files ?? target.targets.map(file => ({ path: file, content: '' })), target.record)
     installed = fs.existsSync(target.record)
-    updateAvailable = installed && preview.changed
+    updateAvailable = !!files && installed && preview.changed
     if (!installed) issues.push('Cronus-owned installation is missing')
     if (updateAvailable) issues.push('Installed payload differs from this distribution; preview install to update')
-    if (!installed || updateAvailable) {
+    if (files && (!installed || updateAvailable)) {
       remediation = ['cronus', 'plugin', 'install', ...args.slice(1), '--apply']
         .map(arg => /^[a-zA-Z0-9_./:-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`)
         .join(' ')
@@ -174,13 +207,8 @@ export function nativePluginCommand(
     if (!(error instanceof NativeDeliveryError) || !['INSTALL_CONFLICT', 'INVALID_INSTALLATION'].includes(error.code)) throw error
     issues.push(error.message)
   }
-  const probe = childProcess.spawnSync(options.host, ['--version'], { encoding: 'utf8', timeout: 5000 })
-  const versionLine = probe.status === 0 ? (probe.stdout.split('\n')[0] ?? '').trim() : undefined
-  const hostVersion = versionLine === undefined ? undefined : options.host === 'copilot'
-    ? versionLine.match(/^GitHub Copilot CLI (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.?$/)?.[1]
-    : versionLine.match(/^(?:(?:pi|dsh|opencode)\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1]
-  if (!hostVersion) issues.push('Host version probe failed or executable is missing; inspect the native host separately')
-  else if (hostVersion !== pins[options.host]) issues.push(`Unsupported host version ${hostVersion}; expected exact pin ${pins[options.host]}`)
+  if (!hostVersion && (options.host !== 'opencode' || options.hostVersion)) issues.push('Host version probe failed or executable is missing; inspect the native host separately')
+  else if (hostVersion && options.host !== 'opencode' && !versions[options.host].includes(hostVersion)) issues.push(`Unsupported host version ${hostVersion}; expected exact pin ${versions[options.host][0]}`)
   if (!runtimeCompatible(options.host)) issues.push(`Current Node ${process.versions.node} is unsupported; Cronus does not upgrade it`)
   return {
     ...base, action: 'doctor' as const, ok: issues.length === 0, installed, updateAvailable,

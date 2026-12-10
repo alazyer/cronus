@@ -5,6 +5,11 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./server": "./dist/v2.js",
+    "./*": "./*"
+  },
   "files": ["dist"],
   "scripts": {
     "build": "tsc -b && node ../../scripts/bundle-plugin.js opencode",

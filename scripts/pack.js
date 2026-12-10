@@ -38,6 +38,7 @@ async function pack() {
     fs.mkdirSync(pluginDir, { recursive: true })
     fs.copyFileSync(path.join(distDir, 'plugins', host, 'index.mjs'), path.join(pluginDir, 'index.mjs'))
   }
+  fs.copyFileSync(path.join(distDir, 'plugins/opencode/index-v2.mjs'), path.join(stagingDir, 'plugins/opencode/index-v2.mjs'))
   fs.mkdirSync(path.join(stagingDir, 'docs'), { recursive: true })
   for (const file of ['native-plugins.md', 'host-compatibility.md']) {
     fs.copyFileSync(path.join(rootDir, 'docs', file), path.join(stagingDir, 'docs', file))
@@ -56,7 +57,7 @@ async function pack() {
     bin: {
       cronus: './bin/cronus.mjs'
     },
-    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`)],
+    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs'],
     engines: { node: '>=20' },
     dependencies: {
       typescript: JSON.parse(fs.readFileSync(path.join(rootDir, 'node_modules/typescript/package.json'), 'utf8')).version
@@ -110,11 +111,15 @@ async function pack() {
     fs.mkdirSync(path.join(worktree, '.git'), { recursive: true })
     fs.writeFileSync(path.join(worktree, 'package.json'), '{"type":"commonjs"}')
     fs.writeFileSync(path.join(worktree, 'index.ts'), 'export const value: number = 2;\n')
-    const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree })
+    const hostBin = path.join(smoke, 'host-bin')
+    fs.mkdirSync(hostBin)
+    const openCodeProbe = path.join(hostBin, 'opencode')
+    fs.writeFileSync(openCodeProbe, '#!/bin/sh\nprintf "1.19.3\\n"\n', { mode: 0o755 })
+    const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree, env: { ...process.env, PATH: `${hostBin}${path.delimiter}${process.env.PATH ?? ''}` } })
     assert.ok(invoke(['ground', worktree]).includes('Gate 1'), 'Legacy grounding must remain available')
     fs.writeFileSync(path.join(worktree, 'cronus.config.json'), '{invalid legacy config')
     for (const host of ['pi', 'opencode', 'copilot']) {
-      const args = ['plugin', 'install', host, '--project', worktree]
+      const args = ['plugin', 'install', host, '--project', worktree, ...(host === 'opencode' ? ['--host-version', '1.19.3'] : [])]
       const preview = JSON.parse(invoke(args))
       assert.equal(preview.apply, false)
       assert.equal(fs.existsSync(preview.files[0]), false)
@@ -134,6 +139,11 @@ async function pack() {
       invoke(['plugin', 'uninstall', host, '--project', worktree, '--apply'])
       assert.equal(fs.existsSync(installed.files[0]), false)
     }
+    fs.writeFileSync(openCodeProbe, '#!/bin/sh\nprintf "2.5.1\\n"\n')
+    const v2Args = ['plugin', 'install', 'opencode', '--project', worktree]
+    const v2 = JSON.parse(invoke([...v2Args, '--apply']))
+    assert.equal(fs.readFileSync(v2.files[0], 'utf8'), fs.readFileSync(path.join(distDir, 'plugins/opencode/index-v2.mjs'), 'utf8'))
+    invoke(['plugin', 'uninstall', 'opencode', '--project', worktree, '--apply'])
     for (const host of hosts) {
       const fixture = path.join(smoke, host)
       fs.mkdirSync(fixture)
@@ -145,6 +155,14 @@ async function pack() {
       assert.deepEqual(Object.keys(metadata.dependencies ?? {}), [], `${host} must not resolve private runtime dependencies`)
       const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
       assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
+      if (host === 'opencode') {
+        const v2 = await import(pathToFileURL(path.join(packageDir, 'dist/v2.js')).href)
+        assert.equal(v2.default?.id, 'cronus')
+        assert.equal(typeof v2.default?.setup, 'function')
+        execFileSync(process.execPath, ['--input-type=module', '-e',
+          `import plugin from '@cronus/opencode/server'; if (plugin?.id !== 'cronus' || typeof plugin.setup !== 'function') throw new Error('Invalid v2 server export')`
+        ], { cwd: fixture, stdio: 'pipe' })
+      }
     }
     console.log('Clean installed CLI previews/applies/uninstalls native files without legacy config or model initialization; installed Pi asset autodiscovers in a CommonJS project. All four adapter tarballs install offline and import without workspace runtime dependencies.')
   } finally {

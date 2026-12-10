@@ -10,6 +10,7 @@ Subsequent checks use the emitted self-contained Cronus adapters:
 | Pi `1.5.1` | Actual autodiscovery in CommonJS/ESM projects and SDK native dispatch: human controls, denied activation guard, real Git inventory in whitespace-suffixed worktrees, TypeScript edit, denied shell, actual bash, L1 completion and L2 with three human review receipts | Synthetic assistant stimulus, no provider/model call; arbitrary permission extensions/user shell not certified |
 | DSH local rc.5 | CLI-owned native named-profile install, unchanged YAML through `loadProfile`/composition/Loader, commands, denied activation guard, real Git inventory, guarded TypeScript edit, actual bash, L1/L2 human-review completion and owned uninstall | Minimal agent/session fixture; no full model/approval UI turn; rc.5 publishing gap remains |
 | OpenCode `1.19.3` | Emitted `.js` autodiscovery; real tool loop with denied activation guard, actual Git inventory, TypeScript edit, denied shell, actual bash and L1/L2 completion; two/five matching native allow-once receipts; native inventory permission-denial negative case | Fourteen/seventeen localhost scripted-provider requests for L1/L2; permission API replies, not real-human UI clicks; no remote LLM |
+| OpenCode `2.5.1` | Packaged `/server` plugin in a real CLI tool loop; L1/L2 completion, guard and inventory probes, shell checks, manual-once controls, permission denial and session recovery; CLI-installed project plugin autodiscovery | Local workspace and scripted localhost provider; permission API replies, not real-human UI clicks; Code Mode is blocked during managed runs |
 | Copilot CLI `1.0.106` | Direct extension-surface tests against the emitted `extension.mjs` factory: tool registration, `/cronus` prompt interception via `onUserPromptSubmitted`, denied/claimed activation guard and inventory probes, scoped edit, real child-process bash verification check, denied/failed shell paths through `onPreToolUse`/`onPostToolUseFailure`, full L1 completion and `onSessionEnd` ownership release | No live `copilot` CLI process or interactive permission UI; `tool.execution_complete` correlation is driven by a fake session event emitter, not the real SDK transport; `cronus_knowledge` accept/deprecate not separately exercised |
 
 Adapter boundary cases also cover nonzero/null exits, denial/error events,
@@ -17,6 +18,9 @@ command/cwd mutation or missing proof, cancelled/mismatched/automatic/permanent
 permissions, revision changes, ownership and disposal. Native L2 uses human
 reviews; independent-agent reviewer dispatch, L3+ remote delivery and hostile
 plugin containment are not implemented. Supported pins are exact, not ranges.
+The OpenCode `2.5.1` adapter correlates the final shell command, working
+directory and exit events with the native invocation; missing or ambiguous
+evidence cannot pass. Doctor does not probe live hooks.
 
 The installer owns new autodiscovery files or a new DSH profile patch. It never
 merges existing user JSONC/YAML. Explicit overlay mode is an opt-in launch flag,
@@ -36,6 +40,7 @@ host-wide isolation, global memory, or automatic documentation changes.
 | Pi `1.5.1` | Emitted extension autodiscovery and actual SDK L1/L2 dispatch in whitespace-suffixed worktrees; proposal, forged/premature acceptance denial, terminal write-authority denial, human acceptance, explicit maintenance, scoped lookup and deprecation | Synthetic assistant stimulus; no provider/model call |
 | DSH local rc.5 | `scripts/smoke-dsh.js --knowledge` with and without `--l2`: native profile installation, actual guard/shell checks, proposal, premature/agent acceptance denial, human decisions, maintenance, lookup and deprecation | Minimal native agent fixture; rc.5 publishing gap unchanged |
 | OpenCode `1.19.3` | `scripts/smoke-opencode.js --knowledge` with and without `--l2`: actual CLI tool loop, six/nine matching manual-once permission receipts, proposal, terminal write denial, acceptance, maintenance, applicable lookup and deprecation | 22/25 localhost scripted-provider requests; permission API replies, not human UI clicks; no remote model |
+| OpenCode `2.5.1` | `scripts/smoke-opencode-v2.js`: L1/L2 native tool loops and knowledge flow | Localhost scripted provider and permission API replies; no remote model or human UI clicks |
 | Copilot CLI `1.0.106` | `cronus_knowledge` is registered with `skipPermission: true` alongside the six delivery tools and dispatches through the same shared `NativeSession.knowledgeTool()` already covered by core knowledge tests | Not separately driven end to end (propose/accept/lookup/deprecate) through the Copilot extension surface itself |
 
 Adapter tests also reject permanent knowledge approval and target changes

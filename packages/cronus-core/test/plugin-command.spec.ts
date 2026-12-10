@@ -14,12 +14,72 @@ function fixture() {
     fs.mkdirSync(path.join(root, 'assets', host), { recursive: true })
     fs.writeFileSync(path.join(root, 'assets', host, 'index.mjs'), 'export default () => {};\n')
   }
+  fs.writeFileSync(path.join(root, 'assets/opencode/index-v2.mjs'), 'export default () => "v2";\n')
+  vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
+    pid: 123, status: 0, signal: null, stdout: '1.19.3\n', stderr: '', output: ['', '', '']
+  })
   const run = (...args: string[]) => nativePluginCommand(args, { cwd: root, assetDirectories: [path.join(root, 'assets')] })
   return { root, run }
 }
 afterEach(() => {
   vi.restoreAllMocks()
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+
+it('selects exact OpenCode assets, updates owned installs, and diagnoses version changes', () => {
+  const f = fixture()
+  const probe = vi.mocked(childProcess.spawnSync)
+  const installed = f.run('install', 'opencode', '--apply')
+  expect(f.run('doctor', 'opencode')).toMatchObject({ ok: true, hostVersion: '1.19.3', supportedHostVersions: ['1.19.3', '2.5.1'] })
+  probe.mockReturnValue({ pid: 123, status: 0, signal: null, stdout: 'opencode v2.5.1\n', stderr: '', output: ['', '', ''] })
+  expect(f.run('doctor', 'opencode')).toMatchObject({ ok: false, installed: true, updateAvailable: true, hostVersion: '2.5.1' })
+  expect(f.run('install', 'opencode', '--apply')).toMatchObject({ changed: true })
+  expect(fs.readFileSync(installed.files[0]!, 'utf8')).toContain('"v2"')
+  expect(f.run('doctor', 'opencode')).toMatchObject({
+    ok: true, installed: true, updateAvailable: false, issues: []
+  })
+  probe.mockReturnValue({ pid: 123, status: 0, signal: null, stdout: '2.5.2\n', stderr: '', output: ['', '', ''] })
+  expect(() => f.run('install', 'opencode', '--apply')).toThrow('Unsupported host version')
+  expect(f.run('doctor', 'opencode')).toMatchObject({ ok: false, issues: expect.arrayContaining([expect.stringContaining('Unsupported host version')]) })
+  expect(f.run('doctor', 'opencode')).not.toHaveProperty('remediation')
+  expect(fs.readFileSync(installed.files[0]!, 'utf8')).toContain('"v2"')
+  f.run('uninstall', 'opencode', '--apply')
+})
+
+it('requires explicit OpenCode selection when host is missing and refuses mismatches and unowned files', () => {
+  const f = fixture()
+  const probe = vi.mocked(childProcess.spawnSync)
+  probe.mockReturnValue({ pid: 0, status: null, signal: null, stdout: '', stderr: '', output: ['', '', ''] })
+  expect(() => f.run('install', 'opencode', '--apply')).toThrow('--host-version')
+  expect(f.run('doctor', 'opencode')).toMatchObject({ ok: false, issues: expect.arrayContaining([expect.stringContaining('--host-version')]) })
+  const target = path.join(f.root, '.opencode/plugins/cronus.js')
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, '// user-owned\n')
+  expect(() => f.run('install', 'opencode', '--host-version', '2.5.1', '--apply')).toThrow('not owned')
+  expect(fs.readFileSync(target, 'utf8')).toBe('// user-owned\n')
+  fs.unlinkSync(target)
+  f.run('install', 'opencode', '--host-version', '2.5.1', '--apply')
+  expect(fs.readFileSync(target, 'utf8')).toContain('"v2"')
+  expect(f.run('doctor', 'opencode', '--host-version', '2.5.1')).toMatchObject({
+    ok: false, installed: true, updateAvailable: false, issues: expect.arrayContaining([expect.stringContaining('probe failed')])
+  })
+  expect(f.run('doctor', 'opencode', '--host-version', '1.19.3')).toMatchObject({
+    ok: false, updateAvailable: true, remediation: expect.stringContaining('--host-version 1.19.3')
+  })
+  probe.mockReturnValue({ pid: 123, status: 0, signal: null, stdout: '1.19.3\n', stderr: '', output: ['', '', ''] })
+  expect(() => f.run('install', 'opencode', '--host-version', '2.5.1', '--apply')).toThrow('does not match')
+  expect(f.run('doctor', 'opencode', '--host-version', '2.5.1')).not.toHaveProperty('remediation')
+  expect(fs.readFileSync(target, 'utf8')).toContain('"v2"')
+})
+
+it('does not fall back to the legacy payload when the v2 asset is missing', () => {
+  const f = fixture()
+  vi.mocked(childProcess.spawnSync).mockReturnValue({
+    pid: 123, status: 0, signal: null, stdout: '2.5.1\n', stderr: '', output: ['', '', '']
+  })
+  fs.unlinkSync(path.join(f.root, 'assets/opencode/index-v2.mjs'))
+  expect(() => f.run('install', 'opencode', '--apply')).toThrow('Missing bundled opencode asset')
+  expect(fs.existsSync(path.join(f.root, '.opencode/plugins/cronus.js'))).toBe(false)
 })
 
 it.each(['pi', 'opencode'])('installs an owned %s autodiscovery file and preserves existing host config', host => {
@@ -188,6 +248,9 @@ it.each([
   ['install', 'pi', '--profile', 'demo'],
   ['install', 'pi', '--config-dir', 'somewhere'],
   ['doctor', 'pi', '--apply'],
+  ['install', 'opencode', '--host-version', '2.5.2'],
+  ['install', 'pi', '--host-version', '2.5.1'],
+  ['uninstall', 'opencode', '--host-version', '2.5.1'],
   ['install', 'dsh', '--profile', '../escape', '--config-dir', '.']
 ])('rejects invalid or ambiguous installation arguments: %j', (...args) => {
   const f = fixture()

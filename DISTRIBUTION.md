@@ -21,6 +21,7 @@ cronus plugin install copilot --project /path/to/repo --apply
 
 The tarball includes `bin/cronus.mjs` and
 `plugins/{pi,dsh,opencode,copilot}/index.mjs`.
+OpenCode `2.5.1` uses `plugins/opencode/index-v2.mjs`.
 All internal Cronus modules are embedded. The legacy CLI still depends on the
 public `typescript` package, pinned to the build's version: this is **no-private-
 registry**, not a zero-dependency or fully offline standalone installation.
@@ -38,7 +39,7 @@ never point back into this source workspace.
 | --- | --- | --- |
 | `cronus-pi-0.2.2.tgz` | Pi `pi.extensions` manifest; bundled `dist/index.js` | Pi coding agent `1.5.1`, Node `>=22.19.0` |
 | `cronus-dsh-0.2.2.tgz` | DSH `dsh.bundle.patch` manifest and `cordis.patch.yml` | Local DSH rc.5 snapshot; Node `^22.19.0 || >=24.0.0` |
-| `cronus-opencode-0.2.2.tgz` | Default plugin factory in bundled `dist/index.js` | OpenCode/SDK `1.19.3`, host-provided Bun runtime |
+| `cronus-opencode-0.2.2.tgz` | Default factory in `dist/index.js`; default `{ id, setup }` plugin in `dist/v2.js` | OpenCode `1.19.3` or `2.5.1`; host-provided runtime |
 | `cronus-copilot-0.2.2.tgz` | `.github/extensions/cronus/extension.mjs`; default `createCronusExtension` factory in bundled `dist/index.js` | Copilot CLI `1.0.106`, Node `>=20` |
 
 These packages contain no second harness runtime or model client. Host SDK
@@ -51,6 +52,9 @@ owned uninstall use the packaged CLI and [native plugin guide](docs/native-plugi
 User scope requires both `--scope user` and an explicit native `--config-dir`.
 DSH requires an existing explicit `--profile NAME --config-dir DSH_HOME`.
 Existing user patches/configuration are not overwritten or silently merged.
+OpenCode selection probes the exact CLI version, or uses `--host-version` when
+the host is unavailable. Existing unowned plugin files require manual backup
+and removal before install; they are never adopted.
 
 **DSH limitation:** rc.5 host packages return E404 on npm. A clean adapter
 tarball installation is not a clean DSH-host installation claim. The actual
