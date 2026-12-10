@@ -298,6 +298,10 @@ it.each(['review-state', 'review-artifact', 'check-artifact', 'signoff'] as cons
 
 it('human controls bind displayed context, never stamp independent results, expose preference notes separately', () => {
   const f = fixture()
+  const rule = 'Delivery preference \u007f\u0085\u009b31m\u754c\nline\tcolumn\\u009b'
+  fs.writeFileSync(path.join(f.root, 'cronus.taste.json'), JSON.stringify({
+    schemaVersion: 1, profiles: { 'minimal-change': { delivery: [rule] } }
+  }))
   const session = new NativeSession(f.root, 'fixture', 'human')
   session.humanCommand('start L2')
   let state = activateSession(session)
@@ -318,8 +322,14 @@ it('human controls bind displayed context, never stamp independent results, expo
   }
   state = session.tool('cronus_finalize', { expectedRevision: session.tool('cronus_status', {}).revision })
   expect(state.success).toBe(true)
-  expect(formatNativeStatus(state)).toContain(state.taste!.digest)
+  const original = JSON.stringify(state)
+  const display = formatNativeStatus(state)
+  expect(display).toContain(state.taste!.digest)
+  expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(display)).toBe(false)
+  expect(JSON.parse(display.split('\n').at(-1)!).preferences.delivery).toEqual([rule])
+  expect(JSON.stringify(state)).toBe(original)
   const saved = JSON.parse(fs.readFileSync(path.join(f.root, '.cronus-evidence/runs', state.runId, 'state.json'), 'utf8')) as NativeRunState
+  expect(saved.taste!.preferences.delivery).toEqual([rule])
   expect(saved.reviews.every(review => review.tasteDigest === state.taste!.digest && review.runId === state.runId)).toBe(true)
   const artifact = JSON.parse(fs.readFileSync(path.join(f.root, saved.plan!.artifact), 'utf8')) as Record<string, unknown>
   expect(artifact.content).toBe('Declared value is implemented and checked')

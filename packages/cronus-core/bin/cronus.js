@@ -318,13 +318,13 @@ async function main() {
       const { options, selection } = parseTasteRun(args)
       const pipeline = new DeliveryPipeline(await createCronusKernel())
       const receipt = await pipeline.runWithTaste(options, selection)
-      console.log(JSON.stringify(receipt, null, 2))
+      console.log(formatTerminalJSON(receipt))
       if (!receipt.success) process.exitCode = 1
     } catch (error) {
-      console.log(JSON.stringify({
+      console.log(formatTerminalJSON({
         schemaVersion: 1, tasteDigest: null, success: false, result: null,
         error: error instanceof TasteError ? error.message : 'Taste delivery failed; no successful delivery receipt issued'
-      }, null, 2))
+      }))
       process.exitCode = 1
     }
     return

@@ -144,4 +144,33 @@ describe('Explicit developer taste', () => {
     expect(implementation).toContain('mandatory checks win')
     expect(formatTasteContext()).toBe('')
   })
+
+  it.each([
+    { name: 'DEL', controls: '\u007f' },
+    { name: 'C1', controls: '\u0085\u009b2J\u009f' },
+    { name: 'mixed C0/C1', controls: '\u0007\u001b]0;title\u001b\\\u009b31m' }
+  ])('escapes $name in compact taste JSON without changing preferences', ({ controls }) => {
+    const rule = controls + 'Visible \u754c\nline\tcolumn\\u009b'
+    write({ schemaVersion: 1, profiles: { minimal: {
+      design: [rule], implementation: [rule], testing: [rule], delivery: [rule]
+    } } })
+    const before = fs.readFileSync(catalog())
+    const context = resolveTaste(root, { profile: 'minimal' })!
+    const original = JSON.stringify(context)
+    for (const stage of [undefined, 'design', 'implementation', 'testing', 'delivery'] as const) {
+      const output = formatTasteContext(context, stage)
+      expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(output)).toBe(false)
+      const lines = output.split('\n')
+      expect(lines).toHaveLength(4)
+      expect(output).toContain('Visible \u754c')
+      expect(JSON.parse(lines[3]!)).toEqual({
+        profile: context.profileId, digest: context.digest,
+        preferences: stage ? { [stage]: context.preferences[stage] } : context.preferences,
+        provenance: stage ? { [stage]: context.provenance[stage] } : context.provenance
+      })
+    }
+    expect(JSON.stringify(context)).toBe(original)
+    expect(validateTasteSnapshot(context).digest).toBe(context.digest)
+    expect(fs.readFileSync(catalog()).equals(before)).toBe(true)
+  })
 })

@@ -65,8 +65,8 @@ export function formatTerminalText(text: string): string {
   return safe === text ? safe : `[Cronus Display] Terminal controls removed; inspect JSON for canonical metadata.\n${safe}`
 }
 
-export function formatTerminalJSON(value: unknown): string {
-  const json = JSON.stringify(value, null, 2)
+export function formatTerminalJSON(value: unknown, space = 2): string {
+  const json = JSON.stringify(value, null, space)
   if (json === undefined) throw new TypeError('Cannot serialize JSON value')
   return json.replace(/[\u007f-\u009f]/g, character =>
     `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)

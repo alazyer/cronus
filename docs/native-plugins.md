@@ -209,6 +209,12 @@ replaces that stage; an omitted stage inherits; `[]` clears its soft preferences
 Status exposes effective rules, provenance and `taste.digest`. Arbitrary prose
 conflicts require explained tradeoffs, not automatic scoring.
 
+Advisory context JSON (including the taste portion of `formatNativeStatus`) and
+`cronus taste run` JSON receipts escape DEL/C1 controls as Unicode escapes.
+Decoding preserves preferences and digests; catalog bytes and saved snapshots
+stay unchanged. Advisory JSON remains compact; receipts remain indented. This
+does not claim protection for arbitrary host JSON or change advisory authority.
+
 Start and approve through the same human controls as an untasted run. The saved
 context is resolved before planning and bound to the plan, approval, review and
 signoff. Taste-enabled run state uses schema 3; ordinary starts retain schema 2.

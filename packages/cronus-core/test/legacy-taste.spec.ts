@@ -237,14 +237,21 @@ test('adds operands', () => assert.equal(require('./add.cjs')(2, 3), 5))
   })
 
   it('CLI explicit dispatch handles split/equal values and returns real positive/negative receipts', () => {
+    const rule = 'CLI task delivery marker \u007f\u0085\u009b31m\u754c\nline\tcolumn\\u009b'
+    const overrides = { design: [rule], delivery: [rule] }
+    const expected = resolveTaste(dir, { profile: 'focused', overrides })!
     const result = invoke('taste', 'run', 'Add sum', dir, '--profile', 'focused', '--level=L1',
-      '--overrides={"delivery":["CLI task delivery marker"]}')
+      `--overrides=${JSON.stringify(overrides)}`)
     expect(result.status, result.stderr).toBe(0)
+    expect(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(result.stdout)).toBe(false)
     const receipt = JSON.parse(result.stdout)
-    expect(receipt.tasteDigest).toMatch(/^[a-f0-9]{64}$/)
+    expect(receipt.tasteDigest).toBe(expected.digest)
+    expect(receipt.taste).toEqual(expected)
     expect(receipt.success).toBe(true)
     expect(receipt.result.success).toBe(true)
     expect(receipt.deliveryContext).toContain('CLI task delivery marker')
+    expect(/[\u007f-\u009f]/.test(receipt.deliveryContext)).toBe(false)
+    expect(JSON.parse(receipt.deliveryContext.split('\n').at(-1)).preferences.delivery).toEqual([rule])
     expect(fs.existsSync(receipt.result.gate4.reportPath)).toBe(true)
 
     fs.writeFileSync(path.join(dir, 'add.cjs'), 'module.exports = (a, b) => a - b')
