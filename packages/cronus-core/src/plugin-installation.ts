@@ -38,7 +38,11 @@ function readRecord(filename: string): InstallationRecord | undefined {
 function noSymlink(filename: string): void {
   let current = path.resolve(filename)
   while (true) {
-    if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+    let stat: fs.Stats | undefined
+    try { stat = fs.lstatSync(current) } catch (error) {
+      if (!isRecord(error) || error.code !== 'ENOENT') throw error
+    }
+    if (stat?.isSymbolicLink()) {
       throw new NativeDeliveryError('INSTALL_CONFLICT', `Refusing symlinked installation target: ${filename}`)
     }
     const parent = path.dirname(current)

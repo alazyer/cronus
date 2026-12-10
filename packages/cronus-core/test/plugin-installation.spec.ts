@@ -47,6 +47,14 @@ it('refuses existing unowned files and subsequent user modifications', () => {
   expect(() => installPluginFiles(f.files, f.record, true)).toThrow('changed')
 })
 
+it('refuses a dangling symlink at the installation target', () => {
+  const f = fixture()
+  fs.mkdirSync(path.dirname(f.target), { recursive: true })
+  fs.symlinkSync(path.join(f.root, 'missing'), f.target)
+  expect(() => installPluginFiles(f.files, f.record, true)).toThrow('symlink')
+  expect(fs.lstatSync(f.target).isSymbolicLink()).toBe(true)
+})
+
 it.each([
   { action: 'install', apply: false },
   { action: 'install', apply: true },
