@@ -930,6 +930,9 @@ import { randomUUID as randomUUID4 } from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
 import { createHash as createHash4, randomUUID } from "node:crypto";
+function validCheckDuration(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
+}
 function canonicalWorktree(directory) {
   let current = fs3.realpathSync(directory);
   while (!fs3.existsSync(path3.join(current, ".git"))) {
@@ -1614,8 +1617,11 @@ function parseState(value) {
       result.artifact = canonicalPath(check.artifact, "check artifact");
     if (check.reason !== void 0)
       result.reason = text(check.reason, "check reason");
-    if (check.durationMs !== void 0 && typeof check.durationMs === "number")
+    if (check.durationMs !== void 0) {
+      if (!validCheckDuration(check.durationMs))
+        fail("INVALID_RECORD", "Invalid saved native check durationMs");
       result.durationMs = check.durationMs;
+    }
     return result;
   });
   const reviews = array(v.reviews, "source reviews").map((item) => {
@@ -2412,7 +2418,10 @@ function parseState2(value) {
       if (v[key] !== void 0)
         record3[key] = requireString(v[key], key);
     }
-    if (v.durationMs !== void 0 && typeof v.durationMs === "number") {
+    if (v.durationMs !== void 0) {
+      if (!validCheckDuration(v.durationMs)) {
+        throw new NativeDeliveryError("INVALID_RECORD", "Invalid saved native check durationMs");
+      }
       record3.durationMs = v.durationMs;
     }
     return record3;
@@ -3045,6 +3054,9 @@ var NativeDelivery = class {
   observeCheck(observation) {
     if (typeof observation.passed !== "boolean" || typeof observation.output !== "string") {
       throw new NativeDeliveryError("INVALID_RESULT", "Native result must contain an explicit Boolean outcome and text output");
+    }
+    if (observation.durationMs !== void 0 && !validCheckDuration(observation.durationMs)) {
+      throw new NativeDeliveryError("INVALID_RESULT", "Native durationMs must be finite and between 0 and Number.MAX_SAFE_INTEGER");
     }
     const state = this.load(true);
     const probe = state.activation?.probes.find((p) => p.invocationId === observation.invocationId);

@@ -140,6 +140,13 @@ this declaration is a trust boundary, not a sandbox or proof of complete
 dependency discovery. A configured command is only as meaningful as the checks
 the project owner selected.
 
+Native check `durationMs` is optional and must be finite, non-negative and at
+most `Number.MAX_SAFE_INTEGER`; zero and fractional milliseconds are accepted.
+Invalid observed timing fails before check-artifact or state publication.
+Malformed saved timing fails native status and knowledge-source inspection
+instead of being silently discarded.
+Timing metadata does not authorize checks or certify their semantic correctness.
+
 ## Optional developer taste
 
 Taste chooses among valid solutions. Requirements, project rules, scope,

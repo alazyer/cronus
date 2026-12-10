@@ -10,7 +10,7 @@ import type {
 } from './contracts.js'
 import {
   atomicJSON, canonicalWorktree, digest, fileDigest, inputDigest,
-  readJSON, redact, scopedPath, validatePaths, within
+  readJSON, redact, scopedPath, validCheckDuration, validatePaths, within
 } from './storage.js'
 import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation, parseActivation, readInventoryOutput } from './activation.js'
 import type { NATIVE_TOOLS } from './session.js'
@@ -84,7 +84,10 @@ function parseState(value: unknown): NativeRunState {
     for (const key of ['invocationId', 'inputDigest', 'artifact', 'artifactDigest', 'reason'] as const) {
       if (v[key] !== undefined) record[key] = requireString(v[key], key)
     }
-    if (v.durationMs !== undefined && typeof v.durationMs === 'number') {
+    if (v.durationMs !== undefined) {
+      if (!validCheckDuration(v.durationMs)) {
+        throw new NativeDeliveryError('INVALID_RECORD', 'Invalid saved native check durationMs')
+      }
       record.durationMs = v.durationMs
     }
     return record
@@ -717,6 +720,9 @@ export class NativeDelivery {
   observeCheck(observation: CheckObservation): NativeStatus {
     if (typeof observation.passed !== 'boolean' || typeof observation.output !== 'string') {
       throw new NativeDeliveryError('INVALID_RESULT', 'Native result must contain an explicit Boolean outcome and text output')
+    }
+    if (observation.durationMs !== undefined && !validCheckDuration(observation.durationMs)) {
+      throw new NativeDeliveryError('INVALID_RESULT', 'Native durationMs must be finite and between 0 and Number.MAX_SAFE_INTEGER')
     }
     const state = this.load(true)
     const probe = state.activation?.probes.find(p => p.invocationId === observation.invocationId)

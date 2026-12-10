@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { NativeDelivery, parseNativePolicy } from '../src/native.js'
+import { KnowledgeStore, NativeDelivery, parseNativePolicy } from '../src/native.js'
 import { nativeToolAction } from '../src/native/tools.js'
 import { scopedPath } from '../src/native/storage.js'
 import { activateDelivery, enablePlaybook } from './native-fixture.js'
-import type { NativeLevel, NativePolicy, NativeStatus, ReviewDimension } from '../src/native.js'
+import type { NativeLevel, NativePolicy, NativeRunState, NativeStatus, ReviewDimension } from '../src/native.js'
 
 const directories: string[] = []
 
@@ -239,6 +239,78 @@ describe('host-neutral native delivery', () => {
       invocationId: 'made-up', command: 'node --test', cwd: f.root, passed: true, output: 'PASS'
     })).toThrow('No matching')
     expect(f.delivery.status().success).toBe(false)
+  })
+
+  it('rejects invalid native check durations before publication and permits a valid retry', () => {
+    const f = fixture()
+    f.ready()
+    const status = f.verify()
+    expect(f.delivery.claimCheck('timed', 'node --test', f.root)).toBe(true)
+    const runRoot = path.join(f.root, '.cronus-evidence/runs', status.runId)
+    const stateFile = path.join(runRoot, 'state.json')
+    const before = fs.readFileSync(stateFile)
+    const artifacts = fs.readdirSync(runRoot, { recursive: true }).sort()
+    for (const durationMs of [NaN, Infinity, -1, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => f.delivery.observeCheck({
+        invocationId: 'timed', command: 'node --test', cwd: f.root,
+        passed: true, output: 'Observed result', durationMs
+      })).toThrow('durationMs')
+      expect(fs.readFileSync(stateFile).equals(before)).toBe(true)
+      expect(fs.readdirSync(runRoot, { recursive: true }).sort()).toEqual(artifacts)
+      expect(f.delivery.status().checks[0]?.status).toBe('running')
+    }
+    const result = f.delivery.observeCheck({
+      invocationId: 'timed', command: 'node --test', cwd: f.root,
+      passed: true, output: 'Observed result', durationMs: 0.5
+    })
+    expect(result.checks[0]).toMatchObject({ status: 'passed', durationMs: 0.5 })
+    expect(result.totalDurationMs).toBe(0.5)
+    expect(f.advance('finalize').success).toBe(true)
+  })
+
+  it('rejects malformed saved native durations instead of dropping or accepting them', () => {
+    const f = fixture()
+    f.ready()
+    f.verify()
+    f.result()
+    const status = f.advance('finalize')
+    const store = new KnowledgeStore(f.root)
+    const source = { runId: status.runId, evidenceDir: '.cronus-evidence' }
+    expect(store.source(source).outcome).toBe('completed')
+    const stateFile = path.join(f.root, '.cronus-evidence/runs', status.runId, 'state.json')
+    const original = fs.readFileSync(stateFile)
+    const saved: NativeRunState = JSON.parse(original.toString('utf8'))
+    const template = JSON.stringify({
+      ...saved, checks: saved.checks.map(check => ({ ...check, durationMs: '__DURATION__' }))
+    })
+    for (const value of ['null', '"1"', '-1', '1e309', String(Number.MAX_SAFE_INTEGER + 1)]) {
+      const changed = template.replace('"__DURATION__"', value)
+      fs.writeFileSync(stateFile, changed)
+      expect(() => f.delivery.status()).toThrow('durationMs')
+      expect(() => store.source(source)).toThrow('durationMs')
+      expect(fs.readFileSync(stateFile, 'utf8')).toBe(changed)
+    }
+    fs.writeFileSync(stateFile, original)
+    expect(f.delivery.status().checks[0]?.durationMs).toBeUndefined()
+  })
+
+  it('preserves absent, zero, fractional and bounded native timing metadata', () => {
+    for (const durationMs of [undefined, 0, 0.5, Number.MAX_SAFE_INTEGER]) {
+      const f = fixture()
+      f.ready()
+      const status = f.verify()
+      expect(f.delivery.claimCheck('timed', 'node --test', f.root)).toBe(true)
+      const result = f.delivery.observeCheck({
+        invocationId: 'timed', command: 'node --test', cwd: f.root,
+        passed: true, output: 'Observed result', durationMs
+      })
+      expect(result.checks[0]?.durationMs).toBe(durationMs)
+      expect(result.totalDurationMs).toBe(durationMs ? durationMs : undefined)
+      expect(f.delivery.status().checks[0]?.durationMs).toBe(durationMs)
+      expect(f.advance('finalize').success).toBe(true)
+      expect(JSON.parse(fs.readFileSync(path.join(f.root, '.cronus-evidence/runs', status.runId, 'state.json'), 'utf8'))
+        .checks[0].durationMs).toBe(durationMs)
+    }
   })
 
   it('leaves a host-denied check pending instead of spawning beneath permissions', () => {

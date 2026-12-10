@@ -6,7 +6,7 @@ import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { isRecord, NativeDeliveryError, parseNativePolicy, requireString } from './contracts.js'
 import type { NativeCheckRecord, NativePolicy, NativeReview, NativeRunState } from './contracts.js'
 import { activationReady, GUARD_BLOCK_PREFIX, parseActivation, readInventoryOutput } from './activation.js'
-import { canonicalWorktree, digest, inputDigest, redact, scopedPath, validatePaths, within } from './storage.js'
+import { canonicalWorktree, digest, inputDigest, redact, scopedPath, validCheckDuration, validatePaths, within } from './storage.js'
 import { TasteError, validateTasteSnapshot } from '../taste.js'
 import type { TasteSnapshot } from '../taste.js'
 import { PlaybookError, validatePlaybookSnapshot } from '../playbook.js'
@@ -250,7 +250,10 @@ function parseState(value: unknown): NativeRunState {
     if (check.inputDigest !== undefined) result.inputDigest = hash(check.inputDigest, 'check input')
     if (check.artifact !== undefined) result.artifact = canonicalPath(check.artifact, 'check artifact')
     if (check.reason !== undefined) result.reason = text(check.reason, 'check reason')
-    if (check.durationMs !== undefined && typeof check.durationMs === 'number') result.durationMs = check.durationMs
+    if (check.durationMs !== undefined) {
+      if (!validCheckDuration(check.durationMs)) fail('INVALID_RECORD', 'Invalid saved native check durationMs')
+      result.durationMs = check.durationMs
+    }
     return result
   })
   const reviews = array(v.reviews, 'source reviews').map((item): NativeReview => {

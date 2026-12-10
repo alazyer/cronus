@@ -4,6 +4,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { NativeDeliveryError } from './contracts.js'
 import type { NativePolicy } from './contracts.js'
 
+export function validCheckDuration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+    && value >= 0 && value <= Number.MAX_SAFE_INTEGER
+}
+
 export function canonicalWorktree(directory: string): string {
   let current = fs.realpathSync(directory)
   while (!fs.existsSync(path.join(current, '.git'))) {
