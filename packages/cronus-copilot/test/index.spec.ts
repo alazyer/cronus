@@ -68,7 +68,7 @@ it('intercepts /cronus prompts before the model sees them and passes through eve
 it('loads a new investigation playbook from the packaged extension', async () => {
   const { root } = fixture()
   enablePlaybook(root, 'read-only-investigation')
-  const filename = path.resolve('packages/cronus-copilot/plugin/extensions/cronus.mjs')
+  const filename = path.resolve('packages/cronus-copilot/plugin/com.github.copilot/extensions/cronus/extension.mjs')
   const packaged: typeof import('../src/index.js') = await import(pathToFileURL(filename).href)
   const extension = packaged.default(root)
   expect(extension.tools.find(tool => tool.name === 'cronus_implemented')?.parameters).toMatchObject({

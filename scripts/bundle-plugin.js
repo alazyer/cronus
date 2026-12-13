@@ -64,11 +64,12 @@ for (const variant of variants) {
   await fs.copyFile(outfile, coreAsset)
   if (host === 'copilot') {
     const pluginSrc = path.join(packageRoot, 'plugin')
-    const extDst = path.join(pluginSrc, 'extensions/cronus.mjs')
+    const extDst = path.join(pluginSrc, 'com.github.copilot/extensions/cronus/extension.mjs')
     await fs.mkdir(path.dirname(extDst), { recursive: true })
     await fs.copyFile(outfile, extDst)
 
     const pluginDist = path.join(root, 'dist/plugins/copilot/plugin')
+    await fs.rm(pluginDist, { recursive: true, force: true })
     await fs.cp(pluginSrc, pluginDist, { recursive: true })
   }
 

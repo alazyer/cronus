@@ -12,15 +12,14 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(fs.existsSync(manifestPath)).toBe(true)
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
+    expect(manifest.$schema).toBe('https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
     expect(manifest.name).toBe('cronus')
-    expect(manifest.version).toBe('0.2.2')
-    expect(manifest.engines?.copilot).toBeDefined()
-    expect(manifest.skills).toEqual(['./skills/cronus', './skills/cronus-rsi'])
-    expect(manifest.agents).toEqual([
-      './agents/cronus-verifier.agent.md',
-      './agents/cronus-reviewer.agent.md'
-    ])
-    expect(manifest.extensions).toEqual(['./extensions/cronus.mjs'])
+    expect(manifest.version).toBe('0.2.3')
+    expect(manifest.author).toEqual({ name: 'Cronus Team' })
+    expect(manifest.engines).toBeUndefined()
+    expect(manifest.skills).toBeUndefined()
+    expect(manifest.agents).toBeUndefined()
+    expect(manifest.extensions).toBeUndefined()
   })
 
   it('declares cronus delivery skill with valid frontmatter and guide', () => {
@@ -52,8 +51,8 @@ describe('Cronus Copilot CLI Plugin Package', () => {
   })
 
   it('declares specialized subagents for verification and adversarial review', () => {
-    const verifierPath = path.join(pluginDir, 'agents/cronus-verifier.agent.md')
-    const reviewerPath = path.join(pluginDir, 'agents/cronus-reviewer.agent.md')
+    const verifierPath = path.join(pluginDir, 'com.github.copilot/agents/cronus-verifier.agent.md')
+    const reviewerPath = path.join(pluginDir, 'com.github.copilot/agents/cronus-reviewer.agent.md')
 
     expect(fs.existsSync(verifierPath)).toBe(true)
     expect(fs.existsSync(reviewerPath)).toBe(true)
@@ -70,7 +69,7 @@ describe('Cronus Copilot CLI Plugin Package', () => {
   })
 
   it('bundles the self-contained extension module inside plugin distribution', () => {
-    const extPath = path.join(pluginDir, 'extensions/cronus.mjs')
+    const extPath = path.join(pluginDir, 'com.github.copilot/extensions/cronus/extension.mjs')
     expect(fs.existsSync(extPath)).toBe(true)
 
     const content = fs.readFileSync(extPath, 'utf-8')
