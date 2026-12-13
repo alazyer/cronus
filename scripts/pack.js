@@ -38,6 +38,11 @@ async function pack() {
     fs.mkdirSync(pluginDir, { recursive: true })
     fs.copyFileSync(path.join(distDir, 'plugins', host, 'index.mjs'), path.join(pluginDir, 'index.mjs'))
   }
+  fs.cpSync(
+    path.join(distDir, 'plugins/copilot/plugin'),
+    path.join(stagingDir, 'plugins/copilot/plugin'),
+    { recursive: true }
+  )
   fs.copyFileSync(path.join(distDir, 'plugins/opencode/index-v2.mjs'), path.join(stagingDir, 'plugins/opencode/index-v2.mjs'))
   fs.mkdirSync(path.join(stagingDir, 'docs'), { recursive: true })
   for (const file of ['native-plugins.md', 'host-compatibility.md']) {
@@ -57,7 +62,7 @@ async function pack() {
     bin: {
       cronus: './bin/cronus.mjs'
     },
-    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs'],
+    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs', 'plugins/copilot/plugin'],
     engines: { node: '>=20' },
     dependencies: {
       typescript: JSON.parse(fs.readFileSync(path.join(rootDir, 'node_modules/typescript/package.json'), 'utf8')).version
@@ -115,13 +120,49 @@ async function pack() {
     fs.mkdirSync(hostBin)
     const openCodeProbe = path.join(hostBin, 'opencode')
     fs.writeFileSync(openCodeProbe, '#!/bin/sh\nprintf "1.19.3\\n"\n', { mode: 0o755 })
-    const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree, env: { ...process.env, PATH: `${hostBin}${path.delimiter}${process.env.PATH ?? ''}` } })
+    const copilotProbe = path.join(hostBin, 'copilot')
+    fs.writeFileSync(copilotProbe, `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+const state = path.join(process.env.COPILOT_HOME, 'plugins.json')
+const read = () => fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, 'utf8')) : []
+if (args[0] === '--version') console.log('GitHub Copilot CLI 1.0.106')
+else if (args[0] !== 'plugin') process.exit(2)
+else if (args[1] === 'list') console.log(JSON.stringify(read()))
+else if (args[1] === 'install') {
+  const manifest = JSON.parse(fs.readFileSync(path.join(args[2], 'plugin.json'), 'utf8'))
+  fs.mkdirSync(path.dirname(state), { recursive: true })
+  fs.writeFileSync(state, JSON.stringify([...read().filter(plugin => plugin.name !== manifest.name), { name: manifest.name, version: manifest.version, enabled: true }]))
+}
+else if (args[1] === 'uninstall') {
+  fs.mkdirSync(path.dirname(state), { recursive: true })
+  fs.writeFileSync(state, JSON.stringify(read().filter(plugin => plugin.name !== args[2])))
+}
+else process.exit(2)
+`, { mode: 0o755 })
+    const copilotHome = path.join(smoke, 'copilot-home')
+    const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree, env: { ...process.env, COPILOT_HOME: copilotHome, PATH: `${hostBin}${path.delimiter}${process.env.PATH ?? ''}` } })
     assert.ok(invoke(['ground', worktree]).includes('Gate 1'), 'Legacy grounding must remain available')
     fs.writeFileSync(path.join(worktree, 'cronus.config.json'), '{invalid legacy config')
     for (const host of ['pi', 'opencode', 'copilot']) {
-      const args = ['plugin', 'install', host, '--project', worktree, ...(host === 'opencode' ? ['--host-version', '1.19.3'] : [])]
+      const args = host === 'copilot'
+        ? ['plugin', 'install', host]
+        : ['plugin', 'install', host, '--project', worktree, ...(host === 'opencode' ? ['--host-version', '1.19.3'] : [])]
       const preview = JSON.parse(invoke(args))
       assert.equal(preview.apply, false)
+      if (host === 'copilot') {
+        assert.deepEqual(preview.command.slice(0, 3), ['copilot', 'plugin', 'install'])
+        const installed = JSON.parse(invoke([...args, '--apply']))
+        assert.equal(installed.installed, true)
+        assert.equal(JSON.parse(invoke(['plugin', 'doctor', 'copilot'])).ok, true)
+        invoke(['plugin', 'uninstall', 'copilot', '--apply'])
+        assert.throws(
+          () => invoke(['plugin', 'doctor', 'copilot']),
+          err => err.status === 1 && JSON.parse(err.stdout).installed === false
+        )
+        continue
+      }
       assert.equal(fs.existsSync(preview.files[0]), false)
       const installed = JSON.parse(invoke([...args, '--apply']))
       assert.equal(fs.readFileSync(installed.files[0], 'utf8'), fs.readFileSync(path.join(distDir, 'plugins', host, 'index.mjs'), 'utf8'))
@@ -153,6 +194,10 @@ async function pack() {
       const metadata = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'))
       assert.equal(metadata.version, version)
       assert.deepEqual(Object.keys(metadata.dependencies ?? {}), [], `${host} must not resolve private runtime dependencies`)
+      if (host === 'copilot') {
+        assert.equal(JSON.parse(fs.readFileSync(path.join(packageDir, 'plugin/plugin.json'), 'utf8')).name, 'cronus')
+        assert.ok(fs.existsSync(path.join(packageDir, 'plugin/com.github.copilot/extensions/cronus/extension.mjs')))
+      }
       const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
       assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
       if (host === 'opencode') {
