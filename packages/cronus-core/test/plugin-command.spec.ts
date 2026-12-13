@@ -14,6 +14,10 @@ function fixture() {
     fs.mkdirSync(path.join(root, 'assets', host), { recursive: true })
     fs.writeFileSync(path.join(root, 'assets', host, 'index.mjs'), 'export default () => {};\n')
   }
+  fs.mkdirSync(path.join(root, 'assets/copilot/plugin'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'assets/copilot/plugin/plugin.json'), JSON.stringify({
+    name: 'cronus', version: '0.2.3'
+  }))
   fs.writeFileSync(path.join(root, 'assets/opencode/index-v2.mjs'), 'export default () => "v2";\n')
   vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
     pid: 123, status: 0, signal: null, stdout: '1.19.3\n', stderr: '', output: ['', '', '']
@@ -98,42 +102,88 @@ it.each(['pi', 'opencode'])('installs an owned %s autodiscovery file and preserv
   expect(fs.readFileSync(path.join(f.root, 'opencode.jsonc'), 'utf8')).toBe('// preserve user configuration\n{}')
 })
 
-it('installs an owned Copilot extension subdirectory and preserves existing host config', () => {
+it('delegates Copilot plugin install and uninstall to the Copilot plugin manager', () => {
   const f = fixture()
-  fs.writeFileSync(path.join(f.root, 'copilot-instructions.md'), '# preserve user configuration')
+  const probe = vi.mocked(childProcess.spawnSync)
+  const pluginDir = path.join(f.root, 'assets/copilot/plugin')
   const preview = f.run('install', 'copilot')
-  expect(preview).toMatchObject({ apply: false, changed: true })
-  expect(fs.existsSync(path.join(f.root, '.cronus'))).toBe(false)
-  const installed = f.run('install', 'copilot', '--apply')
-  expect(installed.files).toEqual([path.join(f.root, '.github/extensions/cronus/extension.mjs')])
-  expect(fs.readFileSync(installed.files[0]!, 'utf8')).toBe('export default () => {};\n')
-  expect(f.run('install', 'copilot', '--apply')).toMatchObject({ changed: false })
-  f.run('uninstall', 'copilot', '--apply')
-  expect(fs.existsSync(installed.files[0]!)).toBe(false)
-  expect(fs.readFileSync(path.join(f.root, 'copilot-instructions.md'), 'utf8')).toBe('# preserve user configuration')
+  expect(preview).toMatchObject({
+    scope: 'user', action: 'install', apply: false, changed: true,
+    plugin: { name: 'cronus', version: '0.2.3', directory: pluginDir },
+    command: ['copilot', 'plugin', 'install', pluginDir]
+  })
+  expect(probe).not.toHaveBeenCalled()
+
+  probe.mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.106.\n', stderr: '', output: ['', '', '']
+  }).mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'Plugin "cronus" installed successfully.\n', stderr: '', output: ['', '', '']
+  })
+  expect(f.run('install', 'copilot', '--apply')).toMatchObject({
+    installed: true, hostVersion: '1.0.106', output: 'Plugin "cronus" installed successfully.'
+  })
+  expect(probe).toHaveBeenNthCalledWith(2, 'copilot', ['plugin', 'install', pluginDir], expect.objectContaining({ encoding: 'utf8' }))
+
+  expect(f.run('uninstall', 'copilot')).toMatchObject({
+    scope: 'user', action: 'uninstall', apply: false, command: ['copilot', 'plugin', 'uninstall', 'cronus']
+  })
+  probe.mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'Plugin "cronus" uninstalled successfully.\n', stderr: '', output: ['', '', '']
+  })
+  expect(f.run('uninstall', 'copilot', '--apply')).toMatchObject({
+    installed: false, output: 'Plugin "cronus" uninstalled successfully.'
+  })
+  expect(probe).toHaveBeenLastCalledWith('copilot', ['plugin', 'uninstall', 'cronus'], expect.objectContaining({ encoding: 'utf8' }))
 })
 
-it('installs Copilot into an explicit user-scoped extensions subdirectory', () => {
+it('uses COPILOT_HOME for an explicitly selected user plugin directory', () => {
   const f = fixture()
   const home = path.join(f.root, 'isolated-copilot-config')
   fs.mkdirSync(home)
-  const result = f.run('install', 'copilot', '--scope', 'user', '--config-dir', home, '--apply')
-  expect(result.files).toEqual([path.join(home, 'extensions/cronus/extension.mjs')])
-  f.run('uninstall', 'copilot', '--scope', 'user', '--config-dir', home, '--apply')
-  expect(fs.existsSync(path.join(home, 'extensions/cronus/extension.mjs'))).toBe(false)
+  const probe = vi.mocked(childProcess.spawnSync)
+  probe.mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.106.\n', stderr: '', output: ['', '', '']
+  }).mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: '', stderr: '', output: ['', '', '']
+  })
+  f.run('install', 'copilot', '--scope', 'user', '--config-dir', home, '--apply')
+  expect(probe).toHaveBeenNthCalledWith(2, 'copilot', ['plugin', 'install', path.join(f.root, 'assets/copilot/plugin')], expect.objectContaining({
+    env: expect.objectContaining({ COPILOT_HOME: home })
+  }))
 })
 
-it('parses the Copilot CLI version banner for doctor', () => {
+it('diagnoses Copilot plugin-manager state and suggests host-native remediation', () => {
   const f = fixture()
-  const probe = vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
+  const probe = vi.mocked(childProcess.spawnSync)
+  probe.mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.106.\n', stderr: '', output: ['', '', '']
+  }).mockReturnValueOnce({
     pid: 123, status: 0, signal: null,
-    stdout: "GitHub Copilot CLI 1.0.106.\nRun 'copilot update' to check for updates.\n", stderr: '', output: ['', '', '']
+    stdout: JSON.stringify([{ name: 'cronus', version: '0.2.3', enabled: true }]),
+    stderr: '', output: ['', '', '']
   })
-  f.run('install', 'copilot', '--apply')
-  expect(f.run('doctor', 'copilot')).toMatchObject({ ok: true, installed: true, hostVersion: '1.0.106' })
-  expect(probe).toHaveBeenCalledWith('copilot', ['--version'], expect.objectContaining({ timeout: 5000 }))
-  probe.mockReturnValue({ pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.110.\n', stderr: '', output: ['', '', ''] })
-  expect(f.run('doctor', 'copilot')).toMatchObject({ ok: false, issues: [expect.stringContaining('Unsupported host version')] })
+  expect(f.run('doctor', 'copilot')).toMatchObject({
+    ok: true, installed: true, updateAvailable: false, hostVersion: '1.0.106', issues: []
+  })
+  expect(probe).toHaveBeenNthCalledWith(2, 'copilot', ['plugin', 'list', '--json'], expect.any(Object))
+
+  probe.mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.106.\n', stderr: '', output: ['', '', '']
+  }).mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: '[]', stderr: '', output: ['', '', '']
+  })
+  expect(f.run('doctor', 'copilot')).toMatchObject({
+    ok: false, installed: false, remediation: 'cronus plugin install copilot --apply'
+  })
+
+  probe.mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: 'GitHub Copilot CLI 1.0.110.\n', stderr: '', output: ['', '', '']
+  }).mockReturnValueOnce({
+    pid: 123, status: 0, signal: null, stdout: '[]', stderr: '', output: ['', '', '']
+  })
+  expect(f.run('doctor', 'copilot')).toMatchObject({
+    ok: false, issues: expect.arrayContaining([expect.stringContaining('Unsupported host version')])
+  })
 })
 
 it('requires explicit user scope and native config directory without touching default home configuration', () => {
@@ -199,10 +249,8 @@ it('reports exact host pin, ownership and missing/changed payloads without probi
 it.each([
   { host: 'pi', mode: 'project' },
   { host: 'opencode', mode: 'project' },
-  { host: 'copilot', mode: 'project' },
   { host: 'pi', mode: 'user' },
   { host: 'opencode', mode: 'user' },
-  { host: 'copilot', mode: 'user' },
   { host: 'dsh', mode: 'profile' },
   { host: 'dsh', mode: 'overlay' }
 ])('repairs the selected $host $mode installation using doctor hints', ({ host, mode }) => {
@@ -220,8 +268,7 @@ it.each([
     : mode === 'user' ? ['--scope', 'user', '--config-dir', directory]
       : ['--scope', 'profile', '--profile', 'demo', '--config-dir', directory,
         ...(mode === 'overlay' ? ['--overlay'] : [])]
-  const version = host === 'pi' ? '1.5.1' : host === 'opencode' ? '1.19.3'
-    : host === 'dsh' ? '0.1.0-rc.5' : 'GitHub Copilot CLI 1.0.106.'
+  const version = host === 'pi' ? '1.5.1' : host === 'opencode' ? '1.19.3' : '0.1.0-rc.5'
   vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
     pid: 123, status: 0, signal: null, stdout: version + '\n', stderr: '', output: ['', '', '']
   })
@@ -247,6 +294,8 @@ it.each([
   ['install', 'pi', '--apply', '--apply'],
   ['install', 'pi', '--profile', 'demo'],
   ['install', 'pi', '--config-dir', 'somewhere'],
+  ['install', 'copilot', '--project', 'somewhere'],
+  ['install', 'copilot', '--scope', 'project'],
   ['doctor', 'pi', '--apply'],
   ['install', 'opencode', '--host-version', '2.5.2'],
   ['install', 'pi', '--host-version', '2.5.1'],

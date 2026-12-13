@@ -20,11 +20,11 @@ interface Options {
 }
 
 export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|opencode|copilot [options]
-  --project <worktree>     Pi/OpenCode/Copilot project scope (default: current worktree)
-  --scope user            Explicit user scope; requires --config-dir
+  --project <worktree>     Pi/OpenCode project scope (default: current worktree)
+  --scope user            User scope; required for Pi/OpenCode, default for Copilot
   --config-dir <directory>
                           Pi agent directory / OpenCode config directory /
-                          Copilot config directory / DSH_HOME containing the
+                          COPILOT_HOME override / DSH_HOME containing the
                           selected native profile
   --profile <name>        DSH only: explicit existing named native profile
   --overlay               DSH only: emit an explicit --patch overlay instead
@@ -33,8 +33,10 @@ export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|openco
                           OpenCode only: select exact available version when
                           the executable cannot be probed
   --apply                 Write/remove owned files; default is read-only preview
-Doctor checks files, runtime and exact CLI version, not live hook behavior.
-No host upgrade, global configuration merge, credentials or model loop.`
+Copilot delegates plugin lifecycle to the Copilot CLI plugin manager. Its
+plugin scope is user-level; --config-dir overrides COPILOT_HOME.
+Doctor checks native ownership/runtime, or the Copilot plugin manager state.
+No host upgrade, credentials or model loop.`
 
 const openCodeV2Version = '2.5.1'
 const versions: Record<Host, readonly string[]> = {
@@ -50,7 +52,12 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
   if (action !== 'install' && action !== 'uninstall' && action !== 'doctor') invalid('Expected install, uninstall or doctor')
   const host = args[1]
   if (host !== 'pi' && host !== 'dsh' && host !== 'opencode' && host !== 'copilot') invalid('Expected pi, dsh, opencode or copilot')
-  const options: Options = { host, scope: host === 'dsh' ? 'profile' : 'project', apply: false, overlay: false }
+  const options: Options = {
+    host,
+    scope: host === 'dsh' ? 'profile' : host === 'copilot' ? 'user' : 'project',
+    apply: false,
+    overlay: false
+  }
   const seen = new Set<string>()
   for (let i = 2; i < args.length; i++) {
     const flag = args[i]!
@@ -78,10 +85,14 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
       || !options.profile || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(options.profile)) {
       invalid('DSH requires an explicit --profile <name> and --config-dir <DSH_HOME>, in profile scope')
     }
+  } else if (host === 'copilot') {
+    if (options.scope !== 'user' || options.project || options.profile || options.overlay) {
+      invalid('Copilot plugins use user scope; omit --project and use --config-dir only to override COPILOT_HOME')
+    }
   } else if (options.scope === 'profile' || options.profile || options.overlay
     || (options.scope === 'project' && options.configDir)
     || (options.scope === 'user' && (!options.configDir || options.project))) {
-    invalid('Pi/OpenCode/Copilot require project scope or explicit --scope user --config-dir <native-directory>')
+    invalid('Pi/OpenCode require project scope or explicit --scope user --config-dir <native-directory>')
   }
   return { action, options }
 }
@@ -143,8 +154,8 @@ function payload(host: Host, target: ReturnType<typeof layout>, assetDirectories
   ]
 }
 
-function probeVersion(host: Host): string | undefined {
-  const probe = childProcess.spawnSync(host, ['--version'], { encoding: 'utf8', timeout: 5000 })
+function probeVersion(host: Host, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const probe = childProcess.spawnSync(host, ['--version'], { encoding: 'utf8', timeout: 5000, env })
   const line = probe.status === 0 ? (probe.stdout.split('\n')[0] ?? '').trim() : undefined
   return line === undefined ? undefined : host === 'copilot'
     ? line.match(/^GitHub Copilot CLI (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.?$/)?.[1]
@@ -158,10 +169,166 @@ function runtimeCompatible(host: Host): boolean {
   return major >= 20
 }
 
+interface CopilotPluginAsset {
+  directory: string
+  name: string
+  version: string
+}
+
+interface InstalledCopilotPlugin {
+  name: string
+  version?: string
+  enabled?: boolean
+}
+
+function copilotPluginAsset(assetDirectories: string[]): CopilotPluginAsset {
+  const directory = assetDirectories
+    .map(root => path.join(root, 'copilot/plugin'))
+    .find(candidate => fs.existsSync(path.join(candidate, 'plugin.json')))
+  if (!directory) {
+    throw new NativeDeliveryError('MISSING_PLUGIN_ASSET', 'Missing bundled Copilot Agent Plugin; distribute plugins/copilot/plugin with the CLI')
+  }
+  const manifest = readJSON(path.join(directory, 'plugin.json'))
+  if (!isRecord(manifest) || manifest.name !== 'cronus' || typeof manifest.version !== 'string') {
+    throw new NativeDeliveryError('MISSING_PLUGIN_ASSET', 'Bundled Copilot Agent Plugin manifest must declare Cronus name and version')
+  }
+  return { directory: path.resolve(directory), name: manifest.name, version: manifest.version }
+}
+
+function copilotEnvironment(options: Options, cwd: string): NodeJS.ProcessEnv {
+  return options.configDir
+    ? { ...process.env, COPILOT_HOME: path.resolve(cwd, options.configDir) }
+    : process.env
+}
+
+function runCopilot(args: string[], options: Options, cwd: string): string {
+  const env = copilotEnvironment(options, cwd)
+  const result = childProcess.spawnSync('copilot', args, { cwd, env, encoding: 'utf8' })
+  if (result.error) {
+    throw new NativeDeliveryError('COPILOT_PLUGIN_COMMAND_FAILED', `Could not run copilot ${args.join(' ')}: ${result.error.message}`)
+  }
+  if (result.status !== 0) {
+    const detail = result.stderr?.trim() || result.stdout?.trim()
+    throw new NativeDeliveryError(
+      'COPILOT_PLUGIN_COMMAND_FAILED',
+      `copilot ${args.join(' ')} failed${result.status === null ? '' : ` with exit code ${result.status}`}${detail ? `: ${detail}` : ''}`
+    )
+  }
+  return result.stdout ?? ''
+}
+
+function installedCopilotPlugins(options: Options, cwd: string): InstalledCopilotPlugin[] {
+  const output = runCopilot(['plugin', 'list', '--json'], options, cwd)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    throw new NativeDeliveryError('COPILOT_PLUGIN_COMMAND_FAILED', 'copilot plugin list --json returned invalid JSON')
+  }
+  if (!Array.isArray(parsed)) {
+    throw new NativeDeliveryError('COPILOT_PLUGIN_COMMAND_FAILED', 'copilot plugin list --json did not return a plugin array')
+  }
+  return parsed.map((entry: unknown) => {
+    if (!isRecord(entry) || typeof entry.name !== 'string') {
+      throw new NativeDeliveryError('COPILOT_PLUGIN_COMMAND_FAILED', 'copilot plugin list --json returned an invalid plugin entry')
+    }
+    return {
+      name: entry.name,
+      ...(typeof entry.version === 'string' ? { version: entry.version } : {}),
+      ...(typeof entry.enabled === 'boolean' ? { enabled: entry.enabled } : {})
+    }
+  })
+}
+
+function assertCopilotVersion(options: Options, cwd: string): string {
+  const version = probeVersion('copilot', copilotEnvironment(options, cwd))
+  if (!version) {
+    throw new NativeDeliveryError('HOST_UNAVAILABLE', 'Copilot CLI is missing or its version could not be read')
+  }
+  if (!versions.copilot.includes(version)) {
+    throw new NativeDeliveryError('UNSUPPORTED_HOST_VERSION', `Unsupported Copilot CLI version ${version}; expected ${versions.copilot[0]}`)
+  }
+  return version
+}
+
+function copilotPluginCommand(
+  action: 'install' | 'uninstall' | 'doctor',
+  options: Options,
+  context: { cwd: string; assetDirectories: string[] }
+) {
+  const asset = copilotPluginAsset(context.assetDirectories)
+  const command = action === 'uninstall'
+    ? ['copilot', 'plugin', 'uninstall', asset.name]
+    : ['copilot', 'plugin', 'install', asset.directory]
+  const base = {
+    host: 'copilot' as const,
+    scope: 'user' as const,
+    supportedHostVersion: versions.copilot[0],
+    plugin: { name: asset.name, version: asset.version, directory: asset.directory },
+    activation: { executable: 'copilot', args: ['--experimental'] }
+  }
+
+  if (action === 'install') {
+    const preview = { ...base, action, apply: options.apply, changed: true, command }
+    if (!options.apply) return preview
+    const hostVersion = assertCopilotVersion(options, context.cwd)
+    const output = runCopilot(command.slice(1), options, context.cwd).trim()
+    return { ...preview, hostVersion, installed: true, ...(output ? { output } : {}) }
+  }
+
+  if (action === 'uninstall') {
+    const preview = { ...base, action, apply: options.apply, changed: true, command }
+    if (!options.apply) return preview
+    const output = runCopilot(command.slice(1), options, context.cwd).trim()
+    return { ...preview, installed: false, ...(output ? { output } : {}) }
+  }
+
+  const issues: string[] = []
+  const hostVersion = probeVersion('copilot', copilotEnvironment(options, context.cwd))
+  if (!hostVersion) issues.push('Copilot CLI is missing or its version could not be read')
+  else if (!versions.copilot.includes(hostVersion)) {
+    issues.push(`Unsupported host version ${hostVersion}; expected exact pin ${versions.copilot[0]}`)
+  }
+
+  let plugin: InstalledCopilotPlugin | undefined
+  try {
+    plugin = installedCopilotPlugins(options, context.cwd).find(entry => entry.name === asset.name)
+  } catch (error) {
+    if (!(error instanceof NativeDeliveryError)) throw error
+    issues.push(error.message)
+  }
+  const installed = plugin !== undefined
+  const updateAvailable = plugin !== undefined && plugin.version !== asset.version
+  if (!installed && !issues.some(issue => issue.startsWith('copilot plugin list'))) {
+    issues.push('Cronus Copilot plugin is not installed')
+  }
+  if (plugin && updateAvailable) {
+    issues.push(`Installed Cronus plugin version ${plugin.version ?? 'unknown'} differs from bundled version ${asset.version}`)
+  }
+  if (plugin?.enabled === false) issues.push('Cronus Copilot plugin is installed but disabled')
+  if (!runtimeCompatible('copilot')) issues.push(`Current Node ${process.versions.node} is unsupported; Cronus does not upgrade it`)
+
+  const remediation = !installed
+    ? ['cronus', 'plugin', 'install', 'copilot', ...(options.configDir ? ['--config-dir', options.configDir] : []), '--apply']
+        .map(arg => /^[a-zA-Z0-9_./:-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`)
+        .join(' ')
+    : plugin?.enabled === false
+      ? 'copilot plugin enable cronus'
+      : updateAvailable ? 'copilot plugin update cronus' : undefined
+
+  return {
+    ...base, action: 'doctor' as const, ok: issues.length === 0, installed, updateAvailable,
+    hostVersion: hostVersion ?? null, nodeVersion: process.versions.node,
+    assurance: 'Copilot plugin-manager state and exact CLI version; extension behavior is not probed',
+    issues, ...(remediation ? { remediation } : {})
+  }
+}
+
 export function nativePluginCommand(
   args: string[], context: { cwd: string; assetDirectories: string[] }
 ) {
   const { action, options } = parse(args)
+  if (options.host === 'copilot') return copilotPluginCommand(action, options, context)
   const target = layout(options, context.cwd)
   const base = {
     host: options.host, scope: options.scope,
