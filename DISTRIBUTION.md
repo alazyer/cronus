@@ -12,15 +12,16 @@ dependencies. It never changes installed hosts or your global host settings.
 ## Standalone CLI plus native assets
 
 ```bash
-npm install -g ./dist/packages/cronus-0.2.2.tgz
+npm install -g ./dist/packages/cronus-0.2.3.tgz
 cronus plugin help
 cronus plugin install pi --project /path/to/repo
 cronus plugin install pi --project /path/to/repo --apply
-cronus plugin install copilot --project /path/to/repo --apply
+cronus plugin install copilot --apply
 ```
 
 The tarball includes `bin/cronus.mjs` and
-`plugins/{pi,dsh,opencode,copilot}/index.mjs`.
+`plugins/{pi,dsh,opencode,copilot}/index.mjs` and the Copilot Agent Plugin at
+`plugins/copilot/plugin/`.
 OpenCode `2.5.1` uses `plugins/opencode/index-v2.mjs`.
 All internal Cronus modules are embedded. The legacy CLI still depends on the
 public `typescript` package, pinned to the build's version: this is **no-private-
@@ -30,17 +31,17 @@ stricter. Verification here used Node 24.14.0, not every declared engine version
 
 When distributing loose files, preserve sibling `bin/` and `plugins/` layout
 and make TypeScript available to the CLI. Copying only `cronus.mjs` omits plugin
-payloads. Native payloads are copied into host-owned discovery locations; they
-never point back into this source workspace.
+payloads. Native payloads are bundled with the CLI; Copilot installation is delegated
+to its plugin manager and never points back into this source workspace.
 
 ## Native packages
 
 | Tarball | Native registration | Exact host target |
 | --- | --- | --- |
-| `cronus-pi-0.2.2.tgz` | Pi `pi.extensions` manifest; bundled `dist/index.js` | Pi coding agent `1.5.1`, Node `>=22.19.0` |
-| `cronus-dsh-0.2.2.tgz` | DSH `dsh.bundle.patch` manifest and `cordis.patch.yml` | Local DSH rc.5 snapshot; Node `^22.19.0 || >=24.0.0` |
-| `cronus-opencode-0.2.2.tgz` | Default factory in `dist/index.js`; default `{ id, setup }` plugin in `dist/v2.js` | OpenCode `1.19.3` or `2.5.1`; host-provided runtime |
-| `cronus-copilot-0.2.2.tgz` | `.github/extensions/cronus/extension.mjs`; default `createCronusExtension` factory in bundled `dist/index.js` | Copilot CLI `1.0.106`, Node `>=20` |
+| `cronus-pi-0.2.3.tgz` | Pi `pi.extensions` manifest; bundled `dist/index.js` | Pi coding agent `1.5.1`, Node `>=22.19.0` |
+| `cronus-dsh-0.2.3.tgz` | DSH `dsh.bundle.patch` manifest and `cordis.patch.yml` | Local DSH rc.5 snapshot; Node `^22.19.0 || >=24.0.0` |
+| `cronus-opencode-0.2.3.tgz` | Default factory in `dist/index.js`; default `{ id, setup }` plugin in `dist/v2.js` | OpenCode `1.19.3` or `2.5.1`; host-provided runtime |
+| `cronus-copilot-0.2.3.tgz` | Agent Plugins 1.0 bundle (`skills/`, `com.github.copilot/agents/`, `com.github.copilot/extensions/`); bundled `dist/index.js` factory | Copilot CLI `1.0.106`, Node `>=20` |
 
 These packages contain no second harness runtime or model client. Host SDK
 types are development dependencies; schema helpers and the governance kernel
@@ -49,7 +50,8 @@ not the offline standalone entry point.
 
 For safe project/user/profile file installation, rollback, diagnostics and
 owned uninstall use the packaged CLI and [native plugin guide](docs/native-plugins.md).
-User scope requires both `--scope user` and an explicit native `--config-dir`.
+Pi/OpenCode user scope requires both `--scope user` and an explicit native
+`--config-dir`; Copilot uses the plugin manager's user scope by default.
 DSH requires an existing explicit `--profile NAME --config-dir DSH_HOME`.
 Existing user patches/configuration are not overwritten or silently merged.
 OpenCode selection probes the exact CLI version, or uses `--host-version` when

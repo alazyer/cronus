@@ -36,7 +36,7 @@ cronus plugin doctor pi --project /path/to/repo
 
 cronus plugin install opencode --project /path/to/repo --apply
 
-cronus plugin install copilot --project /path/to/repo --apply
+cronus plugin install copilot --apply
 ```
 
 Create `cronus.native.json` with frozen requirements, explicit product/check
@@ -54,7 +54,7 @@ Pi/DSH, blocked from the model via `onUserPromptSubmitted`. See the
 | Pi | Coding agent `1.5.1`, TypeBox `1.3.27` | Project `.pi/extensions/cronus.js`, or explicit user agent directory |
 | DSH | Local `0.1.0-rc.5`, source snapshot recorded in compatibility docs | Explicit existing named native profile; owned profile patch or explicit overlay |
 | OpenCode | CLI `1.19.3` or `2.5.1` | Project `.opencode/plugins/cronus.js`, or explicit user config directory |
-| Copilot CLI | `1.0.106`, `@github/copilot-sdk` extension API | Project `.github/extensions/cronus/extension.mjs`, or explicit user config directory |
+| Copilot CLI | `1.0.106`, Agent Plugins 1.0 + `@github/copilot-sdk` | Copilot plugin manager (user scope); SDK extension shipped inside plugin |
 
 Real keyless native flows exercise scoped edits, shell denial, actual checks
 and L1 completion. This is not a remote-model/autonomous-delivery certification.
@@ -154,7 +154,7 @@ flowchart LR
 
 | Command | Description |
 | :--- | :--- |
-| `cronus plugin install\|uninstall\|doctor <pi\|dsh\|opencode\|copilot>` | Native file installation/ownership diagnostics; read-only preview unless `--apply` |
+| `cronus plugin install\|uninstall\|doctor <pi\|dsh\|opencode\|copilot>` | Native install preview; Copilot lifecycle delegates to its plugin manager; `--apply` executes |
 | `cronus doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
 | `cronus status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
 | `cronus config [targetDir]` | Display active Cronus configuration merged from `cronus.config.json` |

@@ -44,21 +44,21 @@ cronus plugin uninstall pi --project /path/to/repo --apply
 cronus plugin install opencode --project /path/to/repo --apply
 cronus plugin doctor opencode --project /path/to/repo
 
-cronus plugin install copilot --project /path/to/repo --apply
-cronus plugin doctor copilot --project /path/to/repo
+cronus plugin install copilot
+cronus plugin install copilot --apply
+cronus plugin doctor copilot
 ```
 
-Project files are `.pi/extensions/cronus.js`, `.opencode/plugins/cronus.js` and
-`.github/extensions/cronus/extension.mjs`. `.mjs` is not autodiscovered at the
-Pi/OpenCode pins, but Copilot CLI's extension host specifically expects a
-nested `extension.mjs` entry point under its own `extensions/<name>/` directory.
-Existing host JSON/JSONC is never rewritten. Installations have hash-based
-ownership records: unowned targets, symlinked discovery paths and subsequent
-user edits are conflicts, not permission to overwrite/delete. Failed writes
-roll back only files changed by that operation. Uninstall preserves other
-plugins, host settings and delivery evidence.
-Ownership and failed-write cleanup compare exact on-disk bytes, not decoded
-text; byte edits that decode identically still count as modifications.
+Pi and OpenCode install project discovery files; Copilot delegates to
+`copilot plugin install` and installs the Agent Plugins 1.0 bundle in the
+Copilot CLI user's plugin store. `--apply` is required before Cronus invokes
+the host plugin manager. Copilot plugins are user-scoped; omit `--project`.
+Use `--config-dir` only to set a custom `COPILOT_HOME`.
+
+Pi/OpenCode installations have hash-based file ownership records: unowned
+targets, symlinked discovery paths and subsequent user edits are conflicts,
+not permission to overwrite/delete. Copilot install/uninstall is owned by the
+Copilot plugin manager. Existing host JSON/JSONC is never rewritten.
 
 OpenCode selects an adapter for exact CLI versions `1.19.3` or `2.5.1` by
 probing `opencode --version`; other versions are not selected. The `2.5.1`
@@ -71,18 +71,16 @@ different version. An owned legacy installation can be upgraded with install
 after upgrading the host. A manually installed, unowned `cronus.js` is never
 adopted or overwritten: back it up and remove it yourself before installation.
 
-User scope is explicit and requires an **existing native directory**, not an
-inferred home location:
+Pi/OpenCode user scope is explicit and requires an **existing native
+directory**, not an inferred home location:
 
 ```sh
 cronus plugin install pi --scope user --config-dir /path/to/pi-agent --apply
 cronus plugin install opencode --scope user --config-dir /path/to/opencode-config --apply
-cronus plugin install copilot --scope user --config-dir /path/to/copilot-config --apply
 ```
 
-Pi writes `extensions/cronus.js`; OpenCode writes `plugins/cronus.js`; Copilot
-writes `extensions/cronus/extension.mjs` beneath that directory. Cronus does
-not change host search paths. Select the directory your host actually uses.
+Copilot uses its default user plugin store, like `copilot plugin install`;
+`--config-dir` sets `COPILOT_HOME` for an isolated store.
 
 DSH requires an existing named native profile:
 
@@ -442,30 +440,18 @@ than waiting for a result that will never arrive. Ending a Copilot session
 (`onSessionEnd`) releases that session's ownership the same way Pi's
 `session_shutdown` and OpenCode's `session.deleted` do.
 
-**Copilot's own "plugin" terminology is a different thing:** `cronus plugin
-install copilot` registers a Copilot **extension**
-(`.github/extensions/cronus/extension.mjs` or `~/.copilot/extensions/cronus/
-extension.mjs`), discovered and run by the CLI's own extension host. It
-never appears in `copilot plugin list`/`copilot plugin install owner/repo` —
-that command installs a different, separate kind of package (from a
-marketplace or GitHub repo, tracked under `~/.copilot/installed-plugins/`)
-whose own hooks are declarative shell-command entries in a
-`hooks/copilot-hooks.json`, not the programmatic `onPreToolUse`-style API
-cronus's extension implements. Not finding `cronus` there is expected, not a
-failed install; check with `cronus plugin doctor copilot` and
-`extensions_manage`/`extensions_reload`/the CLI's own extension listing
-instead.
+**Copilot CLI plugin package:** `packages/cronus-copilot/plugin` uses Agent Plugins 1.0. Portable skills live
+under `skills/`; Copilot-only agents and the SDK extension live under
+`com.github.copilot/`. `cronus plugin install copilot` delegates this package
+to Copilot's own plugin manager; direct use is also available with
+`copilot plugin install alazyer/cronus:packages/cronus-copilot/plugin`.
+Copilot CLI extensions are experimental; enable them with `--experimental`
+or `/experimental on`.
 
-**Do not install both project and user scope for the same repository.**
-Copilot forks one subprocess per discovered extension, and both scopes
-register the identical tool names (`cronus_status`, `cronus_plan`, etc.)
-against the same running Copilot process. The second one to connect fails
-outright with `External tool name clash: ... already registered by another
-connection`, visible as a `failed` entry from `extensions_manage`/`copilot`'s
-own extension list, while the other keeps running. Pick exactly one scope
-per host instance; `cronus plugin uninstall copilot --project <worktree>
---apply` (or the matching `--scope user --config-dir`) removes the one you
-don't want, then rerun `extensions_reload`.
+Before switching from an older direct extension install, remove its
+`.github/extensions/cronus/extension.mjs` or user-scoped counterpart. Loading
+both the old extension and plugin registers identical tool names and causes a
+connection clash.
 
 If check scripts/configuration change, inspect those changes and run
 `/cronus approve-checks <revision>`, then request fresh verification.
