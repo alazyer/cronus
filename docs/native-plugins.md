@@ -265,7 +265,7 @@ stages (`understand -> plan -> implement -> verify -> review -> finalize`). They
 are strictly opt-in: no `playbook` selector means zero catalog reads and no
 behavior change.
 
-Cronus ships four immutable built-in playbooks inside `@cronus/core` (usable
+Cronus ships ten immutable built-in playbooks inside `@cronus/core` (usable
 without any extra catalog file):
 
 | Built-in ID | `minLevel` | Required `##` plan sections | Verify stop rule |
@@ -274,6 +274,12 @@ without any extra catalog file):
 | `feature` | `L1` | `Requirements & ACs`, `Data Shapes & Seams`, `Verification Plan` | None |
 | `refactor` | `L1` | `Behavior Invariant`, `Scope & Callers`, `Verification Plan` | None |
 | `risky-change` | `L2` | `Blast Radius`, `Rollback Plan`, `Security & Data Impact`, `Verification Plan` | 3 consecutive failed waves |
+| `performance-investigation` | `L1` | `Workload & Metric`, `Evidence & Hypothesis`, `Change & Verification Plan` | None |
+| `runtime-trace-forensics` | `L1` | `Runtime Evidence`, `Analysis & Attribution`, `Verification Plan` | None |
+| `read-only-investigation` | `L1` | `Question & Scope`, `Evidence Sources`, `Answer Plan` | None |
+| `prototype-comparison` | `L1` | `Decision Question`, `Isolated Scope & Variants`, `Observation Plan` | None |
+| `agent-skill-evaluation` | `L1` | `Evaluation Question`, `Tasks & Controls`, `Scoring & Decision Rule` | None |
+| `metric-improvement` | `L1` | `Target Metric & Workload`, `Baseline & Decision Rule`, `Iteration & Verification Plan` | None |
 
 Select a playbook (optionally combined with `taste`) using the `schemaVersion: 2`
 policy envelope in `cronus.native.json`:
@@ -307,10 +313,36 @@ policy envelope in `cronus.native.json`:
 
 Projects can also define custom playbooks in a single worktree-root
 `cronus.playbooks.json` (`{ "schemaVersion": 1, "playbooks": { "<id>": { ... } } }`).
-Built-in IDs are reserved and cannot be shadowed. Custom catalogs follow the
+The original IDs (`bug-fix`, `feature`, `refactor`, `risky-change`) remain
+reserved. For the six newer IDs, an existing project entry takes precedence over
+the built-in, preserving existing catalogs and saved runs. Custom catalogs follow the
 same no-follow regular-file security rules as `cronus.taste.json` (64 KiB
 catalog cap, 6 KiB resolved snapshot cap, strict UTF-8, secret scanning, no
 shell commands).
+
+The six newer playbooks adapt ideas from
+[pstack](https://github.com/cursor/plugins/tree/main/pstack/skills/poteto-mode/playbooks).
+For a baseline measurement, approve the plan, call
+`cronus_implemented` with `baseline: true` before editing, then run
+`cronus_verify` and all approved checks. Baseline check output remains available
+in `cronus_status`, including after resume and with the original plan digest.
+Only the first 64,000 characters of each output are captured; `outputTruncated`
+and `outputUnavailable` flag incomplete captures. Retry before editing, or start
+a new run with observable, quieter approved checks. Legacy captures at the limit
+are treated as potentially truncated. Hosts may truncate output without a signal;
+confirm the measurement is complete before comparing it.
+After the complete baseline, make the approved product change and repeat both
+calls without `baseline`. The baseline cannot count as final verification or
+authorize signoff.
+
+The two built-in investigation playbooks deny native file edits. Approved shell
+checks remain trusted code and may write; this is not OS-level read-only
+isolation. Prototypes must use explicitly approved isolated scope. Evaluation
+uses supplied artifacts or approved checks: managed runs do not provide agent
+dispatch. All six still need a native policy with checks and acceptance
+criteria. Apart from non-empty plan sections, their measurement, isolation and
+decision guidance is advisory; Cronus does not prove benchmark quality or
+automatically enforce iteration decisions.
 
 Playbook runs store `schemaVersion: 4` run state with the frozen playbook
 snapshot and enforce three runtime invariants in the host-neutral kernel:

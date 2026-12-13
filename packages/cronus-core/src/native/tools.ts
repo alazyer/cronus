@@ -180,6 +180,13 @@ export function nativeToolAction(name: string, value: unknown, directory: string
   return { kind: 'unknown' }
 }
 
+export function nativeTextAvailable(result: unknown): boolean {
+  return typeof result === 'string' || (isRecord(result) && (
+    typeof result.output === 'string' || (Array.isArray(result.content)
+      && result.content.some((part: unknown) => isRecord(part) && part.type === 'text' && typeof part.text === 'string'))
+  ))
+}
+
 export function nativeText(result: unknown): string {
   if (typeof result === 'string') return result
   if (!isRecord(result)) return 'Native host supplied no text output'

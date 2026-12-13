@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import createCronusExtension from '../src/index.js'
 import { isRecord } from '@cronus/core/native'
@@ -62,6 +63,23 @@ it('intercepts /cronus prompts before the model sees them and passes through eve
     sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: 'Please fix the bug in src/value.ts'
   })
   expect(passthrough).toBeUndefined()
+})
+
+it('loads a new investigation playbook from the packaged extension', async () => {
+  const { root } = fixture()
+  enablePlaybook(root, 'read-only-investigation')
+  const filename = path.resolve('packages/cronus-copilot/plugin/extensions/cronus.mjs')
+  const packaged: typeof import('../src/index.js') = await import(pathToFileURL(filename).href)
+  const extension = packaged.default(root)
+  expect(extension.tools.find(tool => tool.name === 'cronus_implemented')?.parameters).toMatchObject({
+    properties: { baseline: { type: 'boolean' } }
+  })
+  const result = extension.hooks.onUserPromptSubmitted({
+    sessionId: 'packaged', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
+  })
+  expect(parseBlockReason(result)).toMatchObject({
+    playbook: { id: 'read-only-investigation', source: 'builtin' }
+  })
 })
 
 it('blocks and reports an error for an invalid /cronus command instead of forwarding it to the model', () => {
@@ -143,9 +161,16 @@ it('releases ownership and forgets pending shell correlations on onSessionEnd', 
   expect(isRecord(status) && status.stage).toBe('understand')
 })
 
-it.each([false, true])('runs a full L1 delivery through actual shell execution (taste: %s)', taste => {
+it.each([
+  { taste: false, baseline: false, missingBaselineOutput: false, summarizedBaseline: false },
+  { taste: true, baseline: false, missingBaselineOutput: false, summarizedBaseline: false },
+  { taste: false, baseline: true, missingBaselineOutput: false, summarizedBaseline: false },
+  { taste: false, baseline: true, missingBaselineOutput: true, summarizedBaseline: false },
+  { taste: false, baseline: true, missingBaselineOutput: false, summarizedBaseline: true }
+])('runs a full L1 delivery through actual shell execution (%j)', ({ taste, baseline, missingBaselineOutput, summarizedBaseline }) => {
   const { root, command } = fixture()
   if (taste) enableTaste(root)
+  if (baseline) enablePlaybook(root, 'performance-investigation')
   const extension = createCronusExtension(root)
   const sessionId = 'l1-session'
   let completeHandler: ((event: { data: unknown }) => void) | undefined
@@ -159,7 +184,7 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
     if (!isRecord(result) || typeof result.revision !== 'number') throw new Error('Invalid Cronus result')
     return result
   }
-  const runBash = (toolCallId: string, cmd: string): { denied: boolean } => {
+  const runBash = (toolCallId: string, cmd: string, omitOutput = false, summarize = false): { denied: boolean } => {
     const decision = extension.hooks.onPreToolUse({
       sessionId, timestamp: new Date(), workingDirectory: root, toolCallId, toolName: 'bash', toolArgs: { command: cmd }
     })
@@ -173,7 +198,12 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
       output = isRecord(error) && typeof error.stdout === 'string' ? error.stdout : String(error)
     }
     completeHandler?.({
-      data: { toolCallId, success: true, shellExecution: { exitCode }, result: { content: output } }
+      data: {
+        toolCallId, success: true, shellExecution: { exitCode },
+        ...(!omitOutput ? { result: summarize
+          ? { content: 'summary only', detailedContent: `${output}\nfull-baseline-output` }
+          : { content: output } } : {})
+      }
     })
     return { denied: false }
   }
@@ -190,8 +220,11 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
   }
   status = call('cronus_status') as Record<string, unknown>
   const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
+  const plan = baseline
+    ? '## Workload & Metric\nValue check.\n## Evidence & Hypothesis\nValue is wrong.\n## Change & Verification Plan\nChange value and run check.'
+    : 'Change value to 2; verify AC1 with node test'
   status = call('cronus_plan', {
-    expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with node test',
+    expectedRevision: status.revision, content: plan,
     ...(taste ? { advisoryNotes } : {})
   }) as Record<string, unknown>
   if (taste) {
@@ -203,6 +236,33 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
   }))
   expect(isRecord(planned) && planned.stage).not.toBe('planned')
 
+  if (baseline) {
+    status = call('cronus_status') as Record<string, unknown>
+    status = call('cronus_implemented', { expectedRevision: status.revision, baseline: true }) as Record<string, unknown>
+    status = call('cronus_verify', { expectedRevision: status.revision }) as Record<string, unknown>
+    expect(runBash('baseline-value', command, missingBaselineOutput, summarizedBaseline).denied).toBe(false)
+    status = call('cronus_status') as Record<string, unknown>
+    expect(status.baseline).toMatchObject({ recording: true, checks: [{ status: 'failed' }] })
+    if (summarizedBaseline) {
+      expect(status.baseline).toMatchObject({ checks: [{ output: expect.stringContaining('full-baseline-output') }] })
+    }
+    if (missingBaselineOutput) {
+      expect(status.baseline).toMatchObject({ checks: [{ outputUnavailable: true }] })
+      expect(status.next).toEqual(expect.arrayContaining([expect.stringContaining('output unavailable')]))
+      const blockedWrite = extension.hooks.onPreToolUse({
+        sessionId, timestamp: new Date(), workingDirectory: root, toolCallId: 'blocked-write',
+        toolName: 'edit', toolArgs: { path: path.join(root, 'src/value.ts') }
+      })
+      expect(blockedWrite).toMatchObject({ permissionDecision: 'deny' })
+      status = call('cronus_implemented', { expectedRevision: status.revision, baseline: true }) as Record<string, unknown>
+      status = call('cronus_verify', { expectedRevision: status.revision }) as Record<string, unknown>
+      expect(runBash('baseline-retry', command).denied).toBe(false)
+      status = call('cronus_status') as Record<string, unknown>
+      expect(status.baseline).toMatchObject({ checks: [{ outputUnavailable: false }] })
+    }
+    expect(() => call('cronus_finalize', { expectedRevision: status.revision })).toThrow('baseline alone')
+  }
+
   const writeDecision = extension.hooks.onPreToolUse({
     sessionId, timestamp: new Date(), workingDirectory: root, toolCallId: 'write-1',
     toolName: 'edit', toolArgs: { path: path.join(root, 'src/value.ts') }
@@ -212,6 +272,7 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
 
   status = call('cronus_status') as Record<string, unknown>
   status = call('cronus_implemented', { expectedRevision: status.revision }) as Record<string, unknown>
+  if (baseline) expect(status.baseline).toMatchObject({ recording: false, checks: [{ status: 'failed' }] })
   status = call('cronus_verify', { expectedRevision: status.revision }) as Record<string, unknown>
 
   const unapproved = runBash('post-verify-unclaimed', 'echo nope')
@@ -224,7 +285,7 @@ it.each([false, true])('runs a full L1 delivery through actual shell execution (
   expect(status.success).toBe(true)
   expect(status.achieved).toBe('local_verified')
   expect(status.taste).toEqual(tasteContext)
-})
+}, 15_000)
 
 it('enforces playbook minLevel and plan sections through the Copilot CLI extension hooks', () => {
   const { root } = fixture()

@@ -73,6 +73,8 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
         ? '\nOpenCode: /cronus instructions below mean request cronus_control({command: "..."}), then obtain a native manual allow-once permission. Slash commands are not an authorization channel.\n' + NATIVE_WORKFLOW : ''),
       args: definition.name === 'cronus_plan'
         ? { ...args, advisoryNotes: tool.schema.string().min(1).max(200_000).optional() }
+        : definition.name === 'cronus_implemented'
+          ? { ...args, baseline: tool.schema.boolean().optional() }
         : args,
       execute: async (input, ctx) => JSON.stringify(session(ctx.sessionID).tool(definition.name, input))
     })
@@ -210,7 +212,7 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
         const call = bashCalls.get(key)
         if (call && state.status === 'error') {
           bashCalls.delete(key)
-          sessions.get(call.sessionID)?.after(part.callID, { passed: false, output: String(state.error) })
+          sessions.get(call.sessionID)?.after(part.callID, { passed: false, output: String(state.error), outputAvailable: false })
         }
       }
       if (event.type === 'session.deleted' && isRecord(props.info) && typeof props.info.id === 'string') {

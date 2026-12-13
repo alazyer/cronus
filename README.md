@@ -95,7 +95,8 @@ resume does not adopt catalog edits or another developer's preferences. See
 ## Playbooks
 
 Opt-in playbooks add task-shaped rigor inside Cronus's native delivery gates
-(`bug-fix`, `feature`, `refactor`, `risky-change`, plus optional project-root
+(`bug-fix`, `feature`, `refactor`, `risky-change`, performance, forensics,
+investigation, prototype, evaluation and metric improvement, plus optional project-root
 `cronus.playbooks.json` definitions). Selected via `schemaVersion: 2` in
 `cronus.native.json`, a playbook is frozen into `schemaVersion: 4` run state and
 enforces `minLevel`, required `##` plan sections (`PLAN_INCOMPLETE`), and

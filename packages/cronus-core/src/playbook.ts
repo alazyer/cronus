@@ -3,6 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { formatTerminalText, readSafeCatalog } from './safe-catalog.js'
+import { ADDITIONAL_PLAYBOOKS } from './additional-playbooks.js'
 
 export type PlaybookStage = 'understand' | 'plan' | 'implement' | 'verify' | 'review' | 'finalize'
 export type PlaybookSource = 'builtin' | 'project'
@@ -67,11 +68,18 @@ export const PLAYBOOK_STAGES: readonly PlaybookStage[] = Object.freeze([
   'understand', 'plan', 'implement', 'verify', 'review', 'finalize'
 ])
 
-export const BUILTIN_PLAYBOOK_IDS = Object.freeze([
+const RESERVED_PLAYBOOK_IDS = [
   'bug-fix', 'feature', 'refactor', 'risky-change'
+] as const
+
+export const BUILTIN_PLAYBOOK_IDS = Object.freeze([
+  ...RESERVED_PLAYBOOK_IDS,
+  'performance-investigation', 'runtime-trace-forensics', 'read-only-investigation',
+  'prototype-comparison', 'agent-skill-evaluation', 'metric-improvement'
 ] as const)
 
 export type BuiltinPlaybookId = (typeof BUILTIN_PLAYBOOK_IDS)[number]
+type ReservedPlaybookId = (typeof RESERVED_PLAYBOOK_IDS)[number]
 
 const catalogPath = 'cronus.playbooks.json' as const
 const catalogLimit = 64 * 1024
@@ -188,7 +196,7 @@ function buildSnapshot(
   return result
 }
 
-const RAW_BUILTINS: Record<BuiltinPlaybookId, PlaybookDefinition> = {
+const RAW_BUILTINS: Record<ReservedPlaybookId, PlaybookDefinition> = {
   'bug-fix': parseDefinition({
     title: 'Bug Fix',
     summary: 'Trace root cause from evidence, plan minimal fix with regression test, verify via approved checks.',
@@ -355,19 +363,17 @@ const RAW_BUILTINS: Record<BuiltinPlaybookId, PlaybookDefinition> = {
   }, 'builtin.risky-change')
 }
 
-const BUILTIN_SNAPSHOTS: Readonly<Record<BuiltinPlaybookId, PlaybookSnapshot>> = Object.freeze({
-  'bug-fix': buildSnapshot('bug-fix', 'builtin', RAW_BUILTINS['bug-fix']),
-  feature: buildSnapshot('feature', 'builtin', RAW_BUILTINS.feature),
-  refactor: buildSnapshot('refactor', 'builtin', RAW_BUILTINS.refactor),
-  'risky-change': buildSnapshot('risky-change', 'builtin', RAW_BUILTINS['risky-change'])
-})
+const definitions: Readonly<Record<string, PlaybookDefinition>> = { ...RAW_BUILTINS, ...ADDITIONAL_PLAYBOOKS }
+const BUILTIN_SNAPSHOTS = new Map(BUILTIN_PLAYBOOK_IDS.map(id =>
+  [id, buildSnapshot(id, 'builtin', parseDefinition(definitions[id], `builtin.${id}`))] as const
+))
 
 export function isBuiltinPlaybookId(id: string): id is BuiltinPlaybookId {
   return (BUILTIN_PLAYBOOK_IDS as readonly string[]).includes(id)
 }
 
 export function listBuiltinPlaybooks(): readonly PlaybookSnapshot[] {
-  return Object.freeze(BUILTIN_PLAYBOOK_IDS.map(id => BUILTIN_SNAPSHOTS[id]))
+  return Object.freeze(BUILTIN_PLAYBOOK_IDS.map(id => BUILTIN_SNAPSHOTS.get(id)!))
 }
 
 export function parsePlaybookSelection(value: unknown): PlaybookSelection {
@@ -395,7 +401,7 @@ function readProjectCatalog(root: string): { playbooks: Map<string, PlaybookDefi
   const playbooks = new Map<string, PlaybookDefinition>()
   for (const [id, definition] of entries) {
     identifier(id, 'catalog playbook identifier')
-    if (isBuiltinPlaybookId(id)) {
+    if ((RESERVED_PLAYBOOK_IDS as readonly string[]).includes(id)) {
       invalid(`Project playbook catalog cannot redefine built-in playbook "${id}"`)
     }
     playbooks.set(id, parseDefinition(definition, `playbooks.${id}`))
@@ -445,7 +451,7 @@ export function listAvailablePlaybooks(root: string): PlaybookCatalogInspection 
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([id, definition]) => buildSnapshot(id, 'project', definition, catalog.sha256))
   return Object.freeze({
-    playbooks: Object.freeze([...builtins, ...custom]),
+    playbooks: Object.freeze([...builtins.filter(playbook => !catalog.playbooks.has(playbook.id)), ...custom]),
     hasProjectCatalog: true,
     catalogPath,
     catalogSha256: catalog.sha256
@@ -458,10 +464,11 @@ export function resolvePlaybook(root: string, value?: unknown): PlaybookSnapshot
   const canonical = canonicalRoot(root)
   if (isBuiltinPlaybookId(selection.id)) {
     if (projectCatalogExists(canonical)) {
-      // Fail closed if a project catalog exists and attempts to shadow built-in IDs or is malformed.
-      readProjectCatalog(canonical)
+      const catalog = readProjectCatalog(canonical)
+      const projectDefinition = catalog.playbooks.get(selection.id)
+      if (projectDefinition) return buildSnapshot(selection.id, 'project', projectDefinition, catalog.sha256)
     }
-    return BUILTIN_SNAPSHOTS[selection.id]
+    return BUILTIN_SNAPSHOTS.get(selection.id)!
   }
   const catalog = readProjectCatalog(canonical)
   const definition = catalog.playbooks.get(selection.id)
@@ -488,7 +495,7 @@ export function validatePlaybookSnapshot(value: unknown): PlaybookSnapshot {
     }
     if (!isBuiltinPlaybookId(id)) invalid('Built-in playbook snapshot has unknown built-in identifier')
   } else {
-    if (isBuiltinPlaybookId(id)) invalid('Project playbook snapshot cannot use a reserved built-in identifier')
+    if ((RESERVED_PLAYBOOK_IDS as readonly string[]).includes(id)) invalid('Project playbook snapshot cannot use a reserved built-in identifier')
     if (source.catalogPath !== catalogPath
       || typeof source.catalogSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(source.catalogSha256)) {
       invalid('Project playbook snapshot has invalid catalog identity')
@@ -571,8 +578,10 @@ export function checkPlanSections(content: string, requiredSections: readonly st
 export function projectPlaybookView(
   snapshot: PlaybookSnapshot,
   activeStage: PlaybookStage,
-  consecutiveVerifyFailures: number
+  consecutiveVerifyFailures: number,
+  includeFinalReview = false
 ): PlaybookView {
+  const finalReview = includeFinalReview && activeStage === 'finalize'
   return Object.freeze({
     id: snapshot.id,
     source: snapshot.source,
@@ -585,9 +594,11 @@ export function projectPlaybookView(
       : {}),
     consecutiveVerifyFailures,
     activeStage,
-    activeStageSteps: snapshot.stages[activeStage],
+    activeStageSteps: finalReview
+      ? [...snapshot.stages.review, ...snapshot.stages.finalize]
+      : snapshot.stages[activeStage],
     stopRules: snapshot.stopRules,
-    ...(activeStage === 'review' ? { reviewFocus: snapshot.reviewFocus } : {})
+    ...(activeStage === 'review' || finalReview ? { reviewFocus: snapshot.reviewFocus } : {})
   })
 }
 

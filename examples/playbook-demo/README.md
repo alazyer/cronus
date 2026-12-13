@@ -27,7 +27,7 @@ node examples/playbook-demo/run-demo.mjs
 
 The script leaves this directory untouched and demonstrates:
 
-1. Listing the 4 built-in playbooks (`bug-fix`, `feature`, `refactor`, `risky-change`).
+1. Listing the built-in playbooks.
 2. `PLAYBOOK_LEVEL_REQUIRED`: custom `api-hotfix` (`minLevel: "L2"`) rejecting an `L1` start before creating `.cronus-evidence`.
 3. Freezing built-in `bug-fix` + `minimal-change` taste into `schemaVersion: 4` run state.
 4. `PLAN_INCOMPLETE`: rejecting a `cronus_plan` submission missing required `##` sections (`## Root Cause`, `## Fix Plan`, `## Verification Plan`).

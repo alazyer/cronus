@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, GUARD_BLOCK_PREFIX,
-  isRecord, nativeText, nativeToolAction, previewNativeStart
+  isRecord, nativeText, nativeTextAvailable, nativeToolAction, previewNativeStart
 } from '@cronus/core/native'
 
 // The v2 Promise API is structurally distinct from @opencode-ai/plugin 1.x.
@@ -106,7 +106,7 @@ export default {
     const calls = new Map<string, {
       call: Call; command: string; digest: string; shellID?: string; verified?: boolean; ambiguous?: boolean; permissionRejected?: boolean
       exit?: { status: unknown; exit: unknown }
-      after?: { passed: boolean; output: string; final: boolean; backgroundID?: string }
+      after?: { passed: boolean; output: string; outputAvailable: boolean; final: boolean; backgroundID?: string }
       timer?: ReturnType<typeof setTimeout>
     }>()
     const exits = new Map<string, { status: unknown; exit: unknown; duplicate: boolean }>()
@@ -135,7 +135,7 @@ export default {
     const settleDenial = (id: string, output: string) => {
       const pending = denials.get(id)
       if (!pending) return
-      sessions.get(pending.call.sessionID)?.after(pending.call.id, { passed: false, output })
+      sessions.get(pending.call.sessionID)?.after(pending.call.id, { passed: false, output, outputAvailable: false })
       clearTimeout(pending.timer)
       denials.delete(id)
     }
@@ -154,6 +154,7 @@ export default {
           passed: call.verified === true && call.after.passed && call.after.final
             && call.exit.status === 'exited' && call.exit.exit === 0,
           output: call.verified ? call.after.output : `${missingProof}\n${call.after.output}`,
+          outputAvailable: call.after.outputAvailable,
           observedCommand: call.verified ? call.command : ''
         })
       } catch (error) {
@@ -295,7 +296,7 @@ export default {
         if (call && call.call.messageID === data.assistantMessageID && call.permissionRejected && !call.shellID && !call.ambiguous) {
           try {
             sessions.get(data.sessionID)?.after(call.call.id, {
-              passed: false, output: 'Native shell permission was rejected before process creation'
+              passed: false, output: 'Native shell permission was rejected before process creation', outputAvailable: false
             })
             if (call.timer) clearTimeout(call.timer)
             calls.delete(k)
@@ -308,7 +309,7 @@ export default {
           return
         }
         if (call && call.call.messageID === data.assistantMessageID && !call.after) {
-          call.after = { passed: false, final: false, output: 'Native tool failed without final shell evidence' }
+          call.after = { passed: false, final: false, output: 'Native tool failed without final shell evidence', outputAvailable: false }
           console.error('Cronus native tool failed without terminal shell proof; ownership retained until host completion or recovery')
           settleShell(k)
         }
@@ -346,7 +347,8 @@ export default {
       description: definition.description + (definition.name === 'cronus_status'
         ? '\nOpenCode: request cronus_control with a manual allow-once decision.\n' + NATIVE_WORKFLOW : ''),
       input: schema(definition.name === 'cronus_plan'
-        ? { ...fields, advisoryNotes: { type: 'string', minLength: 1, maxLength: 200000 } } : fields),
+        ? { ...fields, advisoryNotes: { type: 'string', minLength: 1, maxLength: 200000 } }
+        : definition.name === 'cronus_implemented' ? { ...fields, baseline: { type: 'boolean' } } : fields),
       options: { codemode: false },
       execute: async (input, ctx) => {
         if (!isRecord(input) || ctx.codemode || ctx.automation) throw new Error('Direct Cronus invocation required')
@@ -503,6 +505,7 @@ export default {
         call.after = {
           final, passed: final && output.exitCode === 0 && hash(input.input) === call.digest,
           output: input.status === 'completed' ? nativeText(result) : String(input.error),
+          outputAvailable: input.status === 'completed' && nativeTextAvailable(result),
           ...(running && typeof output.shellID === 'string' ? { backgroundID: output.shellID } : {})
         }
         if (call.timer) clearTimeout(call.timer)

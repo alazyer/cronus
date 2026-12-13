@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import { NativeSession, formatNativeStatus } from '../src/native.js'
+import { NativeSession, formatNativeStatus, nativeTextAvailable } from '../src/native.js'
 import { activateSession } from './native-fixture.js'
 
 const roots: string[] = []
@@ -22,6 +22,14 @@ function setup() {
 }
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+})
+
+it('distinguishes captured native text, including empty text, from placeholder results', () => {
+  expect(nativeTextAvailable({ content: [{ type: 'text', text: '' }] })).toBe(true)
+  expect(nativeTextAvailable({ output: '' })).toBe(true)
+  expect(nativeTextAvailable({ content: [{ type: 'image' }] })).toBe(false)
+  expect(nativeTextAvailable({})).toBe(false)
+  expect(nativeTextAvailable(undefined)).toBe(false)
 })
 
 it('preserves ordinary host tools before explicit activation', () => {

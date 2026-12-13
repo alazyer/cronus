@@ -60,6 +60,9 @@ export default function createCronusExtension(directory: string): CronusExtensio
         ...TOOL_PARAMETERS.properties,
         advisoryNotes: { type: 'string', minLength: 1, maxLength: 200_000 }
       }
+    } : definition.name === 'cronus_implemented' ? {
+      ...TOOL_PARAMETERS,
+      properties: { ...TOOL_PARAMETERS.properties, baseline: { type: 'boolean' } }
     } : TOOL_PARAMETERS,
     skipPermission: true,
     handler: (args: unknown, invocation) => session(invocation.sessionId).tool(definition.name, args as never)
@@ -123,7 +126,9 @@ export default function createCronusExtension(directory: string): CronusExtensio
     const pending = toolCallId ? pendingShell.get(toolCallId) : undefined
     if (!toolCallId || !pending) return undefined
     pendingShell.delete(toolCallId)
-    sessions.get(pending.sessionId)?.after(toolCallId, { passed: false, output: input.error, observedCommand: pending.command })
+    sessions.get(pending.sessionId)?.after(toolCallId, {
+      passed: false, output: input.error, outputAvailable: false, observedCommand: pending.command
+    })
     return undefined
   }
 
@@ -134,8 +139,11 @@ export default function createCronusExtension(directory: string): CronusExtensio
       if (!pending) return
       pendingShell.delete(toolCallId)
       const passed = event.data.success && event.data.shellExecution?.exitCode === 0
-      const output = event.data.result?.content ?? event.data.error?.message ?? 'Native shell result recorded'
-      sessions.get(pending.sessionId)?.after(toolCallId, { passed, output, observedCommand: pending.command })
+      const captured = event.data.result?.detailedContent ?? event.data.result?.content
+      const output = captured ?? event.data.error?.message ?? 'Native shell result recorded'
+      sessions.get(pending.sessionId)?.after(toolCallId, {
+        passed, output, outputAvailable: typeof captured === 'string', observedCommand: pending.command
+      })
     })
   }
 

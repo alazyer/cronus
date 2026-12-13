@@ -127,6 +127,7 @@ async function fixture(knowledge = false) {
 
 it.each([false, true])('allows controls only after a matching native manual-once receipt (taste: %s)', async taste => {
   const f = await fixture()
+  expect(f.hooks.tool?.cronus_implemented?.args).toHaveProperty('baseline')
   if (taste) enableTaste(f.root)
   const before = await f.ready()
   if (taste) expect(before).toMatchObject({ taste: { profileId: 'minimal-change' } })

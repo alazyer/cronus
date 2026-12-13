@@ -35,7 +35,7 @@ the human to release it before drafting.
 In Copilot CLI (and Pi, DSH, OpenCode), humans can run a governed native session directly in chat:
 - `/cronus start L1|L2 [policy-path]` — Start a managed run (`cronus.native.json`). Only the human can issue `/cronus` commands; the model cannot authorize them.
 - `/cronus status`, `/cronus approve <rev>`, `/cronus approve-checks <rev>`, `/cronus review <requirement|correctness|security> <pass|fail> <rev> <notes>`, `/cronus resume`, `/cronus release`, `/cronus cancel`.
-- **Opt-in Playbooks**: Set `"schemaVersion": 2` and `"playbook": { "id": "<id>" }` in `cronus.native.json` to enforce `minLevel`, required `##` plan sections, stage guidance, and verify-failure stop rules (`bug-fix`, `feature`, `refactor`, `risky-change`, or project-defined entries in `cronus.playbooks.json`). Inspect or validate via `cronus playbook list`, `cronus playbook show <id>`, and `cronus playbook validate`.
+- **Opt-in Playbooks**: Set `"schemaVersion": 2` and `"playbook": { "id": "<id>" }` in `cronus.native.json`. Use `cronus playbook list` and `cronus playbook show <id>` to select a built-in or project playbook. Plan sections and configured verify-failure limits are enforced; stage guidance is advisory. Built-in `read-only-investigation` and `runtime-trace-forensics` block native file edits; project overrides and approved shell checks remain trusted.
 - **Advisory Developer Taste**: Optional `"taste": { "profile": "<id>" }` from `cronus.taste.json` freezes preference context alongside plans (`advisoryNotes`) without granting check or permission authority.
 
 ## Core Capabilities

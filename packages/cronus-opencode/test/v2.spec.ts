@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import cronus from '../src/v2.js'
-import { inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { enablePlaybook, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 import { NativeSession } from '@cronus/core/native'
 
 type Host = Parameters<typeof cronus.setup>[0]
@@ -137,6 +137,7 @@ async function fixture() {
 it('registers v2 tools and requires a matching manual once permission', async () => {
   const f = await fixture()
   expect([...f.tools.keys()]).toContain('cronus_control')
+  expect(f.tools.get('cronus_implemented')?.input).toMatchObject({ properties: { baseline: { type: 'boolean' } } })
   expect(f.tools.get('cronus_control')!.options.codemode).toBe(false)
   expect(await f.run('cronus_control', { command: 'start L1' })).toMatchObject({ stage: 'understand' })
   expect(f.permissionEvaluated()).toBe('ask')
@@ -339,8 +340,9 @@ it('correlates concurrent calls independently when exit and after arrive out of 
   } finally { before.mockRestore(); after.mockRestore() }
 })
 
-it('completes L1 only with correlated guard, inventory and verification evidence', async () => {
+it.each([false, true])('completes L1 with correlated evidence (missing baseline output: %s)', async missingBaselineOutput => {
   const f = await fixture()
+  if (missingBaselineOutput) enablePlaybook(f.root, 'performance-investigation')
   await f.run('cronus_control', { command: 'start L1' })
   let status = await f.run('cronus_status', {})
   let denial = ''
@@ -352,7 +354,7 @@ it('completes L1 only with correlated guard, inventory and verification evidence
   })
 
   status = await f.run('cronus_status', {})
-  const finishShell = async (command: string, id: string, output: string) => {
+  const finishShell = async (command: string, id: string, output?: string) => {
     const call = f.before({ command, workdir: f.root }, { id })
     await f.send('shell.created', { info: {
       id: `sh_${id}`, status: 'running', command, cwd: f.root, file: path.join(f.root, id),
@@ -361,14 +363,33 @@ it('completes L1 only with correlated guard, inventory and verification evidence
     await f.send('shell.exited', { id: `sh_${id}`, status: 'exited', exit: 0 })
     f.hooks.get('execute.after')?.({
       ...call, status: 'completed', result: {
-        output: { exitCode: 0 }, metadata: { status: 'completed' }, content: [{ type: 'text', text: output }]
+        output: { exitCode: 0 }, metadata: { status: 'completed' },
+        ...(output !== undefined ? { content: [{ type: 'text', text: output }] } : {})
       }
     })
   }
   await finishShell(status.activation.probes[1].command, 'inventory', inventoryOutput(status.activation.nonce, f.root))
   status = await f.run('cronus_status', {})
-  status = await f.run('cronus_plan', { expectedRevision: status.revision, content: 'Keep value 2 and verify AC1' })
+  status = await f.run('cronus_plan', {
+    expectedRevision: status.revision,
+    content: missingBaselineOutput
+      ? status.playbook.requiredPlanSections.map((section: string) => `## ${section}\nPlanned.`).join('\n')
+      : 'Keep value 2 and verify AC1'
+  })
   status = await f.run('cronus_control', { command: `approve ${status.revision}` })
+  if (missingBaselineOutput) {
+    status = await f.run('cronus_implemented', { expectedRevision: status.revision, baseline: true })
+    await f.run('cronus_verify', { expectedRevision: status.revision })
+    await finishShell('node --test test/value.test.js', 'baseline')
+    status = await f.run('cronus_status', {})
+    expect(status.baseline.checks[0]).toMatchObject({ outputUnavailable: true })
+    expect(status.next.join(' ')).toContain('output unavailable')
+    status = await f.run('cronus_implemented', { expectedRevision: status.revision, baseline: true })
+    await f.run('cronus_verify', { expectedRevision: status.revision })
+    await finishShell('node --test test/value.test.js', 'baseline-retry', 'baseline')
+    status = await f.run('cronus_status', {})
+    fs.writeFileSync(path.join(f.root, 'src/value.js'), 'export const value = 3')
+  }
   status = await f.run('cronus_implemented', { expectedRevision: status.revision })
   await f.run('cronus_verify', { expectedRevision: status.revision })
   await finishShell('node --test test/value.test.js', 'check', 'Check passed')

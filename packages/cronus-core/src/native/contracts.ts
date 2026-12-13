@@ -60,6 +60,21 @@ export interface NativeCheckRecord {
   durationMs?: number
 }
 
+export interface NativeBaseline {
+  planDigest: string
+  inputDigest: string
+  productDigest: string
+  recording: boolean
+  checks: {
+    id: string
+    status: 'passed' | 'failed'
+    invocationId: string
+    host: string
+    artifact: string
+    artifactDigest: string
+  }[]
+}
+
 export interface NativeReview {
   dimension: ReviewDimension
   passed: boolean
@@ -131,6 +146,7 @@ export interface NativeRunState {
   policyFileDigest?: string
   requirementDigest: string
   baselineInputDigest: string
+  baseline?: NativeBaseline
   approvedCheckDigest: string
   activation?: NativeActivation
   verifiedInputDigest?: string
@@ -164,6 +180,15 @@ export interface NativeStatus {
   totalDurationMs?: number
   achieved?: 'local_verified' | 'review_completed'
   inputDigest?: string
+  baseline?: {
+    planDigest: string
+    inputDigest: string
+    recording: boolean
+    checks: {
+      id: string; status: 'passed' | 'failed'; artifact: string; output: string
+      outputTruncated: boolean; outputUnavailable: boolean
+    }[]
+  }
   finalArtifact?: string
   plan?: { artifact: string; digest: string; approved: boolean; tasteDigest?: string; playbookDigest?: string }
   blocker?: string
@@ -176,7 +201,7 @@ export interface NativeStatus {
 
 export type NativeAction =
   | { kind: 'plan'; content: string; advisoryNotes?: string; operationId: string; expectedRevision: number }
-  | { kind: 'implementation-complete'; operationId: string; expectedRevision: number }
+  | { kind: 'implementation-complete'; baseline?: boolean; operationId: string; expectedRevision: number }
   | { kind: 'finalize'; operationId: string; expectedRevision: number }
 
 export class NativeDeliveryError extends Error {

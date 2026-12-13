@@ -91,7 +91,7 @@ it.each([
   expect(fs.readFileSync(filename).equals(before)).toBe(true)
 })
 
-it('ships 4 deeply frozen built-in playbooks resolvable with zero catalog file', () => {
+it('ships deeply frozen built-in playbooks resolvable with zero catalog file', () => {
   const builtins = listBuiltinPlaybooks()
   expect(builtins.map(p => p.id)).toEqual([...BUILTIN_PLAYBOOK_IDS])
   const root = worktree()
@@ -109,6 +109,19 @@ it('ships 4 deeply frozen built-in playbooks resolvable with zero catalog file',
   }
   expect(resolvePlaybook(root, { id: 'risky-change' })!.minLevel).toBe('L2')
   expect(resolvePlaybook(root, { id: 'bug-fix' })!.maxConsecutiveVerifyFailures).toBe(3)
+})
+
+it('preserves existing project playbooks that share a new built-in identifier', () => {
+  const root = worktree()
+  fs.writeFileSync(path.join(root, 'cronus.playbooks.json'), JSON.stringify({
+    schemaVersion: 1,
+    playbooks: { 'performance-investigation': sampleCustomCatalog.playbooks['db-migration'] }
+  }))
+  const selected = resolvePlaybook(root, { id: 'performance-investigation' })!
+  expect(selected).toMatchObject({ source: 'project', title: 'Database Migration' })
+  expect(validatePlaybookSnapshot(selected)).toEqual(selected)
+  expect(listAvailablePlaybooks(root).playbooks.filter(p => p.id === selected.id)).toEqual([selected])
+  expect(resolvePlaybook(root, { id: 'read-only-investigation' })?.source).toBe('builtin')
 })
 
 it('resolves valid project playbooks from cronus.playbooks.json and rejects shadowing built-ins', () => {
@@ -473,7 +486,7 @@ it('supports cronus playbook list, show, validate and fails closed on invalid ca
   const validateNoCatalog = runCli(['playbook', 'validate', root, '--json'])
   expect(validateNoCatalog.status).toBe(0)
   expect(JSON.parse(validateNoCatalog.stdout)).toMatchObject({
-    ok: true, hasProjectCatalog: false, builtinCount: 4, projectPlaybooks: []
+    ok: true, hasProjectCatalog: false, builtinCount: BUILTIN_PLAYBOOK_IDS.length, projectPlaybooks: []
   })
 
   fs.writeFileSync(path.join(root, 'cronus.playbooks.json'), JSON.stringify(sampleCustomCatalog))
@@ -488,10 +501,16 @@ it('supports cronus playbook list, show, validate and fails closed on invalid ca
   expect(showText.status).toBe(0)
   expect(showText.stdout).toContain('Playbook: bug-fix — Bug Fix')
 
+  const showInvestigation = runCli(['playbook', 'show', 'read-only-investigation', root, '--json'])
+  expect(showInvestigation.status).toBe(0)
+  expect(JSON.parse(showInvestigation.stdout).playbook).toMatchObject({
+    id: 'read-only-investigation', source: 'builtin'
+  })
+
   const validateValid = runCli(['playbook', 'validate', root, '--json'])
   expect(validateValid.status).toBe(0)
   expect(JSON.parse(validateValid.stdout)).toMatchObject({
-    ok: true, hasProjectCatalog: true, builtinCount: 4, projectPlaybooks: ['db-migration']
+    ok: true, hasProjectCatalog: true, builtinCount: BUILTIN_PLAYBOOK_IDS.length, projectPlaybooks: ['db-migration']
   })
 
   // Malformed catalog fails closed with exit code 1 and structured JSON error

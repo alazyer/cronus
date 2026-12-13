@@ -317,6 +317,248 @@ function validateTasteSnapshot(value) {
 import fs2 from "node:fs";
 import path2 from "node:path";
 import { createHash as createHash3 } from "node:crypto";
+
+// packages/cronus-core/dist/additional-playbooks.js
+var ADDITIONAL_PLAYBOOKS = {
+  "performance-investigation": {
+    title: "Performance Investigation",
+    summary: "Diagnose a specific performance problem and validate any approved change with comparable measurements.",
+    minLevel: "L1",
+    requiredPlanSections: ["Workload & Metric", "Evidence & Hypothesis", "Change & Verification Plan"],
+    stages: {
+      understand: [
+        "Use supplied traces, reports, and repository context to identify the affected workload and observable metric.",
+        "Do not claim a bottleneck or performance limit without evidence; do not invent measurements.",
+        "Do not run shell before plan approval and the verify stage."
+      ],
+      plan: [
+        "Define a reproducible workload, baseline and post-change measurement, and the evidence needed to compare them.",
+        "Name the smallest in-scope change and list exact shell commands for verify; wait for plan approval before shell use."
+      ],
+      implement: [
+        "For a new baseline, call cronus_implemented with baseline: true before edits and run approved checks in verify.",
+        "Then make the approved change, grounded in evidence, and call cronus_implemented again."
+      ],
+      verify: [
+        "Capture measurements only in verify; run only approved commands after plan approval and compare the same workload and surface.",
+        "Report raw observed values, artifacts, and uncertainty; mark unavailable or incomparable results as inconclusive."
+      ],
+      review: [
+        "Check that the change addresses the measured mechanism without introducing unrelated scope or regressions.",
+        "Confirm every performance claim is supported by cited measurement evidence."
+      ],
+      finalize: [
+        "Summarize baseline, observed result, comparison limits, and artifact locations; never invent a delta."
+      ]
+    },
+    stopRules: [
+      "Ask for human direction if the workload, metric, or measurement surface cannot be established from available evidence."
+    ],
+    reviewFocus: [
+      "Comparable, reproducible measurements support each stated result.",
+      "Change remains within approved scope and fixes the measured cause rather than a guessed one."
+    ]
+  },
+  "runtime-trace-forensics": {
+    title: "Runtime Trace Forensics",
+    summary: "Analyze supplied runtime evidence to produce a source-attributed diagnosis without expanding into an unapproved fix.",
+    minLevel: "L1",
+    requiredPlanSections: ["Runtime Evidence", "Analysis & Attribution", "Verification Plan"],
+    stages: {
+      understand: [
+        "Establish which process, runtime surface, and supplied trace or artifact the question concerns.",
+        "Separate observed signals from hypotheses; do not invent measurements or claim a cause from source inspection alone.",
+        "Do not run shell before plan approval and the verify stage."
+      ],
+      plan: [
+        "Describe how approved evidence will be inspected and what source attribution would support a diagnosis.",
+        "List exact shell commands for verify and wait for plan approval before shell use."
+      ],
+      implement: [
+        "Keep this workflow diagnostic: do not modify product files or hot-patch a live process.",
+        "Reduce supplied artifacts only with approved tools and within approved data-access boundaries."
+      ],
+      verify: [
+        "Capture traces or other runtime signals only in verify; run only approved commands after plan approval.",
+        "Use live instrumentation only when its surface and actions are explicitly approved; distinguish reproduction from hypothesis."
+      ],
+      review: [
+        "Check that the diagnosis cites the artifact and maps to a concrete source location when evidence permits.",
+        "State plainly when symbols, source mapping, or confirmation are unavailable; disclose approved live instrumentation."
+      ],
+      finalize: [
+        "Report signal, reduced finding, supporting evidence, source location, and artifact references.",
+        "Hand off a confirmed change request separately."
+      ]
+    },
+    stopRules: [
+      "Request human direction if required runtime access or instrumentation is outside approved policy."
+    ],
+    reviewFocus: [
+      "Diagnosis distinguishes direct observations from hypotheses and cites its evidence.",
+      "No product files are modified; any approved live instrumentation is disclosed."
+    ]
+  },
+  "read-only-investigation": {
+    title: "Read-Only Investigation",
+    summary: "Answer a codebase or behavior question from available evidence without changing product files.",
+    minLevel: "L1",
+    requiredPlanSections: ["Question & Scope", "Evidence Sources", "Answer Plan"],
+    stages: {
+      understand: [
+        "Clarify the question and inspect only relevant supplied context and repository evidence.",
+        "Do not run shell before plan approval and the verify stage."
+      ],
+      plan: [
+        "Define the evidence needed for an answer and list exact shell commands for verify, if any.",
+        "Wait for plan approval before shell use; use only commands approved for this run."
+      ],
+      implement: [
+        "Keep the investigation read-only: never modify product files, tests, configuration, or generated product artifacts.",
+        "Do not turn recommendations into implementation without a separately approved plan."
+      ],
+      verify: [
+        "Run only commands explicitly approved for this run, after plan approval; do not select checks that modify product files.",
+        "Approved checks may write their documented outputs; disclose those outputs and do not imply OS-level isolation.",
+        "Verify key claims against source or observed evidence and mark uncertainty explicitly."
+      ],
+      review: [
+        "Check that conclusions answer the stated question and distinguish facts, inferences, and unknowns.",
+        "Confirm no native product edits were made and disclose any approved check outputs."
+      ],
+      finalize: [
+        "Present a concise answer with source locations, evidence, and relevant caveats."
+      ]
+    },
+    stopRules: [
+      "Stop the investigation and request direction if answering requires product mutation or access outside approved scope."
+    ],
+    reviewFocus: [
+      "Claims are traceable to repository or user-supplied evidence.",
+      "No native product edits were made; approved check outputs are disclosed."
+    ]
+  },
+  "prototype-comparison": {
+    title: "Prototype Comparison",
+    summary: "Compare focused experimental alternatives to answer an explicit product-design or behavior question.",
+    minLevel: "L1",
+    requiredPlanSections: ["Decision Question", "Isolated Scope & Variants", "Observation Plan"],
+    stages: {
+      understand: [
+        "Name the specific decision the prototype must inform; without a decision, investigate or plan a feature instead.",
+        "Do not run shell before plan approval and the verify stage."
+      ],
+      plan: [
+        "Define a small set of alternatives, the observation that distinguishes them, and the isolated product scope approved for experiments.",
+        "List exact shell commands for verify and wait for plan approval before shell use."
+      ],
+      implement: [
+        "Build only the throwaway experiment inside the explicitly approved isolated product scope.",
+        "Keep experimental files and behavior separate from production paths; do not silently promote a prototype."
+      ],
+      verify: [
+        "Run only commands approved for this run, after plan approval; observe each alternative on the same relevant surface.",
+        "Report actual outputs or measurements and limitations; do not invent results."
+      ],
+      review: [
+        "Compare alternatives against the stated decision using evidence, tradeoffs, and scope compliance.",
+        "Confirm the prototype did not escape its approved isolated scope or alter production behavior."
+      ],
+      finalize: [
+        "Recommend a direction with observed evidence and state plainly that the prototype is experimental.",
+        "Any production implementation requires a separate approved plan."
+      ]
+    },
+    stopRules: [
+      "Request human direction before creating or moving experiments when isolated product scope is not explicitly approved."
+    ],
+    reviewFocus: [
+      "The comparison answers a concrete decision with observed evidence.",
+      "Experimental changes remain isolated and are not represented as production-ready."
+    ]
+  },
+  "agent-skill-evaluation": {
+    title: "Agent Skill Evaluation",
+    summary: "Evaluate whether an agent skill improves task outcomes using a scoped, evidence-based comparison.",
+    minLevel: "L1",
+    requiredPlanSections: ["Evaluation Question", "Tasks & Controls", "Scoring & Decision Rule"],
+    stages: {
+      understand: [
+        "Identify the skill behavior being evaluated and the tasks on which it is expected to matter.",
+        "Do not run shell before plan approval and the verify stage."
+      ],
+      plan: [
+        "Freeze the task set, control, observable checks, scoring criteria, and decision rule before evaluation.",
+        "List exact shell commands for verify and wait for plan approval before shell use."
+      ],
+      implement: [
+        "Use human-supplied candidate outputs and artifacts, or explicitly approved checks; keep task conditions comparable.",
+        "Do not dispatch candidates or judges as part of this playbook, or expose private transcripts or unrelated workspace data."
+      ],
+      verify: [
+        "Collect new outputs or measurements only through checks explicitly approved for this run in verify; otherwise use supplied artifacts.",
+        "Record actual outputs and trials represented by evidence; do not infer missing results.",
+        "Do not claim blinding, adherence, or score improvements unless the setup and evidence support those claims."
+      ],
+      review: [
+        "Check evaluation integrity, control comparability, exclusions, and whether results meet the preregistered decision rule.",
+        "Separate measured outcomes from subjective judgments and report uncertainty or inconclusive results."
+      ],
+      finalize: [
+        "Summarize the skill tested, task/control evidence, observed outcomes, and promote, revise, or reject recommendation."
+      ]
+    },
+    stopRules: [
+      "Request human direction if privacy boundaries, evaluation inputs, or an objective decision rule cannot be established."
+    ],
+    reviewFocus: [
+      "Evaluation conditions are comparable and conclusions match the recorded evidence.",
+      "No private or unrelated workspace data is exposed."
+    ]
+  },
+  "metric-improvement": {
+    title: "Metric Improvement",
+    summary: "Improve one agreed metric through controlled iterations with a fixed workload and verified evidence.",
+    minLevel: "L1",
+    requiredPlanSections: ["Target Metric & Workload", "Baseline & Decision Rule", "Iteration & Verification Plan"],
+    stages: {
+      understand: [
+        "Ground the target in an agreed metric and workload; identify available baseline evidence and measurement limits.",
+        "Do not invent values, targets, measurements, or claims of improvement.",
+        "Do not run shell before plan approval and the verify stage."
+      ],
+      plan: [
+        "Fix the workload, measurement method, baseline, success rule, and approved regression checks before changing product code.",
+        "Plan one hypothesis and one change per iteration; list exact shell commands and wait for plan approval."
+      ],
+      implement: [
+        "If a baseline is needed, call cronus_implemented with baseline: true and run approved checks before the first change.",
+        "Make only the approved change for the current iteration; do not stack unverified changes.",
+        "Keep changes within approved product scope and preserve correctness and existing policy constraints."
+      ],
+      verify: [
+        "Run only approved commands after plan approval; capture baseline and iteration measurements only in verify on the fixed workload.",
+        "Record observed values and evidence; retain only supported improvements and mark noisy or incomparable results inconclusive."
+      ],
+      review: [
+        "Check each iteration against the agreed decision rule and regression evidence before planning another.",
+        "Confirm reported totals, deltas, and conclusions can be derived from recorded measurements."
+      ],
+      finalize: [
+        "Report target, baseline, observed final result, iterations, evidence, and remaining uncertainty."
+      ]
+    },
+    stopRules: [
+      "Request human direction if the target, workload, or decision rule changes or cannot be measured reliably."
+    ],
+    reviewFocus: [
+      "One controlled change is measured at a time on a consistent workload.",
+      "Improvement claims are supported by observed results and regression checks."
+    ]
+  }
+};
+
+// packages/cronus-core/dist/playbook.js
 var PlaybookError = class extends Error {
   code = "INVALID_PLAYBOOK";
   constructor(message) {
@@ -332,11 +574,20 @@ var PLAYBOOK_STAGES = Object.freeze([
   "review",
   "finalize"
 ]);
-var BUILTIN_PLAYBOOK_IDS = Object.freeze([
+var RESERVED_PLAYBOOK_IDS = [
   "bug-fix",
   "feature",
   "refactor",
   "risky-change"
+];
+var BUILTIN_PLAYBOOK_IDS = Object.freeze([
+  ...RESERVED_PLAYBOOK_IDS,
+  "performance-investigation",
+  "runtime-trace-forensics",
+  "read-only-investigation",
+  "prototype-comparison",
+  "agent-skill-evaluation",
+  "metric-improvement"
 ]);
 var catalogPath2 = "cronus.playbooks.json";
 var catalogLimit2 = 64 * 1024;
@@ -602,12 +853,8 @@ var RAW_BUILTINS = {
     ]
   }, "builtin.risky-change")
 };
-var BUILTIN_SNAPSHOTS = Object.freeze({
-  "bug-fix": buildSnapshot("bug-fix", "builtin", RAW_BUILTINS["bug-fix"]),
-  feature: buildSnapshot("feature", "builtin", RAW_BUILTINS.feature),
-  refactor: buildSnapshot("refactor", "builtin", RAW_BUILTINS.refactor),
-  "risky-change": buildSnapshot("risky-change", "builtin", RAW_BUILTINS["risky-change"])
-});
+var definitions = { ...RAW_BUILTINS, ...ADDITIONAL_PLAYBOOKS };
+var BUILTIN_SNAPSHOTS = new Map(BUILTIN_PLAYBOOK_IDS.map((id) => [id, buildSnapshot(id, "builtin", parseDefinition(definitions[id], `builtin.${id}`))]));
 function isBuiltinPlaybookId(id) {
   return BUILTIN_PLAYBOOK_IDS.includes(id);
 }
@@ -636,7 +883,7 @@ function readProjectCatalog(root) {
   const playbooks = /* @__PURE__ */ new Map();
   for (const [id, definition] of entries2) {
     identifier(id, "catalog playbook identifier");
-    if (isBuiltinPlaybookId(id)) {
+    if (RESERVED_PLAYBOOK_IDS.includes(id)) {
       invalid2(`Project playbook catalog cannot redefine built-in playbook "${id}"`);
     }
     playbooks.set(id, parseDefinition(definition, `playbooks.${id}`));
@@ -677,9 +924,12 @@ function resolvePlaybook(root, value) {
   const canonical = canonicalRoot(root);
   if (isBuiltinPlaybookId(selection.id)) {
     if (projectCatalogExists(canonical)) {
-      readProjectCatalog(canonical);
+      const catalog2 = readProjectCatalog(canonical);
+      const projectDefinition = catalog2.playbooks.get(selection.id);
+      if (projectDefinition)
+        return buildSnapshot(selection.id, "project", projectDefinition, catalog2.sha256);
     }
-    return BUILTIN_SNAPSHOTS[selection.id];
+    return BUILTIN_SNAPSHOTS.get(selection.id);
   }
   const catalog = readProjectCatalog(canonical);
   const definition = catalog.playbooks.get(selection.id);
@@ -719,7 +969,7 @@ function validatePlaybookSnapshot(value) {
     if (!isBuiltinPlaybookId(id))
       invalid2("Built-in playbook snapshot has unknown built-in identifier");
   } else {
-    if (isBuiltinPlaybookId(id))
+    if (RESERVED_PLAYBOOK_IDS.includes(id))
       invalid2("Project playbook snapshot cannot use a reserved built-in identifier");
     if (source.catalogPath !== catalogPath2 || typeof source.catalogSha256 !== "string" || !/^[a-f0-9]{64}$/.test(source.catalogSha256)) {
       invalid2("Project playbook snapshot has invalid catalog identity");
@@ -790,7 +1040,8 @@ function checkPlanSections(content, requiredSections) {
   }
   return requiredSections.filter((section) => !populated.has(normalizeHeading(section)));
 }
-function projectPlaybookView(snapshot2, activeStage, consecutiveVerifyFailures) {
+function projectPlaybookView(snapshot2, activeStage, consecutiveVerifyFailures, includeFinalReview = false) {
+  const finalReview = includeFinalReview && activeStage === "finalize";
   return Object.freeze({
     id: snapshot2.id,
     source: snapshot2.source,
@@ -801,9 +1052,9 @@ function projectPlaybookView(snapshot2, activeStage, consecutiveVerifyFailures) 
     ...snapshot2.maxConsecutiveVerifyFailures !== void 0 ? { maxConsecutiveVerifyFailures: snapshot2.maxConsecutiveVerifyFailures } : {},
     consecutiveVerifyFailures,
     activeStage,
-    activeStageSteps: snapshot2.stages[activeStage],
+    activeStageSteps: finalReview ? [...snapshot2.stages.review, ...snapshot2.stages.finalize] : snapshot2.stages[activeStage],
     stopRules: snapshot2.stopRules,
-    ...activeStage === "review" ? { reviewFocus: snapshot2.reviewFocus } : {}
+    ...activeStage === "review" || finalReview ? { reviewFocus: snapshot2.reviewFocus } : {}
   });
 }
 
@@ -1048,8 +1299,15 @@ function readJSON(filename) {
     throw new NativeDeliveryError("INVALID_RECORD", `Cannot read ${filename}: invalid or unreadable JSON record`);
   }
 }
+var MAX_CAPTURED_OUTPUT_LENGTH = 64e3;
+function baselineOutputFlags(output, truncated, unavailable) {
+  return {
+    outputTruncated: truncated ?? output.length >= MAX_CAPTURED_OUTPUT_LENGTH,
+    outputUnavailable: unavailable ?? ["Native shell result recorded", "Native result recorded", "Native host supplied no text output"].includes(output)
+  };
+}
 function redact(output) {
-  return output.slice(0, 64e3).replace(/((?:authorization|api[_-]?key|password|token)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;]+/gi, "$1[REDACTED]");
+  return output.slice(0, MAX_CAPTURED_OUTPUT_LENGTH).replace(/((?:authorization|api[_-]?key|password|token)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;]+/gi, "$1[REDACTED]");
 }
 
 // packages/cronus-core/dist/native/activation.js
@@ -1061,7 +1319,7 @@ var GUARD_BLOCK_PREFIX = "CRONUS_GUARD_BLOCK:";
 function command(script) {
   return "node -e '" + script.replaceAll("'", "'\\''") + "'";
 }
-function definitions(nonce) {
+function definitions2(nonce) {
   return [
     { id: "activation-guard", command: command(`console.log("CRONUS_GUARD_RAN:${nonce}")`) },
     {
@@ -1081,7 +1339,7 @@ function createActivation(baselineInputDigest) {
       status: name === "human-control" ? "observed" : "pending",
       detail: name === "human-control" ? "Activation arrived through the trusted native human control channel" : "Awaiting a bound native activation probe"
     })),
-    probes: definitions(nonce).map((definition) => ({ ...definition, status: "pending" })),
+    probes: definitions2(nonce).map((definition) => ({ ...definition, status: "pending" })),
     generatedPaths: [],
     limitations: [
       "No independent reviewer bridge is provided; L2 requires explicit human reviews",
@@ -1157,7 +1415,7 @@ function parseActivation(value) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(nonce)) {
     throw new NativeDeliveryError("INVALID_RECORD", "Invalid activation nonce");
   }
-  const expected = definitions(nonce);
+  const expected = definitions2(nonce);
   const probes = value.probes.map((probe, index) => {
     if (!isRecord(probe) || probe.id !== expected[index]?.id || probe.command !== expected[index]?.command) {
       throw new NativeDeliveryError("INVALID_RECORD", "Native activation command changed");
@@ -1232,7 +1490,7 @@ function invalid3(message) {
   throw new NativeDeliveryError("INVALID_RECORD", message);
 }
 var TASTE_KEYS = ["taste", "tasteDigest", "sourceTaste"];
-var PLAYBOOK_KEYS = ["playbook", "playbookDigest", "sourcePlaybook", "consecutiveVerifyFailures", "verifyWaveFailed"];
+var PLAYBOOK_KEYS = ["playbook", "playbookDigest", "sourcePlaybook", "consecutiveVerifyFailures", "verifyWaveFailed", "baseline"];
 function rejectOldTaste(value) {
   if (Array.isArray(value))
     value.forEach(rejectOldTaste);
@@ -1358,7 +1616,8 @@ function parseTasteProof(value, state) {
       "taste",
       "playbook",
       "consecutiveVerifyFailures",
-      "verifyWaveFailed"
+      "verifyWaveFailed",
+      "baseline"
     ], 4);
     try {
       state.playbook = validatePlaybookSnapshot(value.playbook);
@@ -1390,6 +1649,37 @@ function parseTasteProof(value, state) {
         invalid3("Invalid saved verifyWaveFailed marker");
       }
       state.verifyWaveFailed = value.verifyWaveFailed;
+    }
+    if (value.baseline !== void 0) {
+      keys(value.baseline, ["planDigest", "inputDigest", "productDigest", "recording", "checks"], 4);
+      const baseline = value.baseline;
+      if (state.playbook.source !== "builtin" || !["performance-investigation", "metric-improvement"].includes(state.playbook.id) || typeof baseline.planDigest !== "string" || !/^[a-f0-9]{64}$/.test(baseline.planDigest) || baseline.inputDigest !== state.baselineInputDigest || typeof baseline.productDigest !== "string" || !/^[a-f0-9]{64}$/.test(baseline.productDigest) || typeof baseline.recording !== "boolean" || !Array.isArray(baseline.checks) || baseline.checks.length > state.policy.checks.length) {
+        invalid3("Invalid saved baseline");
+      }
+      const checks = baseline.checks.map((item) => {
+        keys(item, ["id", "status", "invocationId", "host", "artifact", "artifactDigest"], 4);
+        const check = item;
+        if (typeof check.id !== "string" || !state.policy.checks.some((c) => c.id === check.id) || check.status !== "passed" && check.status !== "failed" || typeof check.invocationId !== "string" || !check.invocationId || typeof check.host !== "string" || !check.host || typeof check.artifact !== "string" || !check.artifact || typeof check.artifactDigest !== "string" || !/^[a-f0-9]{64}$/.test(check.artifactDigest)) {
+          invalid3("Invalid saved baseline check");
+        }
+        return {
+          id: check.id,
+          status: check.status,
+          invocationId: check.invocationId,
+          host: check.host,
+          artifact: check.artifact,
+          artifactDigest: check.artifactDigest
+        };
+      });
+      if (new Set(checks.map((check) => check.id)).size !== checks.length)
+        invalid3("Duplicate saved baseline checks");
+      state.baseline = {
+        planDigest: baseline.planDigest,
+        inputDigest: baseline.inputDigest,
+        productDigest: baseline.productDigest,
+        recording: baseline.recording,
+        checks
+      };
     }
   }
   const tasteContextDigest = state.taste?.digest;
@@ -1881,6 +2171,18 @@ var KnowledgeStore = class {
       if (check.status === "passed" && check.inputDigest === state.verifiedInputDigest)
         eligible.add(check.artifact);
     }
+    const currentBaseline = state.baseline?.planDigest === state.plan?.digest ? state.baseline : void 0;
+    let baselineComplete = !currentBaseline || !currentBaseline.recording && currentBaseline.checks.length === state.policy.checks.length;
+    for (const check of state.baseline?.checks ?? []) {
+      const data = artifact(check.artifact, "check");
+      const definition = state.policy.checks.find((c) => c.id === check.id);
+      if (bindings.at(-1)?.digest !== check.artifactDigest || data.runId !== state.id || data.checkId !== check.id || data.invocationId !== check.invocationId || data.command !== definition.command || data.cwd !== this.root || data.inputDigest !== state.baseline.inputDigest || data.observedBy !== check.host || data.baselinePlanDigest !== state.baseline.planDigest || data.baselineProductDigest !== state.baseline.productDigest || data.passed !== (check.status === "passed") || data.cancelled !== false || typeof data.output !== "string" || data.outputTruncated !== void 0 && typeof data.outputTruncated !== "boolean" || data.outputUnavailable !== void 0 && typeof data.outputUnavailable !== "boolean") {
+        fail("INVALID_EVIDENCE", "Baseline check artifact does not match the recorded observation");
+      }
+      const flags = baselineOutputFlags(data.output, data.outputTruncated, data.outputUnavailable);
+      if (currentBaseline && (flags.outputTruncated || flags.outputUnavailable))
+        baselineComplete = false;
+    }
     for (const review of state.reviews) {
       const data = artifact(review.artifact, "review");
       if (state.taste || state.playbook) {
@@ -1955,11 +2257,11 @@ var KnowledgeStore = class {
       evidenceBindings,
       ...signoff ? { signoff } : {}
     };
-    return { state, preview, registered, eligible };
+    return { state, preview, registered, eligible, baselineComplete };
   }
   verified(snapshot2, completed = false) {
     const state = snapshot2.state;
-    if (state.recoveryPending || state.blocker || (completed ? state.outcome !== "completed" : !["active", "completed"].includes(state.outcome)) || !["review", "finalize"].includes(state.stage) || !activationReady(state.activation) || !state.plan?.approved || !state.verifiedInputDigest || state.checks.length !== state.policy.checks.length || state.checks.some((c) => c.status !== "passed" || c.inputDigest !== state.verifiedInputDigest || !c.artifact)) {
+    if (!snapshot2.baselineComplete || state.recoveryPending || state.blocker || (completed ? state.outcome !== "completed" : !["active", "completed"].includes(state.outcome)) || !["review", "finalize"].includes(state.stage) || !activationReady(state.activation) || !state.plan?.approved || !state.verifiedInputDigest || state.checks.length !== state.policy.checks.length || state.checks.some((c) => c.status !== "passed" || c.inputDigest !== state.verifiedInputDigest || !c.artifact)) {
       fail("UNVERIFIED_SOURCE", completed ? "Acceptance requires completed successful local signoff" : "Proposal requires observed passed current verification");
     }
     if (state.outcome === "active") {
@@ -1973,6 +2275,10 @@ var KnowledgeStore = class {
   }
   source(input) {
     const snapshot2 = this.readSource(parseSource(input));
+    if (snapshot2.state.outcome === "completed" && !snapshot2.baselineComplete) {
+      const { signoff: _signoff, ...preview } = snapshot2.preview;
+      return { ...preview, outcome: "blocked" };
+    }
     if (snapshot2.state.outcome === "completed")
       this.verified(snapshot2, true);
     return snapshot2.preview;
@@ -2384,6 +2690,12 @@ var KnowledgeStore = class {
 };
 
 // packages/cronus-core/dist/native/delivery.js
+function isReadOnlyInvestigation(playbook) {
+  return playbook?.source === "builtin" && ["runtime-trace-forensics", "read-only-investigation"].includes(playbook.id);
+}
+function isMeasurementPlaybook(playbook) {
+  return playbook?.source === "builtin" && ["performance-investigation", "metric-improvement"].includes(playbook.id);
+}
 function safeRealpath(target) {
   try {
     return fs5.realpathSync(target);
@@ -2610,6 +2922,39 @@ var NativeDelivery = class {
       throw new NativeDeliveryError("ACTIVATION_REQUIRED", "Native activation probes and the initial Git inventory are required before advancing");
     }
   }
+  baselineChecks(state) {
+    return (state.baseline?.checks ?? []).map((check) => {
+      const filename = scopedPath(this.root, check.artifact);
+      if (fileDigest(filename) !== check.artifactDigest) {
+        throw new NativeDeliveryError("INVALID_EVIDENCE", "Baseline check artifact changed");
+      }
+      const record3 = readJSON(filename);
+      if (!isRecord(record3) || typeof record3.output !== "string" || record3.outputTruncated !== void 0 && typeof record3.outputTruncated !== "boolean" || record3.outputUnavailable !== void 0 && typeof record3.outputUnavailable !== "boolean") {
+        throw new NativeDeliveryError("INVALID_EVIDENCE", "Baseline check output is unavailable");
+      }
+      return {
+        id: check.id,
+        status: check.status,
+        artifact: check.artifact,
+        output: record3.output,
+        ...baselineOutputFlags(record3.output, record3.outputTruncated, record3.outputUnavailable)
+      };
+    });
+  }
+  baselineIssue(state) {
+    const baseline = state.baseline;
+    if (!baseline || state.policy.checks.some((check) => !baseline.checks.some((record3) => record3.id === check.id))) {
+      return "Complete all baseline checks before editing or final verification";
+    }
+    const checks = this.baselineChecks(state);
+    if (checks.some((check) => check.outputUnavailable)) {
+      return "Baseline output unavailable; retry with cronus_implemented baseline: true and cronus_verify, or start a new run with observable approved checks";
+    }
+    if (checks.some((check) => check.outputTruncated)) {
+      return "Baseline output truncated; retry with cronus_implemented baseline: true and cronus_verify, or start a new run with quieter approved checks";
+    }
+    return void 0;
+  }
   executionRecords(state) {
     return [...state.checks, ...state.activation?.probes ?? []];
   }
@@ -2832,12 +3177,40 @@ var NativeDelivery = class {
         state.blocker = "Human approval of the current plan is required";
         state.checks = [];
         state.reviews = [];
+        if (state.baseline)
+          state.baseline.recording = false;
         delete state.verifiedInputDigest;
         break;
       }
-      case "implementation-complete":
+      case "implementation-complete": {
         if (!state.plan?.approved)
           throw new NativeDeliveryError("PLAN_NOT_APPROVED", "The current plan has not been approved");
+        if (action.baseline !== void 0 && typeof action.baseline !== "boolean") {
+          throw new NativeDeliveryError("INVALID_INPUT", "baseline must be a boolean");
+        }
+        if (action.baseline) {
+          if (!isMeasurementPlaybook(state.playbook)) {
+            throw new NativeDeliveryError("INVALID_ACTION", "Baseline waves require a built-in performance or metric playbook");
+          }
+          if (inputDigest(this.root, state.policy) !== state.baselineInputDigest) {
+            throw new NativeDeliveryError("INVALID_BASELINE", "Capture the baseline before changing approved inputs");
+          }
+          state.baseline = {
+            planDigest: state.plan.digest,
+            inputDigest: state.baselineInputDigest,
+            productDigest: inputDigest(this.root, { ...state.policy, checkInputs: [] }),
+            recording: true,
+            checks: []
+          };
+        } else if (state.baseline?.recording && state.baseline.planDigest === state.plan.digest) {
+          const issue = this.baselineIssue(state);
+          if (issue)
+            throw new NativeDeliveryError("BASELINE_MISSING", issue);
+          if (inputDigest(this.root, { ...state.policy, checkInputs: [] }) === state.baseline.productDigest) {
+            throw new NativeDeliveryError("BASELINE_CHANGE_REQUIRED", "Make the approved product change before final verification");
+          }
+          state.baseline.recording = false;
+        }
         state.stage = "verify";
         state.outcome = "active";
         state.checks = [];
@@ -2845,7 +3218,16 @@ var NativeDelivery = class {
         delete state.verifiedInputDigest;
         delete state.blocker;
         break;
+      }
       case "finalize": {
+        if (state.baseline && state.baseline.planDigest === state.plan?.digest) {
+          const issue = this.baselineIssue(state);
+          if (issue)
+            throw new NativeDeliveryError("BASELINE_MISSING", issue);
+          if (state.baseline.recording || inputDigest(this.root, { ...state.policy, checkInputs: [] }) === state.baseline.productDigest) {
+            throw new NativeDeliveryError("BASELINE_CHANGE_REQUIRED", "A baseline alone cannot complete the approved change");
+          }
+        }
         const status = this.view(state);
         if (status.criteria.some((c) => c.outcome !== "passed") || state.checks.length !== state.policy.checks.length || state.checks.some((c) => c.status !== "passed")) {
           throw new NativeDeliveryError("UNVERIFIED", "Current mandatory verification and AC evidence are required");
@@ -2936,10 +3318,15 @@ var NativeDelivery = class {
     if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
       throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check scripts/configuration changed; human /cronus approve-checks is required");
     }
+    if (state.baseline?.recording && (inputDigest(this.root, state.policy) !== state.baseline.inputDigest || inputDigest(this.root, { ...state.policy, checkInputs: [] }) !== state.baseline.productDigest)) {
+      throw new NativeDeliveryError("INVALID_BASELINE", "Baseline inputs changed before measurement");
+    }
     state.stage = "verify";
     state.outcome = "active";
     if (state.playbook)
       state.verifyWaveFailed = false;
+    if (state.baseline?.recording)
+      state.baseline.checks = [];
     state.checks = state.policy.checks.map((c) => ({ id: c.id, status: "pending" }));
     state.reviews = [];
     delete state.verifiedInputDigest;
@@ -2982,6 +3369,9 @@ var NativeDelivery = class {
       const approved = state.outcome === "active" && state.stage === "verify" && state.checks.some((c) => c.status === "pending" && state.policy.checks.some((p) => p.id === c.id && p.command === action.command));
       return approved ? void 0 : "Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools";
     }
+    if (action.kind === "write" && isReadOnlyInvestigation(state.playbook)) {
+      return "This investigation playbook does not allow native file edits";
+    }
     if (!action.paths?.length)
       return "Native path information is required for a scoped tool";
     const protectedPaths = [".git", ".cronus-evidence", ".env", ...state.policy.protectedPaths ?? []].map((p) => scopedPath(this.root, p));
@@ -2998,6 +3388,11 @@ var NativeDelivery = class {
         return "Tool targets protected Cronus/repository metadata";
       }
       if (action.kind === "write") {
+        if (state.baseline?.recording) {
+          const issue = this.baselineIssue(state);
+          if (issue)
+            return issue;
+        }
         if (resolved === scopedPath(this.root, state.policy.requirements) || state.policyPath && resolved === scopedPath(this.root, state.policyPath)) {
           return "Frozen requirement/policy changes require a new approved run";
         }
@@ -3052,7 +3447,7 @@ var NativeDelivery = class {
   }
   /** Only the adapter's canonical native result event may call this method. */
   observeCheck(observation) {
-    if (typeof observation.passed !== "boolean" || typeof observation.output !== "string") {
+    if (typeof observation.passed !== "boolean" || typeof observation.output !== "string" || observation.outputAvailable !== void 0 && typeof observation.outputAvailable !== "boolean" || observation.outputTruncated !== void 0 && typeof observation.outputTruncated !== "boolean") {
       throw new NativeDeliveryError("INVALID_RESULT", "Native result must contain an explicit Boolean outcome and text output");
     }
     if (observation.durationMs !== void 0 && !validCheckDuration(observation.durationMs)) {
@@ -3082,7 +3477,13 @@ var NativeDelivery = class {
       passed: observation.passed,
       cancelled: observation.cancelled ?? false,
       output: redact(observation.output),
-      observedBy: state.host
+      observedBy: state.host,
+      ...state.baseline?.recording ? {
+        baselinePlanDigest: state.baseline.planDigest,
+        baselineProductDigest: state.baseline.productDigest,
+        outputTruncated: observation.outputTruncated === true || observation.output.length > MAX_CAPTURED_OUTPUT_LENGTH,
+        outputUnavailable: observation.outputAvailable === false
+      } : {}
     });
     check.artifactDigest = fileDigest(scopedPath(this.root, check.artifact));
     if (observation.durationMs !== void 0) {
@@ -3121,12 +3522,31 @@ var NativeDelivery = class {
     } else {
       check.status = "passed";
       if (state.checks.every((c) => c.status === "passed" && c.inputDigest === currentDigest)) {
-        state.verifiedInputDigest = currentDigest;
+        if (!state.baseline?.recording)
+          state.verifiedInputDigest = currentDigest;
         if (state.playbook) {
           state.consecutiveVerifyFailures = 0;
           state.verifyWaveFailed = false;
         }
-        state.stage = state.level === "L2" ? "review" : "finalize";
+        state.stage = state.baseline?.recording ? "implement" : state.level === "L2" ? "review" : "finalize";
+      }
+    }
+    if (state.baseline?.recording && check.inputDigest === state.baseline.inputDigest && (check.status === "passed" || check.status === "failed") && check.artifact && check.artifactDigest) {
+      state.baseline.checks = state.baseline.checks.filter((record3) => record3.id !== check.id);
+      state.baseline.checks.push({
+        id: check.id,
+        status: check.status,
+        invocationId: observation.invocationId,
+        host: state.host,
+        artifact: check.artifact,
+        artifactDigest: check.artifactDigest
+      });
+      if (state.checks.every((record3) => record3.status === "passed" || record3.status === "failed")) {
+        state.stage = "implement";
+      }
+      if (state.checks.some((record3) => record3.status === "pending") || state.stage === "implement") {
+        state.outcome = "active";
+        delete state.blocker;
       }
     }
     this.save(state);
@@ -3424,14 +3844,19 @@ var NativeDelivery = class {
       return {
         id: c.id,
         description: c.description,
-        outcome: records.some((r) => r?.status === "failed") ? "failed" : records.every((r) => r?.status === "passed" && r.artifact) ? "passed" : "unverified",
-        evidence: records.flatMap((r) => r?.artifact ? [r.artifact] : [])
+        outcome: state.baseline?.recording ? "unverified" : records.some((r) => r?.status === "failed") ? "failed" : records.every((r) => r?.status === "passed" && r.artifact) ? "passed" : "unverified",
+        evidence: state.baseline?.recording ? [] : records.flatMap((r) => r?.artifact ? [r.artifact] : [])
       };
     });
-    const success = state.outcome === "completed" && !stale && activationReady(state.activation) && criteria.every((c) => c.outcome === "passed") && (state.level === "L1" || this.reviewsPassed(state, currentDigest));
+    const completedBaselineIssue = state.outcome === "completed" && state.baseline && state.baseline.planDigest === state.plan?.digest ? this.baselineIssue(state) ?? (state.baseline.recording ? "Baseline recording is incomplete" : void 0) : void 0;
+    if (completedBaselineIssue)
+      blocker = completedBaselineIssue;
+    const success = state.outcome === "completed" && !completedBaselineIssue && !stale && activationReady(state.activation) && criteria.every((c) => c.outcome === "passed") && (state.level === "L1" || this.reviewsPassed(state, currentDigest));
     const next = [];
     const terminal = ["completed", "cancelled"].includes(state.outcome);
-    if (state.outcome === "cancelling") {
+    if (completedBaselineIssue) {
+      next.push("Completed run has incomplete baseline evidence; start a new managed run");
+    } else if (state.outcome === "cancelling") {
       next.push("Use native host stop and wait for terminal evidence before releasing ownership");
     } else if (state.recoveryPending && !terminal) {
       next.push(`Human: /cronus reconcile ${state.revision} after inspecting stopped work and side effects`);
@@ -3459,21 +3884,30 @@ var NativeDelivery = class {
           next.push("Submit a scoped plan with cronus_plan");
         }
       }
-      if (state.stage === "implement")
-        next.push("Implement using authorized native tools, then cronus_implemented");
+      if (state.stage === "implement") {
+        next.push(state.baseline?.recording ? this.baselineIssue(state) ?? "Baseline recorded; make the approved product change, then call cronus_implemented and rerun checks" : isReadOnlyInvestigation(state.playbook) ? "Complete the investigation without native file edits, then call cronus_implemented to start approved checks" : "Implement using authorized native tools, then cronus_implemented");
+      }
       if (state.stage === "verify") {
-        if (checks.length === 0 || checks.some((c) => ["failed", "unverified"].includes(c.status)))
+        const running = checks.some((c) => c.status === "running");
+        if (!running && (checks.length === 0 || state.outcome === "failed" || !checks.some((c) => c.status === "pending") && checks.some((c) => ["failed", "unverified"].includes(c.status)))) {
           next.push("Request fresh checks with cronus_verify");
-        for (const check of checks) {
-          const definition = state.policy.checks.find((c) => c.id === check.id);
-          if (check.status === "pending" && definition)
-            next.push(`Run native shell at ${state.root}: ${definition.command}`);
+        }
+        if (state.outcome === "active") {
+          for (const check of checks) {
+            const definition = state.policy.checks.find((c) => c.id === check.id);
+            if (check.status === "pending" && definition)
+              next.push(`Run native shell at ${state.root}: ${definition.command}`);
+          }
+        } else if (running) {
+          next.push("Wait for running checks to finish before requesting fresh verification");
         }
       }
       if (state.stage === "review")
         next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`);
-      if (state.stage === "finalize" && !success)
-        next.push("Finalize current evidence with cronus_finalize");
+      if (state.stage === "finalize" && !success) {
+        const issue = state.baseline && state.baseline.planDigest === state.plan?.digest ? this.baselineIssue(state) : void 0;
+        next.push(issue ? `${issue}; restore original inputs and retry with cronus_implemented baseline: true and cronus_verify, or submit a revised plan` : "Finalize current evidence with cronus_finalize");
+      }
       if (blocker && !next.some((n) => n.includes("blocker") || n.includes("reconcile"))) {
         next.push(`Resolve blocker: ${blocker}`);
       }
@@ -3493,8 +3927,14 @@ var NativeDelivery = class {
       checks,
       criteria,
       next,
+      ...state.baseline ? { baseline: {
+        planDigest: state.baseline.planDigest,
+        inputDigest: state.baseline.inputDigest,
+        recording: state.baseline.recording,
+        checks: this.baselineChecks(state)
+      } } : {},
       ...state.taste ? { taste: state.taste } : {},
-      ...state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0) } : {},
+      ...state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0, state.level === "L1") } : {},
       ...state.stage === "review" ? {
         reviewRequest: {
           runId: state.id,
@@ -3528,8 +3968,19 @@ var NATIVE_WORKFLOW = `Cronus managed delivery:
    testing and delivery, never check/permission authority. Submit factual scoped
    plan content with cronus_plan (including all playbook requiredPlanSections);
    put preference discussion in separate advisoryNotes, never functional evidence.
-3. Wait for human /cronus approve <revision>. Implement with scoped native file tools.
-4. Call cronus_implemented, then cronus_verify. Run each exact requested command
+3. Wait for human /cronus approve <revision>. Follow the selected playbook.
+   The built-in read-only-investigation and runtime-trace-forensics playbooks
+   forbid native file edits; other implementation uses scoped native file tools.
+4. Call cronus_implemented, then cronus_verify. A built-in performance or metric
+   run may first call cronus_implemented with baseline: true before edits, then
+   cronus_verify. Complete every baseline check before editing; unavailable or
+   truncated output requires a complete retry or a new run with observable,
+   quieter approved checks. Make the approved change and repeat both calls
+   without baseline. Host truncation without a signal cannot be detected; check
+   measurement completeness before comparing results.
+   Baseline outputs remain in cronus_status with their plan digest; they cannot
+   authorize signoff. A revised plan must reassess their relevance.
+   Run each exact requested command
    through the host's normal shell tool at the worktree root. Native result
    events, not submitted PASS text, provide verification evidence. Repeated
    failed verify waves trigger the playbook stop rule back to plan + human approval.
@@ -3575,7 +4026,7 @@ or null; the rest are item arrays. Items have text and sourceIds from facts
 (or [] for proposals). Run cronus prd draft <brief.md> to validate an
 unapproved draft; human approval remains separate.`, transition: false },
   { name: "cronus_plan", description: "Submit factual plan content; optional advisoryNotes holds taste discussion separately. Implementation waits for human approval of plan and supplied context.", transition: true },
-  { name: "cronus_implemented", description: "Finish approved implementation and invalidate older evidence.", transition: true },
+  { name: "cronus_implemented", description: "Finish approved implementation and invalidate older evidence. For an initial performance or metric baseline only, pass baseline: true before edits.", transition: true },
   { name: "cronus_verify", description: "Queue exact checks for native host shell execution; does not spawn hidden processes.", transition: true },
   { name: "cronus_finalize", description: "Conclude delivery only with all required current evidence.", transition: true },
   { name: "cronus_cancel", description: "Cancel the run; running host work remains pending until it settles.", transition: false }
@@ -3855,6 +4306,9 @@ var NativeSession = class {
     const definition = NATIVE_TOOLS.find((tool) => tool.name === name);
     if (!definition)
       throw new NativeDeliveryError("INVALID_TOOL", `Unsupported Cronus tool: ${name}`);
+    if (args.baseline !== void 0 && (name !== "cronus_implemented" || typeof args.baseline !== "boolean")) {
+      throw new NativeDeliveryError("INVALID_INPUT", "baseline requires cronus_implemented and a boolean value");
+    }
     if (this.managed)
       this.kernel().observeWorkflowTool(definition.name);
     if (name === "cronus_status")
@@ -3877,12 +4331,16 @@ var NativeSession = class {
         expectedRevision: args.expectedRevision
       });
     }
-    if (name === "cronus_implemented" || name === "cronus_finalize") {
+    if (name === "cronus_implemented") {
       return this.present(kernel.advance({
-        kind: name === "cronus_implemented" ? "implementation-complete" : "finalize",
+        kind: "implementation-complete",
+        ...args.baseline !== void 0 ? { baseline: args.baseline } : {},
         operationId,
         expectedRevision: args.expectedRevision
       }));
+    }
+    if (name === "cronus_finalize") {
+      return this.present(kernel.advance({ kind: "finalize", operationId, expectedRevision: args.expectedRevision }));
     }
     throw new NativeDeliveryError("INVALID_TOOL", `Unsupported Cronus tool: ${name}`);
   }
@@ -4156,6 +4614,9 @@ function createCronusExtension(directory) {
         ...TOOL_PARAMETERS.properties,
         advisoryNotes: { type: "string", minLength: 1, maxLength: 2e5 }
       }
+    } : definition.name === "cronus_implemented" ? {
+      ...TOOL_PARAMETERS,
+      properties: { ...TOOL_PARAMETERS.properties, baseline: { type: "boolean" } }
     } : TOOL_PARAMETERS,
     skipPermission: true,
     handler: (args, invocation) => session(invocation.sessionId).tool(definition.name, args)
@@ -4209,7 +4670,12 @@ function createCronusExtension(directory) {
     const pending = toolCallId ? pendingShell.get(toolCallId) : void 0;
     if (!toolCallId || !pending) return void 0;
     pendingShell.delete(toolCallId);
-    sessions.get(pending.sessionId)?.after(toolCallId, { passed: false, output: input.error, observedCommand: pending.command });
+    sessions.get(pending.sessionId)?.after(toolCallId, {
+      passed: false,
+      output: input.error,
+      outputAvailable: false,
+      observedCommand: pending.command
+    });
     return void 0;
   };
   function attachSession(copilotSession) {
@@ -4219,8 +4685,14 @@ function createCronusExtension(directory) {
       if (!pending) return;
       pendingShell.delete(toolCallId);
       const passed = event.data.success && event.data.shellExecution?.exitCode === 0;
-      const output = event.data.result?.content ?? event.data.error?.message ?? "Native shell result recorded";
-      sessions.get(pending.sessionId)?.after(toolCallId, { passed, output, observedCommand: pending.command });
+      const captured = event.data.result?.detailedContent ?? event.data.result?.content;
+      const output = captured ?? event.data.error?.message ?? "Native shell result recorded";
+      sessions.get(pending.sessionId)?.after(toolCallId, {
+        passed,
+        output,
+        outputAvailable: typeof captured === "string",
+        observedCommand: pending.command
+      });
     });
   }
   const onSessionEnd = (input) => {

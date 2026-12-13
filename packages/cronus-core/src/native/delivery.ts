@@ -9,7 +9,7 @@ import type {
   NativeRunState, NativeStage, NativeStart, NativeStartPolicy, NativeStatus, ReviewDimension
 } from './contracts.js'
 import {
-  atomicJSON, canonicalWorktree, digest, fileDigest, inputDigest,
+  MAX_CAPTURED_OUTPUT_LENGTH, atomicJSON, baselineOutputFlags, canonicalWorktree, digest, fileDigest, inputDigest,
   readJSON, redact, scopedPath, validCheckDuration, validatePaths, within
 } from './storage.js'
 import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation, parseActivation, readInventoryOutput } from './activation.js'
@@ -36,6 +36,8 @@ export interface CheckObservation {
   cwd: string
   passed: boolean
   output: string
+  outputAvailable?: boolean
+  outputTruncated?: boolean
   cancelled?: boolean
   commandUnchanged?: boolean
   durationMs?: number
@@ -48,6 +50,16 @@ export interface HostToolAction {
   command?: string
   cwd?: string
   background?: boolean
+}
+
+function isReadOnlyInvestigation(playbook: NativeRunState['playbook']): boolean {
+  return playbook?.source === 'builtin'
+    && ['runtime-trace-forensics', 'read-only-investigation'].includes(playbook.id)
+}
+
+function isMeasurementPlaybook(playbook: NativeRunState['playbook']): boolean {
+  return playbook?.source === 'builtin'
+    && ['performance-investigation', 'metric-improvement'].includes(playbook.id)
 }
 
 function safeRealpath(target: string): string | undefined {
@@ -295,6 +307,40 @@ export class NativeDelivery {
     }
   }
 
+  private baselineChecks(state: NativeRunState): NonNullable<NativeStatus['baseline']>['checks'] {
+    return (state.baseline?.checks ?? []).map(check => {
+      const filename = scopedPath(this.root, check.artifact)
+      if (fileDigest(filename) !== check.artifactDigest) {
+        throw new NativeDeliveryError('INVALID_EVIDENCE', 'Baseline check artifact changed')
+      }
+      const record = readJSON(filename)
+      if (!isRecord(record) || typeof record.output !== 'string'
+        || (record.outputTruncated !== undefined && typeof record.outputTruncated !== 'boolean')
+        || (record.outputUnavailable !== undefined && typeof record.outputUnavailable !== 'boolean')) {
+        throw new NativeDeliveryError('INVALID_EVIDENCE', 'Baseline check output is unavailable')
+      }
+      return {
+        id: check.id, status: check.status, artifact: check.artifact, output: record.output,
+        ...baselineOutputFlags(record.output, record.outputTruncated, record.outputUnavailable)
+      }
+    })
+  }
+
+  private baselineIssue(state: NativeRunState): string | undefined {
+    const baseline = state.baseline
+    if (!baseline || state.policy.checks.some(check => !baseline.checks.some(record => record.id === check.id))) {
+      return 'Complete all baseline checks before editing or final verification'
+    }
+    const checks = this.baselineChecks(state)
+    if (checks.some(check => check.outputUnavailable)) {
+      return 'Baseline output unavailable; retry with cronus_implemented baseline: true and cronus_verify, or start a new run with observable approved checks'
+    }
+    if (checks.some(check => check.outputTruncated)) {
+      return 'Baseline output truncated; retry with cronus_implemented baseline: true and cronus_verify, or start a new run with quieter approved checks'
+    }
+    return undefined
+  }
+
   private executionRecords(state: NativeRunState): NativeCheckRecord[] {
     return [...state.checks, ...(state.activation?.probes ?? [])]
   }
@@ -510,11 +556,34 @@ export class NativeDelivery {
         state.blocker = 'Human approval of the current plan is required'
         state.checks = []
         state.reviews = []
+        if (state.baseline) state.baseline.recording = false
         delete state.verifiedInputDigest
         break
       }
-      case 'implementation-complete':
+      case 'implementation-complete': {
         if (!state.plan?.approved) throw new NativeDeliveryError('PLAN_NOT_APPROVED', 'The current plan has not been approved')
+        if (action.baseline !== undefined && typeof action.baseline !== 'boolean') {
+          throw new NativeDeliveryError('INVALID_INPUT', 'baseline must be a boolean')
+        }
+        if (action.baseline) {
+          if (!isMeasurementPlaybook(state.playbook)) {
+            throw new NativeDeliveryError('INVALID_ACTION', 'Baseline waves require a built-in performance or metric playbook')
+          }
+          if (inputDigest(this.root, state.policy) !== state.baselineInputDigest) {
+            throw new NativeDeliveryError('INVALID_BASELINE', 'Capture the baseline before changing approved inputs')
+          }
+          state.baseline = {
+            planDigest: state.plan.digest, inputDigest: state.baselineInputDigest,
+            productDigest: inputDigest(this.root, { ...state.policy, checkInputs: [] }), recording: true, checks: []
+          }
+        } else if (state.baseline?.recording && state.baseline.planDigest === state.plan.digest) {
+          const issue = this.baselineIssue(state)
+          if (issue) throw new NativeDeliveryError('BASELINE_MISSING', issue)
+          if (inputDigest(this.root, { ...state.policy, checkInputs: [] }) === state.baseline.productDigest) {
+            throw new NativeDeliveryError('BASELINE_CHANGE_REQUIRED', 'Make the approved product change before final verification')
+          }
+          state.baseline.recording = false
+        }
         state.stage = 'verify'
         state.outcome = 'active'
         state.checks = []
@@ -522,7 +591,16 @@ export class NativeDelivery {
         delete state.verifiedInputDigest
         delete state.blocker
         break
+      }
       case 'finalize': {
+        if (state.baseline && state.baseline.planDigest === state.plan?.digest) {
+          const issue = this.baselineIssue(state)
+          if (issue) throw new NativeDeliveryError('BASELINE_MISSING', issue)
+          if (state.baseline.recording
+            || inputDigest(this.root, { ...state.policy, checkInputs: [] }) === state.baseline.productDigest) {
+            throw new NativeDeliveryError('BASELINE_CHANGE_REQUIRED', 'A baseline alone cannot complete the approved change')
+          }
+        }
         const status = this.view(state)
         if (status.criteria.some(c => c.outcome !== 'passed') || state.checks.length !== state.policy.checks.length
           || state.checks.some(c => c.status !== 'passed')) {
@@ -608,9 +686,15 @@ export class NativeDelivery {
     if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
       throw new NativeDeliveryError('CHECK_APPROVAL_REQUIRED', 'Check scripts/configuration changed; human /cronus approve-checks is required')
     }
+    if (state.baseline?.recording
+      && (inputDigest(this.root, state.policy) !== state.baseline.inputDigest
+        || inputDigest(this.root, { ...state.policy, checkInputs: [] }) !== state.baseline.productDigest)) {
+      throw new NativeDeliveryError('INVALID_BASELINE', 'Baseline inputs changed before measurement')
+    }
     state.stage = 'verify'
     state.outcome = 'active'
     if (state.playbook) state.verifyWaveFailed = false
+    if (state.baseline?.recording) state.baseline.checks = []
     state.checks = state.policy.checks.map(c => ({ id: c.id, status: 'pending' }))
     state.reviews = []
     delete state.verifiedInputDigest
@@ -649,6 +733,9 @@ export class NativeDelivery {
         c.status === 'pending' && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
       return approved ? undefined : 'Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools'
     }
+    if (action.kind === 'write' && isReadOnlyInvestigation(state.playbook)) {
+      return 'This investigation playbook does not allow native file edits'
+    }
     if (!action.paths?.length) return 'Native path information is required for a scoped tool'
     const protectedPaths = ['.git', '.cronus-evidence', '.env', ...(state.policy.protectedPaths ?? [])]
       .map(p => scopedPath(this.root, p))
@@ -665,6 +752,10 @@ export class NativeDelivery {
         return 'Tool targets protected Cronus/repository metadata'
       }
       if (action.kind === 'write') {
+        if (state.baseline?.recording) {
+          const issue = this.baselineIssue(state)
+          if (issue) return issue
+        }
         if (resolved === scopedPath(this.root, state.policy.requirements)
           || (state.policyPath && resolved === scopedPath(this.root, state.policyPath))) {
           return 'Frozen requirement/policy changes require a new approved run'
@@ -718,7 +809,9 @@ export class NativeDelivery {
 
   /** Only the adapter's canonical native result event may call this method. */
   observeCheck(observation: CheckObservation): NativeStatus {
-    if (typeof observation.passed !== 'boolean' || typeof observation.output !== 'string') {
+    if (typeof observation.passed !== 'boolean' || typeof observation.output !== 'string'
+      || (observation.outputAvailable !== undefined && typeof observation.outputAvailable !== 'boolean')
+      || (observation.outputTruncated !== undefined && typeof observation.outputTruncated !== 'boolean')) {
       throw new NativeDeliveryError('INVALID_RESULT', 'Native result must contain an explicit Boolean outcome and text output')
     }
     if (observation.durationMs !== undefined && !validCheckDuration(observation.durationMs)) {
@@ -742,7 +835,12 @@ export class NativeDelivery {
       runId: state.id, checkId: check.id, invocationId: observation.invocationId,
       command: definition.command, cwd: this.root, inputDigest: check.inputDigest,
       passed: observation.passed, cancelled: observation.cancelled ?? false,
-      output: redact(observation.output), observedBy: state.host
+      output: redact(observation.output), observedBy: state.host,
+      ...(state.baseline?.recording ? {
+        baselinePlanDigest: state.baseline.planDigest, baselineProductDigest: state.baseline.productDigest,
+        outputTruncated: observation.outputTruncated === true || observation.output.length > MAX_CAPTURED_OUTPUT_LENGTH,
+        outputUnavailable: observation.outputAvailable === false
+      } : {})
     })
     check.artifactDigest = fileDigest(scopedPath(this.root, check.artifact))
     if (observation.durationMs !== undefined) {
@@ -780,12 +878,27 @@ export class NativeDelivery {
     } else {
       check.status = 'passed'
       if (state.checks.every(c => c.status === 'passed' && c.inputDigest === currentDigest)) {
-        state.verifiedInputDigest = currentDigest
+        if (!state.baseline?.recording) state.verifiedInputDigest = currentDigest
         if (state.playbook) {
           state.consecutiveVerifyFailures = 0
           state.verifyWaveFailed = false
         }
-        state.stage = state.level === 'L2' ? 'review' : 'finalize'
+        state.stage = state.baseline?.recording ? 'implement' : state.level === 'L2' ? 'review' : 'finalize'
+      }
+    }
+    if (state.baseline?.recording && check.inputDigest === state.baseline.inputDigest
+      && (check.status === 'passed' || check.status === 'failed') && check.artifact && check.artifactDigest) {
+      state.baseline.checks = state.baseline.checks.filter(record => record.id !== check.id)
+      state.baseline.checks.push({
+        id: check.id, status: check.status, invocationId: observation.invocationId, host: state.host,
+        artifact: check.artifact, artifactDigest: check.artifactDigest
+      })
+      if (state.checks.every(record => record.status === 'passed' || record.status === 'failed')) {
+        state.stage = 'implement'
+      }
+      if (state.checks.some(record => record.status === 'pending') || state.stage === 'implement') {
+        state.outcome = 'active'
+        delete state.blocker
       }
     }
     this.save(state)
@@ -1062,17 +1175,23 @@ export class NativeDelivery {
       const records = c.checkIds.map(id => checks.find(check => check.id === id))
       return {
         id: c.id, description: c.description,
-        outcome: records.some(r => r?.status === 'failed') ? 'failed'
+        outcome: state.baseline?.recording ? 'unverified'
+          : records.some(r => r?.status === 'failed') ? 'failed'
           : records.every(r => r?.status === 'passed' && r.artifact) ? 'passed' : 'unverified',
-        evidence: records.flatMap(r => r?.artifact ? [r.artifact] : [])
+        evidence: state.baseline?.recording ? [] : records.flatMap(r => r?.artifact ? [r.artifact] : [])
       }
     })
-    const success = state.outcome === 'completed' && !stale && activationReady(state.activation)
+    const completedBaselineIssue = state.outcome === 'completed' && state.baseline && state.baseline.planDigest === state.plan?.digest
+      ? this.baselineIssue(state) ?? (state.baseline.recording ? 'Baseline recording is incomplete' : undefined) : undefined
+    if (completedBaselineIssue) blocker = completedBaselineIssue
+    const success = state.outcome === 'completed' && !completedBaselineIssue && !stale && activationReady(state.activation)
       && criteria.every(c => c.outcome === 'passed')
       && (state.level === 'L1' || this.reviewsPassed(state, currentDigest))
     const next: string[] = []
     const terminal = ['completed', 'cancelled'].includes(state.outcome)
-    if (state.outcome === 'cancelling') {
+    if (completedBaselineIssue) {
+      next.push('Completed run has incomplete baseline evidence; start a new managed run')
+    } else if (state.outcome === 'cancelling') {
       next.push('Use native host stop and wait for terminal evidence before releasing ownership')
     } else if (state.recoveryPending && !terminal) {
       next.push(`Human: /cronus reconcile ${state.revision} after inspecting stopped work and side effects`)
@@ -1099,16 +1218,36 @@ export class NativeDelivery {
           next.push('Submit a scoped plan with cronus_plan')
         }
       }
-      if (state.stage === 'implement') next.push('Implement using authorized native tools, then cronus_implemented')
+      if (state.stage === 'implement') {
+        next.push(state.baseline?.recording
+          ? this.baselineIssue(state) ?? 'Baseline recorded; make the approved product change, then call cronus_implemented and rerun checks'
+          : isReadOnlyInvestigation(state.playbook)
+          ? 'Complete the investigation without native file edits, then call cronus_implemented to start approved checks'
+          : 'Implement using authorized native tools, then cronus_implemented')
+      }
       if (state.stage === 'verify') {
-        if (checks.length === 0 || checks.some(c => ['failed', 'unverified'].includes(c.status))) next.push('Request fresh checks with cronus_verify')
-        for (const check of checks) {
-          const definition = state.policy.checks.find(c => c.id === check.id)
-          if (check.status === 'pending' && definition) next.push(`Run native shell at ${state.root}: ${definition.command}`)
+        const running = checks.some(c => c.status === 'running')
+        if (!running && (checks.length === 0 || state.outcome === 'failed'
+          || (!checks.some(c => c.status === 'pending') && checks.some(c => ['failed', 'unverified'].includes(c.status))))) {
+          next.push('Request fresh checks with cronus_verify')
+        }
+        if (state.outcome === 'active') {
+          for (const check of checks) {
+            const definition = state.policy.checks.find(c => c.id === check.id)
+            if (check.status === 'pending' && definition) next.push(`Run native shell at ${state.root}: ${definition.command}`)
+          }
+        } else if (running) {
+          next.push('Wait for running checks to finish before requesting fresh verification')
         }
       }
       if (state.stage === 'review') next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`)
-      if (state.stage === 'finalize' && !success) next.push('Finalize current evidence with cronus_finalize')
+      if (state.stage === 'finalize' && !success) {
+        const issue = state.baseline && state.baseline.planDigest === state.plan?.digest
+          ? this.baselineIssue(state) : undefined
+        next.push(issue
+          ? `${issue}; restore original inputs and retry with cronus_implemented baseline: true and cronus_verify, or submit a revised plan`
+          : 'Finalize current evidence with cronus_finalize')
+      }
       if (blocker && !next.some(n => n.includes('blocker') || n.includes('reconcile'))) {
         next.push(`Resolve blocker: ${blocker}`)
       }
@@ -1120,8 +1259,12 @@ export class NativeDelivery {
       runId: state.id, revision: state.revision, stage: state.stage, summary,
       outcome: state.outcome === 'completed' && !success ? 'blocked' : state.outcome,
       success, level: state.level, inputDigest: currentDigest, checks, criteria, next,
+      ...(state.baseline ? { baseline: {
+        planDigest: state.baseline.planDigest, inputDigest: state.baseline.inputDigest, recording: state.baseline.recording,
+        checks: this.baselineChecks(state)
+      } } : {}),
       ...(state.taste ? { taste: state.taste } : {}),
-      ...(state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0) } : {}),
+      ...(state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0, state.level === 'L1') } : {}),
       ...(state.stage === 'review' ? {
         reviewRequest: {
           runId: state.id, revision: state.revision, inputDigest: currentDigest,

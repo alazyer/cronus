@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord, nativeText, nativeToolAction, NativeDeliveryError
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord, nativeText, nativeTextAvailable, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
 export default function cronus(pi: ExtensionAPI): void {
@@ -28,6 +28,9 @@ export default function cronus(pi: ExtensionAPI): void {
     ...properties,
     advisoryNotes: Type.Optional(Type.String({ minLength: 1, maxLength: 200_000 }))
   }, { additionalProperties: false })
+  const implementedParameters = Type.Object({
+    ...properties, baseline: Type.Optional(Type.Boolean())
+  }, { additionalProperties: false })
 
   pi.registerCommand('cronus', {
     description: 'Human Cronus controls: start L1|L2, status, approve <revision>, review, cancel, release, resume, knowledge',
@@ -42,7 +45,8 @@ export default function cronus(pi: ExtensionAPI): void {
       name: definition.name,
       label: definition.name,
       description: definition.description,
-      parameters: definition.name === 'cronus_plan' ? planParameters : parameters,
+      parameters: definition.name === 'cronus_plan' ? planParameters
+        : definition.name === 'cronus_implemented' ? implementedParameters : parameters,
       execute: async (_callId, args, _signal, _update, ctx) => {
         const status = session(ctx.cwd, ctx.sessionManager.getSessionId()).tool(definition.name, args)
         return { content: [{ type: 'text', text: JSON.stringify(status) }], details: status }
@@ -102,9 +106,14 @@ export default function cronus(pi: ExtensionAPI): void {
     if (!managed?.active) return
     const result = isRecord(event.result) ? event.result : {}
     const structured = isRecord(result.structuredContent) ? result.structuredContent : {}
+    const details = isRecord(result.details) ? result.details : {}
+    const truncation = isRecord(details.truncation) ? details.truncation : {}
+    const structuredOutput = typeof structured.output === 'string' ? structured.output : undefined
     managed.after(event.toolCallId, {
       passed: !event.isError && structured.exit_code === 0 && command !== undefined,
-      output: nativeText(result),
+      output: structuredOutput ?? nativeText(result),
+      outputAvailable: structuredOutput !== undefined || nativeTextAvailable(result),
+      outputTruncated: structuredOutput !== undefined ? structured.truncated === true : truncation.truncated === true,
       ...(command !== undefined ? { observedCommand: command } : {})
     })
   })

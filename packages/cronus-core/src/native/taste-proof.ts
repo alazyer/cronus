@@ -1,7 +1,7 @@
 import { TasteError, validateTasteSnapshot } from '../taste.js'
 import { PlaybookError, validatePlaybookSnapshot } from '../playbook.js'
 import { isRecord, NativeDeliveryError } from './contracts.js'
-import type { NativeRunState } from './contracts.js'
+import type { NativeBaseline, NativeRunState } from './contracts.js'
 import { digest } from './storage.js'
 
 function invalid(message: string): never {
@@ -9,7 +9,7 @@ function invalid(message: string): never {
 }
 
 const TASTE_KEYS = ['taste', 'tasteDigest', 'sourceTaste']
-const PLAYBOOK_KEYS = ['playbook', 'playbookDigest', 'sourcePlaybook', 'consecutiveVerifyFailures', 'verifyWaveFailed']
+const PLAYBOOK_KEYS = ['playbook', 'playbookDigest', 'sourcePlaybook', 'consecutiveVerifyFailures', 'verifyWaveFailed', 'baseline']
 
 export function rejectOldTaste(value: unknown): void {
   if (Array.isArray(value)) value.forEach(rejectOldTaste)
@@ -90,7 +90,7 @@ export function parseTasteProof(value: Record<string, unknown>, state: NativeRun
       'policyFileDigest', 'requirementDigest', 'baselineInputDigest', 'approvedCheckDigest',
       'activation', 'verifiedInputDigest', 'plan', 'checks', 'reviews', 'blocker', 'operations',
       'decisions', 'recoveryPending', 'finalArtifact', 'taste', 'playbook',
-      'consecutiveVerifyFailures', 'verifyWaveFailed'], 4)
+      'consecutiveVerifyFailures', 'verifyWaveFailed', 'baseline'], 4)
     try {
       state.playbook = validatePlaybookSnapshot(value.playbook)
     } catch (error) {
@@ -122,6 +122,40 @@ export function parseTasteProof(value: Record<string, unknown>, state: NativeRun
         invalid('Invalid saved verifyWaveFailed marker')
       }
       state.verifyWaveFailed = value.verifyWaveFailed
+    }
+    if (value.baseline !== undefined) {
+      keys(value.baseline, ['planDigest', 'inputDigest', 'productDigest', 'recording', 'checks'], 4)
+      const baseline = value.baseline as Record<string, unknown>
+      if (state.playbook.source !== 'builtin'
+        || !['performance-investigation', 'metric-improvement'].includes(state.playbook.id)
+        || typeof baseline.planDigest !== 'string' || !/^[a-f0-9]{64}$/.test(baseline.planDigest)
+        || baseline.inputDigest !== state.baselineInputDigest
+        || typeof baseline.productDigest !== 'string' || !/^[a-f0-9]{64}$/.test(baseline.productDigest)
+        || typeof baseline.recording !== 'boolean' || !Array.isArray(baseline.checks)
+        || baseline.checks.length > state.policy.checks.length) {
+        invalid('Invalid saved baseline')
+      }
+      const checks = baseline.checks.map((item: unknown): NativeBaseline['checks'][number] => {
+        keys(item, ['id', 'status', 'invocationId', 'host', 'artifact', 'artifactDigest'], 4)
+        const check = item as Record<string, unknown>
+        if (typeof check.id !== 'string' || !state.policy.checks.some(c => c.id === check.id)
+          || (check.status !== 'passed' && check.status !== 'failed')
+          || typeof check.invocationId !== 'string' || !check.invocationId
+          || typeof check.host !== 'string' || !check.host
+          || typeof check.artifact !== 'string' || !check.artifact
+          || typeof check.artifactDigest !== 'string' || !/^[a-f0-9]{64}$/.test(check.artifactDigest)) {
+          invalid('Invalid saved baseline check')
+        }
+        return {
+          id: check.id, status: check.status, invocationId: check.invocationId, host: check.host,
+          artifact: check.artifact, artifactDigest: check.artifactDigest
+        }
+      })
+      if (new Set(checks.map(check => check.id)).size !== checks.length) invalid('Duplicate saved baseline checks')
+      state.baseline = {
+        planDigest: baseline.planDigest, inputDigest: baseline.inputDigest,
+        productDigest: baseline.productDigest, recording: baseline.recording, checks
+      }
     }
   }
 

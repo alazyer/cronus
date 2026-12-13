@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   KnowledgeStore, NativeDelivery, NativeDeliveryError, NativeSession,
   formatNativeStatus, parseNativePolicy, parseNativeStartPolicy,
@@ -175,6 +176,347 @@ it('enforces requiredPlanSections with PLAN_INCOMPLETE and names missing section
   const planned = f.submitPlan(VALID_BUG_FIX_PLAN)
   expect(planned.stage).toBe('plan')
   expect(planned.plan?.playbookDigest).toBe(planned.playbook!.digest)
+})
+
+it('uses the built-in performance playbook with the demo catalog', () => {
+  const f = fixture({ playbookId: 'performance-investigation' })
+  fs.copyFileSync(
+    fileURLToPath(new URL('../../../examples/playbook-demo/cronus.playbooks.json', import.meta.url)),
+    path.join(f.root, 'cronus.playbooks.json')
+  )
+  expect(previewNativeStart(f.root).playbook).toMatchObject({
+    id: 'performance-investigation', source: 'builtin', minLevel: 'L1'
+  })
+  f.start()
+  activateDelivery(f.delivery)
+  expect(() => f.submitPlan('## Workload & Metric\nBaseline supplied.')).toThrow('## Evidence & Hypothesis')
+})
+
+it.each([
+  'performance-investigation', 'runtime-trace-forensics', 'read-only-investigation',
+  'prototype-comparison', 'agent-skill-evaluation', 'metric-improvement'
+])('starts and enforces the %s built-in playbook', id => {
+  const f = fixture({ playbookId: id })
+  const initial = f.start()
+  expect(initial.playbook).toMatchObject({ id, source: 'builtin' })
+  activateDelivery(f.delivery)
+  const sections = initial.playbook!.requiredPlanSections
+  const plan = sections.map(section => `## ${section}\nEvidence or plan for ${section}.`)
+  expect(() => f.submitPlan(plan.slice(0, -1).join('\n'), 'incomplete')).toThrow('missing required')
+  const planned = f.submitPlan(plan.join('\n'), 'complete')
+  expect(planned.plan?.playbookDigest).toBe(initial.playbook!.digest)
+  expect(planned.outcome).toBe('blocked')
+})
+
+it.each(['runtime-trace-forensics', 'read-only-investigation'])(
+  'blocks native edits and permits approved checks for %s',
+  id => {
+    const f = fixture({ playbookId: id })
+    const initial = f.start()
+    activateDelivery(f.delivery)
+    const plan = initial.playbook!.requiredPlanSections.map(section => `## ${section}\nPlanned investigation.`).join('\n')
+    let status = f.submitPlan(plan)
+    status = f.delivery.approvePlan(status.revision)
+    expect(status.next.join(' ')).toContain('without native file edits')
+    expect(f.delivery.guard({ kind: 'write', paths: [path.join(f.root, 'src/value.ts')] })).toContain('does not allow native file edits')
+    expect(f.delivery.guard({ kind: 'read', paths: [path.join(f.root, 'src/value.ts')] })).toBeUndefined()
+    expect(f.delivery.guard({ kind: 'shell', command: 'node --test', cwd: f.root })).toContain('only the exact pending')
+    expect(() => f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'invalid-baseline', expectedRevision: status.revision }))
+      .toThrow('performance or metric')
+    status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'done', expectedRevision: status.revision })
+    status = f.delivery.verify('verify', status.revision)
+    expect(f.delivery.guard({ kind: 'shell', command: 'node --test', cwd: f.root })).toBeUndefined()
+    expect(f.delivery.claimCheck('check', 'node --test', f.root)).toBe(true)
+    status = f.delivery.observeCheck({ invocationId: 'check', command: 'node --test', cwd: f.root, passed: true, output: 'observed' })
+    status = f.delivery.advance({ kind: 'finalize', operationId: 'finalize', expectedRevision: status.revision })
+    expect(status.success).toBe(true)
+  }
+)
+
+it('preserves editing behavior for a pre-existing project playbook with a new built-in name', () => {
+  const f = fixture()
+  fs.writeFileSync(path.join(f.root, 'cronus.playbooks.json'), JSON.stringify({
+    schemaVersion: 1,
+    playbooks: {
+      'read-only-investigation': {
+        title: 'Existing Custom Workflow',
+        summary: 'An existing editable workflow.',
+        minLevel: 'L1',
+        requiredPlanSections: ['Plan'],
+        stages: {},
+        stopRules: [],
+        reviewFocus: []
+      }
+    }
+  }))
+  enablePlaybook(f.root, 'read-only-investigation')
+  expect(f.start().playbook?.source).toBe('project')
+  activateDelivery(f.delivery)
+  let status = f.submitPlan('## Plan\nMake the approved edit.')
+  status = f.delivery.approvePlan(status.revision)
+  expect(status.stage).toBe('implement')
+  fs.unlinkSync(path.join(f.root, 'cronus.playbooks.json'))
+  expect(f.delivery.status().playbook?.source).toBe('project')
+  expect(f.delivery.guard({ kind: 'write', paths: [path.join(f.root, 'src/value.ts')] })).toBeUndefined()
+})
+
+it.each([
+  ['performance-investigation', 'L1'],
+  ['metric-improvement', 'L2']
+] as const)('preserves %s baseline evidence and requires a changed product at %s', (id, level) => {
+  const f = fixture({ playbookId: id, level })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nPlanned.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'baseline-ready', expectedRevision: status.revision })
+  const target = path.join(f.root, 'src/value.ts')
+  fs.writeFileSync(target, 'export const value = 9')
+  expect(() => f.delivery.verify('changed-baseline', status.revision)).toThrow('Baseline inputs changed')
+  fs.writeFileSync(target, 'export const value = 1')
+  status = f.delivery.verify('baseline', status.revision)
+  expect(f.delivery.claimCheck('baseline-check', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'baseline-check', command: 'node --test', cwd: f.root, passed: true, output: 'baseline' })
+  const baselineArtifact = status.checks[0]!.artifact
+  expect(status.stage).toBe('implement')
+  expect(status.criteria[0]).toMatchObject({ outcome: 'unverified', evidence: [] })
+  expect(status.baseline?.checks).toMatchObject([{ artifact: baselineArtifact, output: 'baseline', status: 'passed' }])
+  expect(status.next.join(' ')).not.toContain('cronus_finalize')
+  expect(() => f.delivery.advance({ kind: 'finalize', operationId: 'premature', expectedRevision: status.revision })).toThrow('baseline alone')
+  expect(() => f.delivery.advance({ kind: 'implementation-complete', operationId: 'unchanged', expectedRevision: status.revision })).toThrow('product change')
+
+  expect(f.delivery.guard({ kind: 'write', paths: [target] })).toBeUndefined()
+  f.delivery.detach()
+  const resumed = new NativeDelivery(f.root)
+  status = resumed.resume(status.revision, { host: 'other-host', sessionId: 'other-session' })
+  expect(status.baseline?.checks[0]?.output).toBe('baseline')
+  status = activateDelivery(resumed)
+  fs.writeFileSync(target, 'export const value = 2')
+  status = resumed.advance({ kind: 'implementation-complete', operationId: 'edit-ready', expectedRevision: status.revision })
+  status = resumed.verify('after', status.revision)
+  expect(resumed.claimCheck('after-check', 'node --test', f.root)).toBe(true)
+  status = resumed.observeCheck({ invocationId: 'after-check', command: 'node --test', cwd: f.root, passed: true, output: 'after' })
+  expect(status.checks[0]!.artifact).not.toBe(baselineArtifact)
+  expect(status.baseline?.checks[0]).toMatchObject({ artifact: baselineArtifact, output: 'baseline' })
+  expect(status.inputDigest).not.toBe(initial.inputDigest)
+  expect(status.stage).toBe(level === 'L2' ? 'review' : 'finalize')
+  if (level === 'L1') {
+    fs.writeFileSync(target, 'export const value = 1')
+    expect(() => resumed.advance({ kind: 'finalize', operationId: 'reverted', expectedRevision: status.revision })).toThrow('baseline alone')
+    fs.writeFileSync(target, 'export const value = 2')
+    status = resumed.advance({ kind: 'finalize', operationId: 'finish', expectedRevision: status.revision })
+    expect(status.success).toBe(true)
+  }
+})
+
+it('retains failed baseline output and runs remaining baseline checks', () => {
+  const f = fixture({ playbookId: 'metric-improvement', twoChecks: true })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nPlanned.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'baseline-ready', expectedRevision: status.revision })
+  status = f.delivery.verify('baseline', status.revision)
+  expect(f.delivery.claimCheck('failed-baseline', 'node --test c1', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'failed-baseline', command: 'node --test c1', cwd: f.root, passed: false, output: 'threshold not met' })
+  expect(status.baseline?.checks).toMatchObject([{ status: 'failed', output: 'threshold not met' }])
+  expect(status.criteria[0]).toMatchObject({ outcome: 'unverified', evidence: [] })
+  expect(status.next.join(' ')).toContain('node --test c2')
+  expect(f.delivery.claimCheck('remaining-baseline', 'node --test c2', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'remaining-baseline', command: 'node --test c2', cwd: f.root, passed: true, output: 'latency=100ms password=secret' })
+  expect(status.stage).toBe('implement')
+  expect(status.baseline?.checks).toHaveLength(2)
+  expect(status.baseline?.checks[1]?.output).toBe('latency=100ms password=[REDACTED]')
+  fs.writeFileSync(path.join(f.root, 'src/value.ts'), 'export const value = 2')
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'changed', expectedRevision: status.revision })
+  expect(status.baseline?.checks[0]?.output).toBe('threshold not met')
+  const stateFile = path.join(f.root, '.cronus-evidence/runs', status.runId, 'state.json')
+  const stateBytes = fs.readFileSync(stateFile)
+  f.edit(state => { state.baseline!.productDigest = 'a'.repeat(64) })
+  expect(() => f.delivery.status()).toThrow('Baseline check artifact')
+  fs.writeFileSync(stateFile, stateBytes)
+  const artifact = path.join(f.root, status.baseline!.checks[0]!.artifact)
+  fs.writeFileSync(artifact, '{}')
+  expect(() => f.delivery.status()).toThrow('Baseline check artifact')
+})
+
+it('requires every baseline check before product edits and final verification', () => {
+  const f = fixture({ playbookId: 'performance-investigation', twoChecks: true })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nPlanned.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'baseline-ready', expectedRevision: status.revision })
+  status = f.delivery.verify('baseline', status.revision)
+  expect(f.delivery.claimCheck('baseline-c1', 'node --test c1', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'baseline-c1', command: 'node --test c1', cwd: f.root, passed: true, output: 'c1' })
+  const target = path.join(f.root, 'src/value.ts')
+  expect(f.delivery.guard({ kind: 'write', paths: [target] })).toContain('baseline checks')
+  fs.writeFileSync(target, 'export const value = 2')
+  expect(() => f.delivery.advance({ kind: 'implementation-complete', operationId: 'partial', expectedRevision: status.revision }))
+    .toThrow('all baseline checks')
+  fs.writeFileSync(target, 'export const value = 1')
+  expect(f.delivery.claimCheck('baseline-c2', 'node --test c2', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'baseline-c2', command: 'node --test c2', cwd: f.root, passed: false, output: 'c2' })
+  expect(f.delivery.guard({ kind: 'write', paths: [target] })).toBeUndefined()
+  fs.writeFileSync(target, 'export const value = 2')
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'complete', expectedRevision: status.revision })
+  status = f.delivery.verify('final', status.revision)
+  for (const [id, command] of [['final-c1', 'node --test c1'], ['final-c2', 'node --test c2']]) {
+    expect(f.delivery.claimCheck(id!, command!, f.root)).toBe(true)
+    status = f.delivery.observeCheck({ invocationId: id!, command: command!, cwd: f.root, passed: true, output: 'ok' })
+  }
+  status = f.delivery.advance({ kind: 'finalize', operationId: 'finish', expectedRevision: status.revision })
+  expect(status.success).toBe(true)
+  f.edit(state => { state.baseline!.checks.pop() })
+  status = f.delivery.status()
+  expect(status.success).toBe(false)
+  expect(status.outcome).toBe('blocked')
+  expect(status.blocker).toContain('baseline')
+  const store = new KnowledgeStore(f.root)
+  const sourceRef = { runId: status.runId, evidenceDir: '.cronus-evidence' }
+  const source = store.source(sourceRef)
+  expect(source.outcome).toBe('blocked')
+  expect(source.signoff).toBeUndefined()
+  expect(() => store.propose(sourceRef, null, 'invalid-baseline')).toThrow('observed passed')
+})
+
+it('offers a fresh verification wave instead of blocked pending checks after failure', () => {
+  const f = fixture({ playbookId: 'bug-fix', twoChecks: true })
+  f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(VALID_BUG_FIX_PLAN)
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'ready', expectedRevision: status.revision })
+  status = f.delivery.verify('verify', status.revision)
+  expect(f.delivery.claimCheck('failed', 'node --test c1', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'failed', command: 'node --test c1', cwd: f.root, passed: false, output: 'failed' })
+  expect(status.outcome).toBe('failed')
+  expect(status.next.join(' ')).toContain('cronus_verify')
+  expect(status.next.join(' ')).not.toContain('node --test c2')
+  expect(f.delivery.guard({ kind: 'shell', command: 'node --test c2', cwd: f.root })).toContain('only the exact pending')
+  status = f.delivery.verify('retry', status.revision)
+  expect(status.next.join(' ')).toContain('node --test c2')
+})
+
+it('rejects signoff for an incomplete baseline saved by an earlier version', () => {
+  const f = fixture({ playbookId: 'performance-investigation', twoChecks: true })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nPlanned.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'baseline-ready', expectedRevision: status.revision })
+  status = f.delivery.verify('baseline', status.revision)
+  expect(f.delivery.claimCheck('baseline-c1', 'node --test c1', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'baseline-c1', command: 'node --test c1', cwd: f.root, passed: true, output: 'c1' })
+  f.edit(state => { state.baseline!.recording = false })
+  fs.writeFileSync(path.join(f.root, 'src/value.ts'), 'export const value = 2')
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'legacy-edit', expectedRevision: status.revision })
+  status = f.delivery.verify('final', status.revision)
+  for (const [id, command] of [['final-c1', 'node --test c1'], ['final-c2', 'node --test c2']]) {
+    expect(f.delivery.claimCheck(id!, command!, f.root)).toBe(true)
+    status = f.delivery.observeCheck({ invocationId: id!, command: command!, cwd: f.root, passed: true, output: 'ok' })
+  }
+  expect(status.next.join(' ')).toContain('restore original inputs')
+  expect(() => f.delivery.advance({ kind: 'finalize', operationId: 'finish', expectedRevision: status.revision }))
+    .toThrow('all baseline checks')
+})
+
+it('blocks incomplete baseline output and permits a complete retry', () => {
+  const f = fixture({ playbookId: 'performance-investigation' })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nPlanned.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'baseline-ready', expectedRevision: status.revision })
+  status = f.delivery.verify('baseline', status.revision)
+  expect(f.delivery.claimCheck('long', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'long', command: 'node --test', cwd: f.root, passed: true, output: 'x'.repeat(64_000) + '\nmetric=100ms' })
+  expect(status.baseline?.checks[0]).toMatchObject({ outputTruncated: true })
+  expect(status.next.join(' ')).toContain('truncated')
+  const target = path.join(f.root, 'src/value.ts')
+  expect(f.delivery.guard({ kind: 'write', paths: [target] })).toContain('truncated')
+  fs.writeFileSync(target, 'export const value = 2')
+  expect(() => f.delivery.advance({ kind: 'implementation-complete', operationId: 'incomplete', expectedRevision: status.revision }))
+    .toThrow('truncated')
+  fs.writeFileSync(target, 'export const value = 1')
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'retry-ready', expectedRevision: status.revision })
+  status = f.delivery.verify('retry', status.revision)
+  expect(f.delivery.claimCheck('host-truncated', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'host-truncated', command: 'node --test', cwd: f.root, passed: true, output: 'partial', outputTruncated: true })
+  expect(status.baseline?.checks[0]?.outputTruncated).toBe(true)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'retry-ready-again', expectedRevision: status.revision })
+  status = f.delivery.verify('retry-again', status.revision)
+  expect(f.delivery.claimCheck('short', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'short', command: 'node --test', cwd: f.root, passed: true, output: 'x'.repeat(63_988) + 'metric=100ms' })
+  expect(status.baseline?.checks[0]).toMatchObject({ outputTruncated: false })
+  expect(status.baseline?.checks[0]?.output).toHaveLength(64_000)
+  expect(f.delivery.guard({ kind: 'write', paths: [target] })).toBeUndefined()
+  const legacyState = f.read()
+  const stateFile = path.join(f.root, '.cronus-evidence/runs', status.runId, 'state.json')
+  const artifact = path.join(f.root, status.baseline!.checks[0]!.artifact)
+  const legacyRecord = JSON.parse(fs.readFileSync(artifact, 'utf8')) as Record<string, unknown>
+  delete legacyRecord.outputTruncated
+  const legacyBytes = JSON.stringify(legacyRecord)
+  fs.writeFileSync(artifact, legacyBytes)
+  legacyState.baseline!.checks[0]!.artifactDigest = digest(legacyBytes)
+  Object.assign(legacyState.checks[0]!, { artifactDigest: digest(legacyBytes) })
+  fs.writeFileSync(stateFile, JSON.stringify(legacyState))
+  expect(f.delivery.status().baseline?.checks[0]?.outputTruncated).toBe(true)
+  expect(f.delivery.guard({ kind: 'write', paths: [target] })).toContain('truncated')
+})
+
+it('allows a performance investigation with no change when no baseline wave was requested', () => {
+  const f = fixture({ playbookId: 'performance-investigation' })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nInvestigate only.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'ready', expectedRevision: status.revision })
+  status = f.delivery.verify('verify', status.revision)
+  expect(f.delivery.claimCheck('check', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'check', command: 'node --test', cwd: f.root, passed: true, output: 'ok' })
+  status = f.delivery.advance({ kind: 'finalize', operationId: 'finish', expectedRevision: status.revision })
+  expect(status.success).toBe(true)
+})
+
+it('allows a newly approved plan to conclude without changing the prior baseline', () => {
+  const f = fixture({ playbookId: 'performance-investigation' })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  const sections = initial.playbook!.requiredPlanSections
+  let status = f.submitPlan(sections.map(s => `## ${s}\nPlan a change.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', baseline: true, operationId: 'baseline-ready', expectedRevision: status.revision })
+  status = f.delivery.verify('baseline', status.revision)
+  expect(f.delivery.claimCheck('baseline-check', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'baseline-check', command: 'node --test', cwd: f.root, passed: true, output: 'already sufficient' })
+  const priorPlan = status.baseline!.planDigest
+  status = f.submitPlan(sections.map(s => `## ${s}\nInvestigate without changes.`).join('\n'), 'replan')
+  status = f.delivery.approvePlan(status.revision)
+  expect(status.baseline?.planDigest).toBe(priorPlan)
+  expect(status.plan?.digest).not.toBe(priorPlan)
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'ready', expectedRevision: status.revision })
+  status = f.delivery.verify('verify', status.revision)
+  expect(f.delivery.claimCheck('check', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'check', command: 'node --test', cwd: f.root, passed: true, output: 'ok' })
+  status = f.delivery.advance({ kind: 'finalize', operationId: 'finish', expectedRevision: status.revision })
+  expect(status.success).toBe(true)
+})
+
+it('shows L1 review steps and focus before finalization', () => {
+  const f = fixture({ playbookId: 'agent-skill-evaluation' })
+  const initial = f.start()
+  activateDelivery(f.delivery)
+  let status = f.submitPlan(initial.playbook!.requiredPlanSections.map(s => `## ${s}\nPlanned.`).join('\n'))
+  status = f.delivery.approvePlan(status.revision)
+  status = f.delivery.advance({ kind: 'implementation-complete', operationId: 'ready', expectedRevision: status.revision })
+  status = f.delivery.verify('verify', status.revision)
+  expect(f.delivery.claimCheck('check', 'node --test', f.root)).toBe(true)
+  status = f.delivery.observeCheck({ invocationId: 'check', command: 'node --test', cwd: f.root, passed: true, output: 'ok' })
+  expect(status.stage).toBe('finalize')
+  expect(status.playbook?.activeStageSteps.join(' ')).toContain('control comparability')
+  expect(status.playbook?.reviewFocus?.join(' ')).toContain('comparable')
 })
 
 it('rejects comment-contained sections before publishing a native plan', () => {

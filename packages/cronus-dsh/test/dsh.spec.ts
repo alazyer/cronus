@@ -73,7 +73,7 @@ function fixture(knowledge = false) {
     if (!definition) throw new Error('Missing native tool')
     return JSON.parse(await definition.execute(args, exec)) as NativeStatus
   }
-  const ready = async () => {
+  const ready = async (baseline = false) => {
     let status = human('start L1')
     status = await tool('cronus_status')
     const activation = status.activation!
@@ -85,22 +85,42 @@ function fixture(knowledge = false) {
     }
     status = await tool('cronus_status')
     status = await tool('cronus_plan', {
-      expectedRevision: status.revision, content: 'Implement and check AC1',
+      expectedRevision: status.revision, content: baseline
+        ? status.playbook!.requiredPlanSections.map(section => `## ${section}\nPlanned.`).join('\n')
+        : 'Implement and check AC1',
       ...(status.taste ? { advisoryNotes: 'Prefer a localized diff; mandatory AC1 remains unchanged.' } : {})
     })
     if (status.taste) {
       expect(JSON.parse(fs.readFileSync(path.join(root, status.plan!.artifact), 'utf8'))).toHaveProperty('advisoryNotes')
     }
     status = human(`approve ${status.revision}`)
-    status = await tool('cronus_implemented', { expectedRevision: status.revision })
+    status = await tool('cronus_implemented', { expectedRevision: status.revision, ...(baseline ? { baseline: true } : {}) })
     return tool('cronus_verify', { expectedRevision: status.revision })
   }
-  return { root, human, tool, ready, execution, guard: (e: Execution) => guard(e),
+  return { root, tools, human, tool, ready, execution, guard: (e: Execution) => guard(e),
     result: (e: Execution, result: unknown) => listener(e, result), dispose: () => dispose() }
 }
 
+it.each([
+  { stdout: undefined, unavailable: true },
+  { stdout: { text: '' }, unavailable: false }
+])('distinguishes missing DSH output from an empty captured stream (%j)', async ({ stdout, unavailable }) => {
+  const f = fixture()
+  enablePlaybook(f.root, 'performance-investigation')
+  await f.ready(true)
+  const exec = f.execution('bash', { command: 'rtk proxy node --test', workdir: f.root })
+  expect(f.guard(exec)).toBeUndefined()
+  f.result(exec, { isError: false, value: { kind: 'foreground', exitCode: 0, ...(stdout ? { stdout } : {}) } })
+  const status = await f.tool('cronus_status')
+  expect(status.baseline?.checks[0]?.outputUnavailable).toBe(unavailable)
+  if (unavailable) expect(status.next.join(' ')).toContain('output unavailable')
+  else expect(status.baseline?.checks[0]?.output).toBe('')
+  f.dispose()
+})
+
 it.each([false, true])('registers canonical tools and monotonic guard (taste: %s)', async taste => {
   const f = fixture()
+  expect(f.tools.get('cronus_implemented')?.parameters.properties.baseline).toEqual({ type: 'boolean' })
   if (taste) enableTaste(f.root)
   const before = await f.ready()
   if (taste) expect(before).toMatchObject({ taste: { profileId: 'minimal-change' } })

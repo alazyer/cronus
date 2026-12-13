@@ -23,8 +23,19 @@ export const NATIVE_WORKFLOW = `Cronus managed delivery:
    testing and delivery, never check/permission authority. Submit factual scoped
    plan content with cronus_plan (including all playbook requiredPlanSections);
    put preference discussion in separate advisoryNotes, never functional evidence.
-3. Wait for human /cronus approve <revision>. Implement with scoped native file tools.
-4. Call cronus_implemented, then cronus_verify. Run each exact requested command
+3. Wait for human /cronus approve <revision>. Follow the selected playbook.
+   The built-in read-only-investigation and runtime-trace-forensics playbooks
+   forbid native file edits; other implementation uses scoped native file tools.
+4. Call cronus_implemented, then cronus_verify. A built-in performance or metric
+   run may first call cronus_implemented with baseline: true before edits, then
+   cronus_verify. Complete every baseline check before editing; unavailable or
+   truncated output requires a complete retry or a new run with observable,
+   quieter approved checks. Make the approved change and repeat both calls
+   without baseline. Host truncation without a signal cannot be detected; check
+   measurement completeness before comparing results.
+   Baseline outputs remain in cronus_status with their plan digest; they cannot
+   authorize signoff. A revised plan must reassess their relevance.
+   Run each exact requested command
    through the host's normal shell tool at the worktree root. Native result
    events, not submitted PASS text, provide verification evidence. Repeated
    failed verify waves trigger the playbook stop rule back to plan + human approval.
@@ -77,7 +88,7 @@ or null; the rest are item arrays. Items have text and sourceIds from facts
 (or [] for proposals). Run cronus prd draft <brief.md> to validate an
 unapproved draft; human approval remains separate.`, transition: false },
   { name: 'cronus_plan', description: 'Submit factual plan content; optional advisoryNotes holds taste discussion separately. Implementation waits for human approval of plan and supplied context.', transition: true },
-  { name: 'cronus_implemented', description: 'Finish approved implementation and invalidate older evidence.', transition: true },
+  { name: 'cronus_implemented', description: 'Finish approved implementation and invalidate older evidence. For an initial performance or metric baseline only, pass baseline: true before edits.', transition: true },
   { name: 'cronus_verify', description: 'Queue exact checks for native host shell execution; does not spawn hidden processes.', transition: true },
   { name: 'cronus_finalize', description: 'Conclude delivery only with all required current evidence.', transition: true },
   { name: 'cronus_cancel', description: 'Cancel the run; running host work remains pending until it settles.', transition: false }
@@ -361,9 +372,12 @@ export class NativeSession {
     return status
   }
 
-  tool(name: string, args: { expectedRevision?: number; content?: string; advisoryNotes?: string; operationId?: string }): NativeStatus {
+  tool(name: string, args: { expectedRevision?: number; content?: string; advisoryNotes?: string; operationId?: string; baseline?: boolean }): NativeStatus {
     const definition = NATIVE_TOOLS.find(tool => tool.name === name)
     if (!definition) throw new NativeDeliveryError('INVALID_TOOL', `Unsupported Cronus tool: ${name}`)
+    if (args.baseline !== undefined && (name !== 'cronus_implemented' || typeof args.baseline !== 'boolean')) {
+      throw new NativeDeliveryError('INVALID_INPUT', 'baseline requires cronus_implemented and a boolean value')
+    }
     if (this.managed) this.kernel().observeWorkflowTool(definition.name)
     if (name === 'cronus_status') return this.kernel().status()
     const kernel = this.owned()
@@ -380,11 +394,15 @@ export class NativeSession {
         operationId, expectedRevision: args.expectedRevision
       })
     }
-    if (name === 'cronus_implemented' || name === 'cronus_finalize') {
+    if (name === 'cronus_implemented') {
       return this.present(kernel.advance({
-        kind: name === 'cronus_implemented' ? 'implementation-complete' : 'finalize',
+        kind: 'implementation-complete',
+        ...(args.baseline !== undefined ? { baseline: args.baseline } : {}),
         operationId, expectedRevision: args.expectedRevision
       }))
+    }
+    if (name === 'cronus_finalize') {
+      return this.present(kernel.advance({ kind: 'finalize', operationId, expectedRevision: args.expectedRevision }))
     }
     throw new NativeDeliveryError('INVALID_TOOL', `Unsupported Cronus tool: ${name}`)
   }
@@ -403,7 +421,10 @@ export class NativeSession {
     return denied
   }
 
-  after(invocationId: string, result: { passed: boolean; output: string; cancelled?: boolean; observedCommand?: string }): NativeStatus | undefined {
+  after(invocationId: string, result: {
+    passed: boolean; output: string; outputAvailable?: boolean; outputTruncated?: boolean
+    cancelled?: boolean; observedCommand?: string
+  }): NativeStatus | undefined {
     const claimed = this.claimed.get(invocationId)
     if (!claimed) return undefined
     const changed = result.observedCommand !== undefined && result.observedCommand !== claimed.command

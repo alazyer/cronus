@@ -137,7 +137,19 @@ export function readJSON(filename: string): unknown {
   }
 }
 
+export const MAX_CAPTURED_OUTPUT_LENGTH = 64_000
+
+export function baselineOutputFlags(output: string, truncated?: boolean, unavailable?: boolean): {
+  outputTruncated: boolean; outputUnavailable: boolean
+} {
+  return {
+    outputTruncated: truncated ?? output.length >= MAX_CAPTURED_OUTPUT_LENGTH,
+    outputUnavailable: unavailable
+      ?? ['Native shell result recorded', 'Native result recorded', 'Native host supplied no text output'].includes(output)
+  }
+}
+
 export function redact(output: string): string {
-  return output.slice(0, 64_000)
+  return output.slice(0, MAX_CAPTURED_OUTPUT_LENGTH)
     .replace(/((?:authorization|api[_-]?key|password|token)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;]+/gi, '$1[REDACTED]')
 }

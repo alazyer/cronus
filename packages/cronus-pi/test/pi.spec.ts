@@ -7,10 +7,18 @@ import {
   createAgentSession, discoverAndLoadExtensions, SessionManager, SettingsManager
 } from '@earendil-works/pi-coding-agent'
 import { isRecord, nativeText, KnowledgeStore } from '@cronus/core/native'
-import { enableTaste } from '../../cronus-core/test/native-fixture.js'
+import { enablePlaybook, enableTaste } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
+const shellLogs: string[] = []
+function trackShellLog(result: unknown): void {
+  if (!isRecord(result) || !isRecord(result.details) || typeof result.details.fullOutputPath !== 'string') return
+  const filename = result.details.fullOutputPath
+  if (fs.realpathSync(path.dirname(filename)) === fs.realpathSync(os.tmpdir())
+    && /^pi-bash-[a-f0-9]+\.log$/.test(path.basename(filename))) shellLogs.push(filename)
+}
 afterEach(() => {
+  for (const filename of shellLogs.splice(0)) fs.rmSync(filename, { force: true })
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
@@ -30,13 +38,15 @@ it('loads the emitted self-contained extension through pinned Pi autodiscovery i
   expect([...extension.tools.keys()].sort()).toEqual([
     'cronus_cancel', 'cronus_finalize', 'cronus_implemented', 'cronus_knowledge', 'cronus_plan', 'cronus_status', 'cronus_verify'
   ])
+  expect(extension.tools.get('cronus_implemented')).toHaveProperty('definition.parameters.properties.baseline')
   expect(extension.commands.has('cronus')).toBe(true)
 })
 
 it.each([
-  { level: 'L1', taste: false }, { level: 'L2', taste: false },
-  { level: 'L1', taste: true }, { level: 'L2', taste: true }
-] as const)('runs $level through actual Pi tools without a model call (taste: $taste)', async ({ level, taste }) => {
+  { level: 'L1', taste: false, baseline: false }, { level: 'L2', taste: false, baseline: false },
+  { level: 'L1', taste: true, baseline: false }, { level: 'L2', taste: true, baseline: false },
+  { level: 'L1', taste: false, baseline: true }
+] as const)('runs $level through actual Pi tools without a model call (taste: $taste, baseline: $baseline)', async ({ level, taste, baseline }) => {
   const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-flow-')))
   roots.push(temporary)
   const root = path.join(temporary, ' project ')
@@ -55,7 +65,8 @@ it.each([
   fs.writeFileSync(path.join(root, 'user-notes.txt'), 'Pre-existing user notes')
   fs.writeFileSync(path.join(root, ' '), 'Pre-existing whitespace-named file')
   fs.writeFileSync(path.join(root, 'test/value.test.mjs'),
-    "import assert from 'node:assert/strict'; import { value } from '../src/value.ts'; assert.equal(value, 2);")
+    (baseline ? "console.log('metric=100ms\\n' + 'x\\n'.repeat(2100)); " : '')
+    + "import assert from 'node:assert/strict'; import { value } from '../src/value.ts'; assert.equal(value, 2);")
   const command = 'rtk proxy node --test test/value.test.mjs'
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
@@ -64,6 +75,7 @@ it.each([
     knowledge: { mode: 'suggest' }
   }))
   if (taste) enableTaste(root)
+  if (baseline) enablePlaybook(root, 'performance-investigation')
   const extensions = await discoverAndLoadExtensions([], root, agentDir)
   const resourceLoader = {
     getExtensions: () => extensions,
@@ -129,7 +141,10 @@ it.each([
     expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: ' ' })
     const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
     status = await call('cronus_plan', {
-      expectedRevision: status.revision, content: 'Change value to 2; verify AC1 with native node test',
+      expectedRevision: status.revision,
+      content: baseline
+        ? '## Workload & Metric\nValue check.\n## Evidence & Hypothesis\nValue is wrong.\n## Change & Verification Plan\nChange value and run check.'
+        : 'Change value to 2; verify AC1 with native node test',
       ...(taste ? { advisoryNotes } : {})
     })
     if (taste) {
@@ -137,6 +152,18 @@ it.each([
       expect(JSON.parse(fs.readFileSync(path.join(root, status.plan.artifact), 'utf8'))).toMatchObject({ advisoryNotes })
     }
     await control.handler(`approve ${status.revision}`, runner.createCommandContext())
+    if (baseline) {
+      status = await call('cronus_status')
+      status = await call('cronus_implemented', { expectedRevision: status.revision, baseline: true })
+      await call('cronus_verify', { expectedRevision: status.revision })
+      const observed = await execute('bash', { command })
+      trackShellLog(observed.result)
+      expect(observed.isError).toBe(true)
+      status = await call('cronus_status')
+      expect(status.baseline).toMatchObject({
+        checks: [{ output: expect.stringContaining('metric=100ms'), outputTruncated: false, outputUnavailable: false }]
+      })
+    }
     const written = await execute('write', { path: 'src/value.ts', content: 'export const value: number = 2;' })
     expect(written.isError, nativeText(written.result)).toBe(false)
     status = await call('cronus_status')
@@ -145,6 +172,7 @@ it.each([
     const denied = await execute('bash', { command: 'rtk proxy node -e "process.exit(0)"' })
     expect(denied.isError).toBe(true)
     const checked = await execute('bash', { command })
+    trackShellLog(checked.result)
     expect(checked.isError, nativeText(checked.result)).toBe(false)
     status = await call('cronus_status')
     if (level === 'L2') {

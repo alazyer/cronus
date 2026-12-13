@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, GUARD_BLOCK_PREFIX, isRecord,
-  nativeText, nativeToolAction, NativeDeliveryError
+  nativeText, nativeTextAvailable, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
 interface DshAgent {
@@ -94,6 +94,7 @@ export function apply(ctx: DshHost): void {
       expectedRevision: { type: 'integer' }, content: { type: 'string' }, operationId: { type: 'string' }
     }
     if (definition.name === 'cronus_plan') properties.advisoryNotes = { type: 'string' }
+    if (definition.name === 'cronus_implemented') properties.baseline = { type: 'boolean' }
     ctx.tools.register({
       name: definition.name,
       description: definition.description + (definition.name === 'cronus_status' ? '\n' + NATIVE_WORKFLOW : ''),
@@ -114,11 +115,16 @@ export function apply(ctx: DshHost): void {
           && (definition.name !== 'cronus_plan' || typeof value.advisoryNotes !== 'string')) {
           throw new NativeDeliveryError('INVALID_INPUT', 'advisoryNotes requires plan text')
         }
+        if (value.baseline !== undefined
+          && (definition.name !== 'cronus_implemented' || typeof value.baseline !== 'boolean')) {
+          throw new NativeDeliveryError('INVALID_INPUT', 'baseline requires cronus_implemented and a boolean value')
+        }
         const args = {
           ...(typeof value.expectedRevision === 'number' ? { expectedRevision: value.expectedRevision } : {}),
           ...(typeof value.content === 'string' ? { content: value.content } : {}),
           ...(typeof value.operationId === 'string' ? { operationId: value.operationId } : {}),
-          ...(typeof value.advisoryNotes === 'string' ? { advisoryNotes: value.advisoryNotes } : {})
+          ...(typeof value.advisoryNotes === 'string' ? { advisoryNotes: value.advisoryNotes } : {}),
+          ...(typeof value.baseline === 'boolean' ? { baseline: value.baseline } : {})
         }
         return JSON.stringify(session.tool(definition.name, args))
       }
@@ -187,14 +193,16 @@ export function apply(ctx: DshHost): void {
     if (!isRecord(result)) throw new Error('DSH supplied an invalid canonical result')
     const value = isRecord(result.value) ? result.value : {}
     const sandbox = isRecord(value.sandbox) ? value.sandbox : {}
-    const stdout = isRecord(value.stdout) && typeof value.stdout.text === 'string' ? value.stdout.text : ''
-    const stderr = isRecord(value.stderr) && typeof value.stderr.text === 'string' ? value.stderr.text : ''
+    const stdout = isRecord(value.stdout) && typeof value.stdout.text === 'string' ? value.stdout.text : undefined
+    const stderr = isRecord(value.stderr) && typeof value.stderr.text === 'string' ? value.stderr.text : undefined
     const args = isRecord(execution.arguments) ? execution.arguments : {}
     const error = isRecord(result.error) ? result.error : {}
     invocation.session.after(invocation.id, {
       passed: result.isError === false && value.kind === 'foreground' && value.exitCode === 0
         && !value.timedOut && !value.aborted && !value.signal && !sandbox.denied && !sandbox.runnerFailed,
-      output: stdout + stderr || (typeof error.message === 'string' ? error.message : nativeText(result)),
+      output: stdout !== undefined || stderr !== undefined ? (stdout ?? '') + (stderr ?? '')
+        : typeof error.message === 'string' ? error.message : nativeText(result),
+      outputAvailable: stdout !== undefined || stderr !== undefined || nativeTextAvailable(result),
       ...(typeof args.command === 'string' ? { observedCommand: args.command } : {})
     })
   })

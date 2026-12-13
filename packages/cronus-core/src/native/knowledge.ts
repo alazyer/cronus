@@ -6,7 +6,7 @@ import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { isRecord, NativeDeliveryError, parseNativePolicy, requireString } from './contracts.js'
 import type { NativeCheckRecord, NativePolicy, NativeReview, NativeRunState } from './contracts.js'
 import { activationReady, GUARD_BLOCK_PREFIX, parseActivation, readInventoryOutput } from './activation.js'
-import { canonicalWorktree, digest, inputDigest, redact, scopedPath, validCheckDuration, validatePaths, within } from './storage.js'
+import { baselineOutputFlags, canonicalWorktree, digest, inputDigest, redact, scopedPath, validCheckDuration, validatePaths, within } from './storage.js'
 import { TasteError, validateTasteSnapshot } from '../taste.js'
 import type { TasteSnapshot } from '../taste.js'
 import { PlaybookError, validatePlaybookSnapshot } from '../playbook.js'
@@ -93,6 +93,7 @@ interface SourceSnapshot {
   preview: KnowledgeSourcePreview
   registered: Set<string>
   eligible: Set<string>
+  baselineComplete: boolean
 }
 
 const candidateKeys = ['claim', 'reuseWhen', 'reasonToKeep', 'evidenceRefs', 'appliesTo']
@@ -510,6 +511,26 @@ export class KnowledgeStore {
       }
       if (check.status === 'passed' && check.inputDigest === state.verifiedInputDigest) eligible.add(check.artifact)
     }
+    const currentBaseline = state.baseline?.planDigest === state.plan?.digest ? state.baseline : undefined
+    let baselineComplete = !currentBaseline
+      || (!currentBaseline.recording && currentBaseline.checks.length === state.policy.checks.length)
+    for (const check of state.baseline?.checks ?? []) {
+      const data = artifact(check.artifact, 'check')
+      const definition = state.policy.checks.find(c => c.id === check.id)!
+      if (bindings.at(-1)?.digest !== check.artifactDigest
+        || data.runId !== state.id || data.checkId !== check.id || data.invocationId !== check.invocationId
+        || data.command !== definition.command || data.cwd !== this.root
+        || data.inputDigest !== state.baseline!.inputDigest || data.observedBy !== check.host
+        || data.baselinePlanDigest !== state.baseline!.planDigest
+        || data.baselineProductDigest !== state.baseline!.productDigest
+        || data.passed !== (check.status === 'passed') || data.cancelled !== false || typeof data.output !== 'string'
+        || (data.outputTruncated !== undefined && typeof data.outputTruncated !== 'boolean')
+        || (data.outputUnavailable !== undefined && typeof data.outputUnavailable !== 'boolean')) {
+        fail('INVALID_EVIDENCE', 'Baseline check artifact does not match the recorded observation')
+      }
+      const flags = baselineOutputFlags(data.output, data.outputTruncated, data.outputUnavailable)
+      if (currentBaseline && (flags.outputTruncated || flags.outputUnavailable)) baselineComplete = false
+    }
     for (const review of state.reviews) {
       const data = artifact(review.artifact, 'review')
       if (state.taste || state.playbook) {
@@ -561,12 +582,12 @@ export class KnowledgeStore {
       ...(state.verifiedInputDigest ? { verifiedInputDigest: state.verifiedInputDigest } : {}),
       evidenceBindings, ...(signoff ? { signoff } : {})
     }
-    return { state, preview, registered, eligible }
+    return { state, preview, registered, eligible, baselineComplete }
   }
 
   private verified(snapshot: SourceSnapshot, completed = false): void {
     const state = snapshot.state
-    if (state.recoveryPending || state.blocker || (completed ? state.outcome !== 'completed' : !['active', 'completed'].includes(state.outcome))
+    if (!snapshot.baselineComplete || state.recoveryPending || state.blocker || (completed ? state.outcome !== 'completed' : !['active', 'completed'].includes(state.outcome))
       || !['review', 'finalize'].includes(state.stage) || !activationReady(state.activation)
       || !state.plan?.approved || !state.verifiedInputDigest || state.checks.length !== state.policy.checks.length
       || state.checks.some(c => c.status !== 'passed' || c.inputDigest !== state.verifiedInputDigest || !c.artifact)) {
@@ -589,6 +610,10 @@ export class KnowledgeStore {
 
   source(input: KnowledgeSource): KnowledgeSourcePreview {
     const snapshot = this.readSource(parseSource(input))
+    if (snapshot.state.outcome === 'completed' && !snapshot.baselineComplete) {
+      const { signoff: _signoff, ...preview } = snapshot.preview
+      return { ...preview, outcome: 'blocked' }
+    }
     if (snapshot.state.outcome === 'completed') this.verified(snapshot, true)
     return snapshot.preview
   }
