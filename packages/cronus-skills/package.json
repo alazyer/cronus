@@ -1,6 +1,6 @@
 {
   "name": "@cronus/skills",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Single source of truth for built-in Cronus agent skill content",
   "type": "module",
   "license": "Apache-2.0",
