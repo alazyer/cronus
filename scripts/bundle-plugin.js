@@ -79,7 +79,19 @@ for (const variant of variants) {
       await fs.cp(legacySkills, skillsSource, { recursive: true, force: true })
       await fs.rm(legacySkills, { recursive: true, force: true })
     }
-    await fs.cp(skillsSource, legacySkills, { recursive: true, force: true })
+    // Bundle only core-tier skills: optional vendored skills ship via the
+    // skills distribution channel (PR 2), not inside the Copilot plugin.
+    const skillsManifest = JSON.parse(
+      await fs.readFile(path.join(root, 'packages/cronus-skills/skills.json'), 'utf8')
+    )
+    for (const skill of skillsManifest.skills) {
+      if (skill.tier !== 'core') continue
+      await fs.cp(
+        path.join(skillsSource, skill.id),
+        path.join(legacySkills, skill.id),
+        { recursive: true, force: true }
+      )
+    }
 
     const pluginDist = path.join(root, 'dist/plugins/copilot/plugin')
     await fs.rm(pluginDist, { recursive: true, force: true })

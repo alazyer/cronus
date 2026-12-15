@@ -60,6 +60,13 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     }
   })
 
+  it('excludes optional-tier skills from the bundled plugin/skills', () => {
+    for (const skill of ['grilling', 'tdd', 'code-review', 'handoff', 'wizard', 'writing-for-agents', 'commit-it', 'resolving-merge-conflicts']) {
+      const pluginSkillDir = path.join(pluginDir, 'skills', skill)
+      expect(fs.existsSync(pluginSkillDir), `optional skill ${skill} must not be bundled into plugin/skills`).toBe(false)
+    }
+  })
+
   it('declares specialized subagents for verification and adversarial review', () => {
     const verifierPath = path.join(pluginDir, 'com.github.copilot/agents/cronus-verifier.agent.md')
     const reviewerPath = path.join(pluginDir, 'com.github.copilot/agents/cronus-reviewer.agent.md')
