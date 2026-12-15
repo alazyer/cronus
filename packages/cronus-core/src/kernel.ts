@@ -33,7 +33,7 @@ export async function createCronusKernel(config: HarnessConfig = {}): Promise<Cr
   return ctx
 }
 
-export const CRONUS_VERSION = '0.2.2'
+export const CRONUS_VERSION = '0.2.3'
 export const CRONUS_EVOLUTION_LEVEL = 100
 
 export function getKernelEvolutionBadge(level: number = CRONUS_EVOLUTION_LEVEL): string {

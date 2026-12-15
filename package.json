@@ -1,6 +1,6 @@
 {
   "name": "cronus-sdlc-harness",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Cronus Full-Chain SDLC Harness on Cordis micro-kernel",
   "private": true,
   "type": "module",
