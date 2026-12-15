@@ -3,68 +3,74 @@
   "requirements": "SPEC.md",
   "scope": [
     "SPEC.md",
-    "packages/cronus-skills",
-    "packages/cronus-copilot/test",
-    "packages/cronus-copilot/tsconfig.json",
-    "packages/cronus-copilot/package.json",
-    "scripts/bundle-plugin.js"
+    "packages/cronus-core/src",
+    "packages/cronus-core/bin",
+    "packages/cronus-core/test",
+    "packages/cronus-core/package.json",
+    "packages/cronus-core/tsconfig.json",
+    "scripts/pack.js",
+    "packages/cronus-skills/skills.json"
   ],
   "checkInputs": [
     "package.json",
     "pnpm-lock.yaml",
     "vitest.config.ts",
-    "scripts/bundle-plugin.js",
-    "packages/cronus-skills/package.json",
-    "packages/cronus-skills/tsconfig.json",
+    "packages/cronus-core/src",
+    "packages/cronus-core/bin",
+    "packages/cronus-core/test",
+    "packages/cronus-core/package.json",
+    "packages/cronus-core/tsconfig.json",
+    "scripts/pack.js",
     "packages/cronus-skills/skills.json",
-    "packages/cronus-skills/skills",
-    "packages/cronus-skills/test",
-    "packages/cronus-copilot/package.json",
-    "packages/cronus-copilot/tsconfig.json",
-    "packages/cronus-copilot/test"
+    "packages/cronus-skills/skills"
   ],
   "checks": [
     {
-      "id": "vendor-parity",
-      "description": "AC1: vendored skill directories are byte-identical to the local collection",
-      "command": "for s in grilling tdd code-review handoff wizard writing-for-agents commit-it resolving-merge-conflicts; do diff -r \"$HOME/.claude/skills/$s\" \"packages/cronus-skills/skills/$s\" || exit 1; done && echo 'vendored skills match source collection'"
+      "id": "core-build",
+      "description": "AC3: @cronus/core compiles (tsc -b)",
+      "command": "pnpm --filter @cronus/core run build"
+    },
+    {
+      "id": "skills-cli-tests",
+      "description": "AC1+AC2+AC3: skills command/channel/lockfile/payload tests",
+      "command": "pnpm exec vitest run packages/cronus-core/test/skills"
+    },
+    {
+      "id": "cli-smoke",
+      "description": "AC3: built CLI dispatches skills --help and list --json against a hermetic home",
+      "command": "pnpm --filter @cronus/core run build && SMOKE_HOME=\"$(mktemp -d)\" && HOME=\"$SMOKE_HOME\" node packages/cronus-core/bin/cronus.js skills --help && HOME=\"$SMOKE_HOME\" node packages/cronus-core/bin/cronus.js skills list --json"
+    },
+    {
+      "id": "core-tests",
+      "description": "AC3: existing cronus-core test suite still passes",
+      "command": "pnpm exec vitest run packages/cronus-core/test"
     },
     {
       "id": "skills-tests",
-      "description": "AC2: @cronus/skills manifest validation across all vendored and core skills",
+      "description": "AC3: @cronus/skills manifest validation remains green",
       "command": "pnpm exec vitest run packages/cronus-skills/test"
-    },
-    {
-      "id": "copilot-build-skills",
-      "description": "AC3: Copilot build populates plugin/skills with core-tier skills only",
-      "command": "pnpm --filter @cronus/copilot run build && node -e \"const fs=require('fs');for(const s of ['cronus','cronus-rsi']){if(!fs.existsSync('packages/cronus-copilot/plugin/skills/'+s+'/SKILL.md')){console.error('missing '+s);process.exit(1)}}if(fs.existsSync('packages/cronus-copilot/plugin/skills/tdd')){console.error('optional skill leaked into plugin');process.exit(1)}console.log('plugin/skills core-only')\""
-    },
-    {
-      "id": "copilot-tests",
-      "description": "AC3: existing Copilot plugin tests still pass",
-      "command": "pnpm exec vitest run packages/cronus-copilot/test"
     },
     {
       "id": "typecheck",
       "description": "AC3: typecheck for changed packages",
-      "command": "pnpm exec tsc --noEmit -p packages/cronus-skills/tsconfig.json && pnpm --filter @cronus/copilot run typecheck"
+      "command": "pnpm exec tsc --noEmit -p packages/cronus-core/tsconfig.json && pnpm exec tsc --noEmit -p packages/cronus-skills/tsconfig.json"
     }
   ],
   "criteria": [
     {
       "id": "AC1",
-      "description": "Community skills vendored byte-exact with manifest provenance (tier optional, origin, license, vendoredAt)",
-      "checkIds": ["vendor-parity", "skills-tests"]
+      "description": "install copies manifest skills byte-exact per channel, records lockfile ownership, idempotent; list detects drift and up-to-date",
+      "checkIds": ["skills-cli-tests", "cli-smoke"]
     },
     {
       "id": "AC2",
-      "description": "Manifest validation covers all 10 skills with tier/provenance/license rules",
-      "checkIds": ["skills-tests"]
+      "description": "uninstall removes only lockfile-owned entries; foreign skills untouched and reported; core-tier warnings behave as specified",
+      "checkIds": ["skills-cli-tests"]
     },
     {
       "id": "AC3",
-      "description": "Copilot plugin bundles only core-tier skills; tests and typecheck pass",
-      "checkIds": ["copilot-build-skills", "copilot-tests", "typecheck"]
+      "description": "Payload resolution works packaged and in dev workspace; CLI wiring, existing suites, and typecheck pass",
+      "checkIds": ["core-build", "cli-smoke", "core-tests", "skills-tests", "typecheck"]
     }
   ],
   "protectedPaths": ["secrets"],
