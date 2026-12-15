@@ -43,6 +43,10 @@ async function pack() {
     path.join(stagingDir, 'plugins/copilot/plugin'),
     { recursive: true }
   )
+  // Stage the @cronus/skills payload so `cronus skills` resolves skills.json +
+  // skills/ next to bin/cronus.mjs in the distributable.
+  fs.copyFileSync(path.join(rootDir, 'packages/cronus-skills/skills.json'), path.join(stagingDir, 'skills.json'))
+  fs.cpSync(path.join(rootDir, 'packages/cronus-skills/skills'), path.join(stagingDir, 'skills'), { recursive: true })
   fs.copyFileSync(path.join(distDir, 'plugins/opencode/index-v2.mjs'), path.join(stagingDir, 'plugins/opencode/index-v2.mjs'))
   fs.mkdirSync(path.join(stagingDir, 'docs'), { recursive: true })
   for (const file of ['native-plugins.md', 'host-compatibility.md']) {
@@ -62,7 +66,7 @@ async function pack() {
     bin: {
       cronus: './bin/cronus.mjs'
     },
-    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs', 'plugins/copilot/plugin'],
+    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs', 'plugins/copilot/plugin', 'skills.json', 'skills'],
     engines: { node: '>=20' },
     dependencies: {
       typescript: JSON.parse(fs.readFileSync(path.join(rootDir, 'node_modules/typescript/package.json'), 'utf8')).version
