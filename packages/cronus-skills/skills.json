@@ -86,7 +86,7 @@
       "tier": "optional",
       "description": "Execute git commit with conventional commit message analysis, intelligent staging, and message generation. Use when user asks to commit changes, create a git commit, or mentions \"/commit\". Supports: (1) Auto-detecting type and scope from changes, (2) Generating conventional commit messages from diff, (3) Interactive commit with optional type/scope/description overrides, (4) Intelligent file staging for logical grouping, (5) Defaulting to a series of small, logical commits grouped by concern when a diff mixes concerns",
       "provenance": {
-        "origin": "~/.claude/skills/commit-it",
+        "origin": "self-developed (authored locally, not vendored from a third party)",
         "license": "MIT",
         "vendoredAt": "2026-12-15"
       }
