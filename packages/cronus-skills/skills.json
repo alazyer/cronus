@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "skills": [
+    {
+      "id": "cronus",
+      "tier": "core",
+      "description": "Cronus PRD drafting with the active host session model, plus L1-L5 delivery governance. Use for draft PRDs from briefs, SDLC delivery, quality gates, architecture diffs, or PR readiness.",
+      "provenance": {
+        "origin": "packages/cronus-copilot/plugin/skills/cronus",
+        "license": "Apache-2.0",
+        "vendoredAt": "2026-12-14"
+      }
+    },
+    {
+      "id": "cronus-rsi",
+      "tier": "core",
+      "description": "Engineering-grade Recursive Self-Improvement (RSI) closed-loop engine for Cronus. Triage historical failure traces, formulate defense mutations, run holdout replay, and apply/rollback self-evolution revisions.",
+      "provenance": {
+        "origin": "packages/cronus-copilot/plugin/skills/cronus-rsi",
+        "license": "Apache-2.0",
+        "vendoredAt": "2026-12-14"
+      }
+    }
+  ]
+}
