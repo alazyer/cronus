@@ -1,6 +1,6 @@
 {
   "name": "@cronus/opencode",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Native OpenCode plugin with manually attested Cronus controls",
   "type": "module",
   "main": "./dist/index.js",
