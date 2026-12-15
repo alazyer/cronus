@@ -4,11 +4,9 @@
   "scope": [
     "SPEC.md",
     "packages/cronus-skills",
-    "packages/cronus-copilot/plugin",
-    "packages/cronus-copilot/package.json",
-    "packages/cronus-copilot/tsconfig.json",
     "packages/cronus-copilot/test",
-    "packages/cronus-copilot/src",
+    "packages/cronus-copilot/tsconfig.json",
+    "packages/cronus-copilot/package.json",
     "scripts/bundle-plugin.js"
   ],
   "checkInputs": [
@@ -18,6 +16,7 @@
     "scripts/bundle-plugin.js",
     "packages/cronus-skills/package.json",
     "packages/cronus-skills/tsconfig.json",
+    "packages/cronus-skills/skills.json",
     "packages/cronus-skills/skills",
     "packages/cronus-skills/test",
     "packages/cronus-copilot/package.json",
@@ -26,14 +25,19 @@
   ],
   "checks": [
     {
+      "id": "vendor-parity",
+      "description": "AC1: vendored skill directories are byte-identical to the local collection",
+      "command": "for s in grilling tdd code-review handoff wizard writing-for-agents commit-it resolving-merge-conflicts; do diff -r \"$HOME/.claude/skills/$s\" \"packages/cronus-skills/skills/$s\" || exit 1; done && echo 'vendored skills match source collection'"
+    },
+    {
       "id": "skills-tests",
-      "description": "AC1: @cronus/skills manifest validation and skill content tests",
+      "description": "AC2: @cronus/skills manifest validation across all vendored and core skills",
       "command": "pnpm exec vitest run packages/cronus-skills/test"
     },
     {
       "id": "copilot-build-skills",
-      "description": "AC2: Copilot build populates plugin/skills from @cronus/skills",
-      "command": "pnpm --filter @cronus/copilot run build && node -e \"const fs=require('fs');for(const s of ['cronus','cronus-rsi']){if(!fs.existsSync('packages/cronus-copilot/plugin/skills/'+s+'/SKILL.md')){console.error('missing '+s);process.exit(1)}}console.log('plugin/skills populated')\""
+      "description": "AC3: Copilot build populates plugin/skills with core-tier skills only",
+      "command": "pnpm --filter @cronus/copilot run build && node -e \"const fs=require('fs');for(const s of ['cronus','cronus-rsi']){if(!fs.existsSync('packages/cronus-copilot/plugin/skills/'+s+'/SKILL.md')){console.error('missing '+s);process.exit(1)}}if(fs.existsSync('packages/cronus-copilot/plugin/skills/tdd')){console.error('optional skill leaked into plugin');process.exit(1)}console.log('plugin/skills core-only')\""
     },
     {
       "id": "copilot-tests",
@@ -49,18 +53,18 @@
   "criteria": [
     {
       "id": "AC1",
-      "description": "@cronus/skills is the single source of truth with a validated manifest (tier, provenance, license)",
-      "checkIds": ["skills-tests"]
+      "description": "Community skills vendored byte-exact with manifest provenance (tier optional, origin, license, vendoredAt)",
+      "checkIds": ["vendor-parity", "skills-tests"]
     },
     {
       "id": "AC2",
-      "description": "Copilot plugin build sources plugin/skills from @cronus/skills and the output is equivalent to today",
-      "checkIds": ["copilot-build-skills"]
+      "description": "Manifest validation covers all 10 skills with tier/provenance/license rules",
+      "checkIds": ["skills-tests"]
     },
     {
       "id": "AC3",
-      "description": "New and existing tests plus typecheck pass for the changed packages",
-      "checkIds": ["copilot-tests", "typecheck"]
+      "description": "Copilot plugin bundles only core-tier skills; tests and typecheck pass",
+      "checkIds": ["copilot-build-skills", "copilot-tests", "typecheck"]
     }
   ],
   "protectedPaths": ["secrets"],

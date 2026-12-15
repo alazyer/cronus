@@ -1,42 +1,50 @@
-# SPEC: Shared `@cronus/skills` package (PR 1 of the skills-distribution refactor)
+# SPEC: Vendor community skills into `@cronus/skills` (PR 3 of the skills-distribution refactor)
 
 ## Problem
 
-Built-in Cronus skills exist only as loose files under
-`packages/cronus-copilot/plugin/skills/` and are invisible to the Pi, OpenCode
-and DSH adapters. Skills must become a first-class shared asset before any
-host-agnostic distribution or community-skill adoption is possible.
+`@cronus/skills` (PR 1) is the single source of truth for built-in Cronus
+skills but currently carries only the two Cronus-authored skills. The
+machine's local agent-skills collection contains high-quality, host-agnostic
+process skills that complete the Cronus delivery loop (plan → implement →
+verify → review → commit → handoff). Vendoring them makes the package the
+distribution point for optional skills ahead of the PR 2 install CLI.
 
-## Scope (PR 1 only)
+## Scope (PR 3 only)
 
-1. Create a new workspace package `packages/cronus-skills` (`@cronus/skills`)
-   that is the single source of truth for built-in skill content.
-2. Move the existing `cronus` and `cronus-rsi` skills from
-   `packages/cronus-copilot/plugin/skills/` into `@cronus/skills` (content
-   preserved byte-for-byte except for path locations).
-3. Add a skills manifest (`skills.json`) with, per skill: `id`, `description`,
-   `tier` (`core` | `optional`), `provenance` (origin, license, vendoredAt),
-   and validation that every manifest entry has a matching `SKILL.md` and
-   valid frontmatter (`name` matches the directory id).
-4. Extend the Copilot build so `packages/cronus-copilot/plugin/skills/` is
-   populated from `@cronus/skills` at build time instead of being a loose
-   source tree. The published plugin output must remain equivalent to today's.
+1. Vendor 8 skill directories byte-exact from the local collection
+   (`~/.claude/skills`) into `packages/cronus-skills/skills/`:
+   `grilling`, `tdd`, `code-review`, `handoff`, `wizard`,
+   `writing-for-agents`, `commit-it`, `resolving-merge-conflicts`.
+   Whole directories are vendored (SKILL.md plus reference docs and
+   `agents/openai.yaml` metadata). `review-agent` was dropped from the
+   previously agreed Tier 1 list because it no longer exists on the machine.
+2. Extend `skills.json`: one entry per vendored skill, `tier: "optional"`,
+   provenance with origin (local collection path), license
+   (`MIT` for commit-it, `unknown` for the others), `vendoredAt: 2026-12-15`.
+3. Update manifest tests: all 10 skills covered; license validation relaxed
+   from pinned `Apache-2.0` to any non-empty string; frontmatter description
+   comparison must handle YAML single/double quoting.
+4. `scripts/bundle-plugin.js`: bundle only manifest `tier: "core"` skills
+   into the Copilot `plugin/skills` so published plugin output remains
+   `cronus` + `cronus-rsi` only.
+5. `packages/cronus-copilot/test/plugin.spec.ts`: assert optional-tier skills
+   are NOT present in `plugin/skills`; core-skill equivalence assertions hold.
+
+## Out of scope
+
+- PR 2: `cronus skills install/list` CLI and OpenCode/Pi distribution channels.
+- Resolving licenses for the 7 unlicensed vendored skills (recorded honestly
+  as `unknown`; flagged for human follow-up with upstream attribution).
+- Changes to the one-time 0.2.x migration block in `bundle-plugin.js`
+  beyond the tier filter.
 
 ## Acceptance criteria
 
-- AC1: `@cronus/skills` contains the `cronus` and `cronus-rsi` skills plus a
-  manifest; manifest validation rejects entries with missing `SKILL.md`,
-  mismatched `name` frontmatter, or missing provenance/license fields.
-- AC2: Building `@cronus/copilot` copies the skills from `@cronus/skills` into
-  `packages/cronus-copilot/plugin/skills/`, and the resulting plugin directory
-  contains `cronus/SKILL.md` and `cronus-rsi/SKILL.md`.
-- AC3: The `@cronus/skills` test suite, the existing `@cronus/copilot` test
-  suite, and typecheck for both packages all pass.
-
-## Out of scope (later PRs)
-
-- `cronus skills install/list` CLI and OpenCode/Pi distribution channels.
-- Vendoring any community skills (`grilling`, `tdd`, `code-review`,
-  `review-agent`, `handoff`, `wizard`, `writing-for-agents`).
-- Any change to Copilot plugin behavior beyond where skill files are sourced
-  from; no new skill content.
+- AC1: Vendored skill directories are byte-identical to the local collection
+  (mechanical diff check), each with a manifest entry carrying tier,
+  description, and provenance (origin, license, vendoredAt).
+- AC2: Manifest validation passes for all 10 skills, enforcing
+  `tier ∈ {core, optional}`, non-empty license, provenance fields, and
+  SKILL.md frontmatter agreement (name === id, description match).
+- AC3: Copilot build bundles only core-tier skills; published plugin output
+  for core skills is unchanged; copilot tests and typecheck pass.
