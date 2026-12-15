@@ -20,6 +20,86 @@
         "license": "Apache-2.0",
         "vendoredAt": "2026-12-14"
       }
+    },
+    {
+      "id": "grilling",
+      "tier": "optional",
+      "description": "Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.",
+      "provenance": {
+        "origin": "~/.claude/skills/grilling",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "tdd",
+      "tier": "optional",
+      "description": "Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests.",
+      "provenance": {
+        "origin": "~/.claude/skills/tdd",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "code-review",
+      "tier": "optional",
+      "description": "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\".",
+      "provenance": {
+        "origin": "~/.claude/skills/code-review",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "handoff",
+      "tier": "optional",
+      "description": "Compact the current conversation into a handoff document for another agent to pick up.",
+      "provenance": {
+        "origin": "~/.claude/skills/handoff",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "wizard",
+      "tier": "optional",
+      "description": "Generate an interactive bash wizard that walks a human through steps only they can perform. Use when provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover. Don't invoke this for steps the agent can perform itself.",
+      "provenance": {
+        "origin": "~/.claude/skills/wizard",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "writing-for-agents",
+      "tier": "optional",
+      "description": "Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.",
+      "provenance": {
+        "origin": "~/.claude/skills/writing-for-agents",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "commit-it",
+      "tier": "optional",
+      "description": "Execute git commit with conventional commit message analysis, intelligent staging, and message generation. Use when user asks to commit changes, create a git commit, or mentions \"/commit\". Supports: (1) Auto-detecting type and scope from changes, (2) Generating conventional commit messages from diff, (3) Interactive commit with optional type/scope/description overrides, (4) Intelligent file staging for logical grouping, (5) Defaulting to a series of small, logical commits grouped by concern when a diff mixes concerns",
+      "provenance": {
+        "origin": "~/.claude/skills/commit-it",
+        "license": "MIT",
+        "vendoredAt": "2026-12-15"
+      }
+    },
+    {
+      "id": "resolving-merge-conflicts",
+      "tier": "optional",
+      "description": "Use when you need to resolve an in-progress git merge/rebase conflict.",
+      "provenance": {
+        "origin": "~/.claude/skills/resolving-merge-conflicts",
+        "license": "unknown",
+        "vendoredAt": "2026-12-15"
+      }
     }
   ]
 }

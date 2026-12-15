@@ -24,6 +24,12 @@ function loadManifest(): { schemaVersion: number; skills: SkillEntry[] } {
   return JSON.parse(raw) as { schemaVersion: number; skills: SkillEntry[] }
 }
 
+function unquote(value: string): string {
+  if (/^"[\s\S]*"$/.test(value)) return value.slice(1, -1).replace(/\\"/g, '"')
+  if (/^'[\s\S]*'$/.test(value)) return value.slice(1, -1).replace(/''/g, "'")
+  return value
+}
+
 function parseFrontmatter(content: string): Record<string, string> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(content)
   if (!match) throw new Error('SKILL.md is missing YAML frontmatter')
@@ -31,7 +37,7 @@ function parseFrontmatter(content: string): Record<string, string> {
   for (const line of match[1]!.split(/\r?\n/)) {
     const entry = /^([A-Za-z][A-Za-z0-9-]*):\s*(.*)$/.exec(line)
     if (!entry) continue
-    fields[entry[1]!] = entry[2]!.replace(/^"(.*)"$/, '$1')
+    fields[entry[1]!] = unquote(entry[2]!)
   }
   return fields
 }
@@ -39,9 +45,20 @@ function parseFrontmatter(content: string): Record<string, string> {
 describe('@cronus/skills manifest', () => {
   const manifest = loadManifest()
 
-  it('declares schema version 1 and the built-in skill ids', () => {
+  it('declares schema version 1 and the built-in and vendored skill ids', () => {
     expect(manifest.schemaVersion).toBe(1)
-    expect(manifest.skills.map(skill => skill.id).sort()).toEqual(['cronus', 'cronus-rsi'])
+    expect(manifest.skills.map(skill => skill.id).sort()).toEqual([
+      'code-review',
+      'commit-it',
+      'cronus',
+      'cronus-rsi',
+      'grilling',
+      'handoff',
+      'resolving-merge-conflicts',
+      'tdd',
+      'wizard',
+      'writing-for-agents',
+    ])
   })
 
   it.each(manifest.skills)('$id: valid tier, description and provenance', (skill) => {
@@ -50,7 +67,8 @@ describe('@cronus/skills manifest', () => {
     expect(skill.description.length).toBeGreaterThan(0)
     expect(typeof skill.provenance.origin).toBe('string')
     expect(skill.provenance.origin.length).toBeGreaterThan(0)
-    expect(skill.provenance.license).toBe('Apache-2.0')
+    expect(typeof skill.provenance.license).toBe('string')
+    expect(skill.provenance.license.length).toBeGreaterThan(0)
     expect(skill.provenance.vendoredAt).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })
 
