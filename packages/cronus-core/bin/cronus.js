@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { PathProtector, SecretRedactor } from '@cronus/guard'
 import { AstScanner } from '@cronus/repo-intel'
 import { nativePluginCommand, PLUGIN_HELP } from '../dist/plugin-command.js'
+import { runSkillsCommand, SKILLS_HELP } from '../dist/skills-command.js'
 import { createCronusKernel } from '../dist/kernel.js'
 import { DeliveryPipeline, writeSafeEvidenceArtifact } from '../dist/delivery-pipeline.js'
 import { AutoRepairEngine } from '../dist/auto-repair.js'
@@ -305,6 +306,22 @@ async function main() {
 
   if (command === 'playbook') {
     runPlaybookCommand(args)
+    return
+  }
+
+  if (command === 'skills') {
+    if (!args[1] || args[1] === 'help' || args[1] === '--help') {
+      console.log(SKILLS_HELP)
+      return
+    }
+    try {
+      const result = runSkillsCommand(args.slice(1))
+      console.log(result.output)
+      if (!result.ok) process.exitCode = 1
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error)
+      process.exitCode = 1
+    }
     return
   }
 
