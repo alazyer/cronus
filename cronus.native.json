@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "requirements": "SPEC.md",
+  "scope": [
+    "SPEC.md",
+    "packages/cronus-skills",
+    "packages/cronus-copilot/plugin",
+    "packages/cronus-copilot/package.json",
+    "packages/cronus-copilot/tsconfig.json",
+    "packages/cronus-copilot/test",
+    "packages/cronus-copilot/src",
+    "scripts/bundle-plugin.js"
+  ],
+  "checkInputs": [
+    "package.json",
+    "pnpm-lock.yaml",
+    "vitest.config.ts",
+    "scripts/bundle-plugin.js",
+    "packages/cronus-skills/package.json",
+    "packages/cronus-skills/tsconfig.json",
+    "packages/cronus-skills/skills",
+    "packages/cronus-skills/test",
+    "packages/cronus-copilot/package.json",
+    "packages/cronus-copilot/tsconfig.json",
+    "packages/cronus-copilot/test"
+  ],
+  "checks": [
+    {
+      "id": "skills-tests",
+      "description": "AC1: @cronus/skills manifest validation and skill content tests",
+      "command": "pnpm exec vitest run packages/cronus-skills/test"
+    },
+    {
+      "id": "copilot-build-skills",
+      "description": "AC2: Copilot build populates plugin/skills from @cronus/skills",
+      "command": "pnpm --filter @cronus/copilot run build && node -e \"const fs=require('fs');for(const s of ['cronus','cronus-rsi']){if(!fs.existsSync('packages/cronus-copilot/plugin/skills/'+s+'/SKILL.md')){console.error('missing '+s);process.exit(1)}}console.log('plugin/skills populated')\""
+    },
+    {
+      "id": "copilot-tests",
+      "description": "AC3: existing Copilot plugin tests still pass",
+      "command": "pnpm exec vitest run packages/cronus-copilot/test"
+    },
+    {
+      "id": "typecheck",
+      "description": "AC3: typecheck for changed packages",
+      "command": "pnpm exec tsc --noEmit -p packages/cronus-skills/tsconfig.json && pnpm --filter @cronus/copilot run typecheck"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "AC1",
+      "description": "@cronus/skills is the single source of truth with a validated manifest (tier, provenance, license)",
+      "checkIds": ["skills-tests"]
+    },
+    {
+      "id": "AC2",
+      "description": "Copilot plugin build sources plugin/skills from @cronus/skills and the output is equivalent to today",
+      "checkIds": ["copilot-build-skills"]
+    },
+    {
+      "id": "AC3",
+      "description": "New and existing tests plus typecheck pass for the changed packages",
+      "checkIds": ["copilot-tests", "typecheck"]
+    }
+  ],
+  "protectedPaths": ["secrets"],
+  "evidenceDir": ".cronus-evidence"
+}

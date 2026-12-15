@@ -1,17 +1,19 @@
 {
-  "timestamp": "2026-12-03T01:11:29.053Z",
+  "timestamp": "2026-12-10T09:33:04.249Z",
   "goal": "Delivery Run",
   "targetDir": "/Users/u0047928/Codes/alazyer/cronus",
   "specFilesHash": {
-    "README.md": "d1b795adc924a81dd6ad0b0a342d2e9d2040c15880f2cc7aaaf54eb349fee8d5",
+    "README.md": "af00b220f4fdb1e88a8bbcee1754918fa379e82542664f7132327d262ff1dd04",
     "cronus.config.json": "e6c7a1a87bd5c823aa27b0ebec3da76f1aff97153aa7b785253b74764c0943b2",
     "docs/designs/software-factory-cronus.md": "432b776204d538e25b763b9f20e44acb840bcd0a8ff5b36afc8173065d4bdfac",
-    "docs/host-compatibility.md": "fc2b7268cab11ac1f218563a82a667f67e5dae2dde687d44fe0210781e67d051",
-    "docs/native-plugins.md": "4a4b02822dccd9fb7fccb180f8d1c839ad12a0620b6d632e3c4806eb1708e4da",
-    "docs/plans/native-harness-plugins.md": "4a4edbe6f810fb8561d238d401ca695ea311e8b1b1d6956d789de7d4ad263b05"
+    "docs/host-compatibility.md": "a2a6b2201b3bf3d6cf857774463073ae3b331d653515c8570949c40fdca89b49",
+    "docs/native-plugins.md": "92e046504881ffa3f76fd59e8f191ff2349dea54f04bb92a2a3ac0b005ed05f6",
+    "docs/plans/native-harness-plugins.md": "4a4edbe6f810fb8561d238d401ca695ea311e8b1b1d6956d789de7d4ad263b05",
+    "docs/research/community-agent-playbooks.md": "0f895f2b4bcd3327f069d8fbd0390d28d8beb641f2aa8006145e31d6d23b3bfe",
+    "docs/research/cursor-pstack-playbooks.md": "2053168b8813a62de0185f29080ced32342d280035e33f1f1cd60e7c477de2c2"
   },
-  "astTopologyHash": "638766557632481894d3e80d9cc9eaaa986b9c4fc1d4ffc165d20c45bc4a8492",
-  "routesCount": 6,
-  "typesCount": 200,
-  "combinedHash": "51b98e3f28b1a2f8c63699843a725d8988b7518ab530875fdc896186708bb9d2"
+  "astTopologyHash": "aba80487b6961a1ae46d733d2de4420f6d8500e80dfb9860761086ac06509fb8",
+  "routesCount": 7,
+  "typesCount": 240,
+  "combinedHash": "f38da9affb5cb383abd5d03760c67fa347c3255edd937270761698175218bff9"
 }
