@@ -68,6 +68,19 @@ for (const variant of variants) {
     await fs.mkdir(path.dirname(extDst), { recursive: true })
     await fs.copyFile(outfile, extDst)
 
+    // One-time 0.2.x migration: built-in skills previously lived as loose
+    // files under plugin/skills. Seed @cronus/skills from that tree so the
+    // vendored content is byte-identical to what shipped, then treat
+    // plugin/skills as generated output refreshed from the package.
+    // TODO(remove): delete this migration block once 0.3.0 has shipped.
+    const skillsSource = path.join(root, 'packages/cronus-skills/skills')
+    const legacySkills = path.join(pluginSrc, 'skills')
+    if (existsSync(legacySkills)) {
+      await fs.cp(legacySkills, skillsSource, { recursive: true, force: true })
+      await fs.rm(legacySkills, { recursive: true, force: true })
+    }
+    await fs.cp(skillsSource, legacySkills, { recursive: true, force: true })
+
     const pluginDist = path.join(root, 'dist/plugins/copilot/plugin')
     await fs.rm(pluginDist, { recursive: true, force: true })
     await fs.cp(pluginSrc, pluginDist, { recursive: true })

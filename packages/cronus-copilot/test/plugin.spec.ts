@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pluginDir = path.join(rootDir, 'plugin')
+const skillsSourceDir = path.resolve(rootDir, '..', 'cronus-skills', 'skills')
 
 describe('Cronus Copilot CLI Plugin Package', () => {
   it('defines valid plugin.json metadata and component declarations', () => {
@@ -22,8 +23,8 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(manifest.extensions).toBeUndefined()
   })
 
-  it('declares cronus delivery skill with valid frontmatter and guide', () => {
-    const skillPath = path.join(pluginDir, 'skills/cronus/SKILL.md')
+  it('sources the cronus delivery skill from @cronus/skills with valid frontmatter and guide', () => {
+    const skillPath = path.join(skillsSourceDir, 'cronus/SKILL.md')
     expect(fs.existsSync(skillPath)).toBe(true)
 
     const content = fs.readFileSync(skillPath, 'utf-8')
@@ -38,8 +39,8 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(content).toContain('cronus playbook list')
   })
 
-  it('declares cronus-rsi self-evolution skill with valid frontmatter and guide', () => {
-    const skillPath = path.join(pluginDir, 'skills/cronus-rsi/SKILL.md')
+  it('sources the cronus-rsi self-evolution skill from @cronus/skills with valid frontmatter and guide', () => {
+    const skillPath = path.join(skillsSourceDir, 'cronus-rsi/SKILL.md')
     expect(fs.existsSync(skillPath)).toBe(true)
 
     const content = fs.readFileSync(skillPath, 'utf-8')
@@ -48,6 +49,15 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(content).toContain('Three-Phase Closed Loop')
     expect(content).toContain('Triage (Signals)')
     expect(content).toContain('Holdout Replay Verification')
+  })
+
+  it('regenerates plugin/skills from @cronus/skills at build time', () => {
+    for (const skill of ['cronus', 'cronus-rsi']) {
+      const pluginSkill = path.join(pluginDir, 'skills', skill, 'SKILL.md')
+      const sourceSkill = path.join(skillsSourceDir, skill, 'SKILL.md')
+      expect(fs.existsSync(pluginSkill), `missing plugin/skills/${skill}/SKILL.md; run the @cronus/copilot build`).toBe(true)
+      expect(fs.readFileSync(pluginSkill, 'utf-8')).toBe(fs.readFileSync(sourceSkill, 'utf-8'))
+    }
   })
 
   it('declares specialized subagents for verification and adversarial review', () => {
