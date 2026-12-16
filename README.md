@@ -155,6 +155,7 @@ flowchart LR
 | Command | Description |
 | :--- | :--- |
 | `cronus plugin install\|uninstall\|doctor <pi\|dsh\|opencode\|copilot>` | Native install preview; Copilot lifecycle delegates to its plugin manager; `--apply` executes |
+| `cronus setup validate [--json]` | Deterministically validate `cronus.config.json` (required), `cronus.native.json` and `cronus.taste.json` (optional; absent is reported, invalid fails) |
 | `cronus doctor [targetDir]` | Inspect Node, Git, TS toolchain, LLM providers, and configuration health |
 | `cronus status [targetDir]` | Display workspace summary: framework stack, routes, types, audit, signoff |
 | `cronus config [targetDir]` | Display active Cronus configuration merged from `cronus.config.json` |
