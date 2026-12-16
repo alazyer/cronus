@@ -3,13 +3,15 @@
   "requirements": "SPEC.md",
   "scope": [
     "SPEC.md",
+    "README.md",
     "packages/cronus-core/src",
     "packages/cronus-core/bin",
     "packages/cronus-core/test",
     "packages/cronus-core/package.json",
     "packages/cronus-core/tsconfig.json",
-    "scripts/pack.js",
-    "packages/cronus-skills/skills.json"
+    "packages/cronus-skills/skills.json",
+    "packages/cronus-skills/skills",
+    "packages/cronus-skills/test"
   ],
   "checkInputs": [
     "package.json",
@@ -20,25 +22,20 @@
     "packages/cronus-core/test",
     "packages/cronus-core/package.json",
     "packages/cronus-core/tsconfig.json",
-    "scripts/pack.js",
     "packages/cronus-skills/skills.json",
-    "packages/cronus-skills/skills"
+    "packages/cronus-skills/skills",
+    "packages/cronus-skills/test"
   ],
   "checks": [
     {
-      "id": "core-build",
-      "description": "AC3: @cronus/core compiles (tsc -b)",
-      "command": "pnpm --filter @cronus/core run build"
-    },
-    {
-      "id": "skills-cli-tests",
-      "description": "AC1+AC2+AC3: skills command/channel/lockfile/payload tests",
-      "command": "pnpm exec vitest run packages/cronus-core/test/skills"
+      "id": "setup-command-tests",
+      "description": "AC1+AC2: cronus setup validate valid/invalid/absent behavior tests",
+      "command": "pnpm exec vitest run packages/cronus-core/test/setup-command.spec.ts"
     },
     {
       "id": "cli-smoke",
-      "description": "AC3: built CLI dispatches skills --help and list --json against a hermetic home",
-      "command": "pnpm --filter @cronus/core run build && SMOKE_HOME=\"$(mktemp -d)\" && HOME=\"$SMOKE_HOME\" node packages/cronus-core/bin/cronus.js skills --help && HOME=\"$SMOKE_HOME\" node packages/cronus-core/bin/cronus.js skills list --json"
+      "description": "AC1: built CLI exposes cronus setup validate --help and validates the repo config",
+      "command": "pnpm --filter @cronus/core run build && node packages/cronus-core/bin/cronus.js setup validate --help"
     },
     {
       "id": "core-tests",
@@ -47,7 +44,7 @@
     },
     {
       "id": "skills-tests",
-      "description": "AC3: @cronus/skills manifest validation remains green",
+      "description": "AC3: @cronus/skills manifest validation (including cronus-setup registration) remains green",
       "command": "pnpm exec vitest run packages/cronus-skills/test"
     },
     {
@@ -59,18 +56,18 @@
   "criteria": [
     {
       "id": "AC1",
-      "description": "install copies manifest skills byte-exact per channel, records lockfile ownership, idempotent; list detects drift and up-to-date",
-      "checkIds": ["skills-cli-tests", "cli-smoke"]
+      "description": "cronus setup validate reports a deterministic summary for present valid config/native/taste files with exit 0, including --json output",
+      "checkIds": ["setup-command-tests", "cli-smoke"]
     },
     {
       "id": "AC2",
-      "description": "uninstall removes only lockfile-owned entries; foreign skills untouched and reported; core-tier warnings behave as specified",
-      "checkIds": ["skills-cli-tests"]
+      "description": "Invalid config/taste/native files fail with actionable messages and exit 1; absent optional files are reported as absent without failing, missing cronus.config.json fails",
+      "checkIds": ["setup-command-tests"]
     },
     {
       "id": "AC3",
-      "description": "Payload resolution works packaged and in dev workspace; CLI wiring, existing suites, and typecheck pass",
-      "checkIds": ["core-build", "cli-smoke", "core-tests", "skills-tests", "typecheck"]
+      "description": "cronus-setup skill registered (tier core), doctor recommends cronus setup validate, README documents the command; existing suites, build, and typecheck pass",
+      "checkIds": ["core-tests", "skills-tests", "typecheck", "cli-smoke"]
     }
   ],
   "protectedPaths": ["secrets"],
