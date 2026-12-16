@@ -22,6 +22,16 @@
       }
     },
     {
+      "id": "cronus-setup",
+      "tier": "core",
+      "description": "Advisory Cronus bootstrap wizard. Asks topic-by-topic questions (delivery level, verify stages, optional native policy and taste profile), drafts candidate cronus.config.json / cronus.native.json / cronus.taste.json, validates them deterministically with `cronus setup validate`, and writes files only after explicit user approval. Use when the user asks to set up, initialize or configure Cronus for a repository.",
+      "provenance": {
+        "origin": "self-developed (authored locally, not vendored from a third party)",
+        "license": "Apache-2.0",
+        "vendoredAt": "2026-12-16"
+      }
+    },
+    {
       "id": "grilling",
       "tier": "optional",
       "description": "Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.",

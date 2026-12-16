@@ -52,6 +52,7 @@ describe('@cronus/skills manifest', () => {
       'commit-it',
       'cronus',
       'cronus-rsi',
+      'cronus-setup',
       'grilling',
       'handoff',
       'resolving-merge-conflicts',
