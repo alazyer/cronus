@@ -150,6 +150,27 @@ export function resolveTaste(root: string, value?: unknown): TasteSnapshot | und
   return snapshot(selection.profile, preferences, provenance, raw.sha256)
 }
 
+/** Validates the cronus.taste.json catalog structure without resolving a profile selection. */
+export function validateTasteCatalog(root: string): void {
+  const raw = readSafeCatalog(root, catalogPath, catalogLimit, invalid)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.text) as unknown
+  } catch {
+    invalid('Catalog must contain valid JSON')
+  }
+  const catalog = record(parsed, ['schemaVersion', 'defaults', 'profiles'], 'catalog')
+  if (catalog.schemaVersion !== 1) invalid('Unsupported catalog schema')
+  if (catalog.defaults !== undefined) rules(catalog.defaults, 'defaults')
+  if (typeof catalog.profiles !== 'object' || catalog.profiles === null || Array.isArray(catalog.profiles)) {
+    invalid('Catalog requires a profile map')
+  }
+  for (const [id, profile] of Object.entries(catalog.profiles)) {
+    profileId(id)
+    rules(profile, 'catalog profile')
+  }
+}
+
 export function validateTasteSnapshot(value: unknown): TasteSnapshot {
   const source = record(value, [
     'schemaVersion', 'profileId', 'preferences', 'provenance', 'catalogPath', 'catalogSha256', 'digest'

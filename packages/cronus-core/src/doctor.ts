@@ -310,6 +310,14 @@ export class CronusDoctor {
         status: 'ok',
         detail: 'cronus.native.json detected (Copilot/Pi/OpenCode/DSH compatible)'
       })
+    } else {
+      items.push({
+        category: 'Native Host',
+        name: 'Native Delivery Spec',
+        status: 'warn',
+        detail: 'No cronus.native.json found; managed native delivery is not configured',
+        recommendation: 'Run "cronus setup validate" to check Cronus configuration files, or ask the cronus-setup skill to draft one'
+      })
     }
 
     const passedCount = items.filter(i => i.status === 'ok').length

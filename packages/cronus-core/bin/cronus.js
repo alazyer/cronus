@@ -7,6 +7,7 @@ import { PathProtector, SecretRedactor } from '@cronus/guard'
 import { AstScanner } from '@cronus/repo-intel'
 import { nativePluginCommand, PLUGIN_HELP } from '../dist/plugin-command.js'
 import { runSkillsCommand, SKILLS_HELP } from '../dist/skills-command.js'
+import { runSetupCommand, SETUP_HELP } from '../dist/setup-command.js'
 import { createCronusKernel } from '../dist/kernel.js'
 import { DeliveryPipeline, writeSafeEvidenceArtifact } from '../dist/delivery-pipeline.js'
 import { AutoRepairEngine } from '../dist/auto-repair.js'
@@ -316,6 +317,22 @@ async function main() {
     }
     try {
       const result = runSkillsCommand(args.slice(1))
+      console.log(result.output)
+      if (!result.ok) process.exitCode = 1
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error)
+      process.exitCode = 1
+    }
+    return
+  }
+
+  if (command === 'setup') {
+    if (!args[1] || args[1] === 'help' || args[1] === '--help' || args.slice(1).includes('--help')) {
+      console.log(SETUP_HELP)
+      return
+    }
+    try {
+      const result = runSetupCommand(args.slice(1))
       console.log(result.output)
       if (!result.ok) process.exitCode = 1
     } catch (error) {
@@ -754,6 +771,7 @@ Configuration & Management:
   dashboard [targetDir] [port]    Launch local interactive Web UI dashboard (default port 3030)
   hook [install|uninstall] [type] Install git quality gate hook (default pre-push)
   plugin, p [install|uninstall|doctor] Native Pi/DSH/OpenCode/Copilot CLI plugin management
+  setup validate                  Validate cronus.config.json / cronus.native.json / cronus.taste.json
   playbook [list|show|validate]   Inspect or validate built-in and project playbooks
   prd context <brief.md>          Ground brief and return numbered source facts
   prd draft <brief.md>            Validate host candidate and save reviewable PRD
