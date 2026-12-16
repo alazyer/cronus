@@ -1,6 +1,6 @@
 {
   "name": "@cronus/evidence",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Cronus Evidence: Git diff capture, test execution proof & client signoff packager",
   "type": "module",
   "main": "./dist/index.js",

@@ -15,7 +15,7 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
     expect(manifest.$schema).toBe('https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
     expect(manifest.name).toBe('cronus')
-    expect(manifest.version).toBe('0.3.0')
+    expect(manifest.version).toBe('0.3.1')
     expect(manifest.author).toEqual({ name: 'Cronus Team' })
     expect(manifest.engines).toBeUndefined()
     expect(manifest.skills).toBeUndefined()

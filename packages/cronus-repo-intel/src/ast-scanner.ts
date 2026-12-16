@@ -59,7 +59,16 @@ export class AstScanner {
     const combinedComponents: UiComponent[] = []
 
     for (const file of allFiles) {
-      const res = this.scanFile(file)
+      let res: ReturnType<AstScanner['scanFile']>
+      try {
+        res = this.scanFile(file)
+      } catch (error) {
+        // collectFiles returns a point-in-time snapshot: a file deleted between
+        // the walk and the read (e.g. a concurrently removed temp directory) is
+        // skipped instead of failing the whole scan.
+        if (!(error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')) throw error
+        continue
+      }
       combinedTypes.push(...res.types)
       combinedRoutes.push(...res.routes)
       combinedComponents.push(...res.components)
@@ -141,7 +150,7 @@ export class AstScanner {
         if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') {
           continue
         }
-        results.push(...this.collectFiles(fullPath, extensions))
+        results.push(...this.collectFilesLenient(fullPath, extensions))
       } else if (entry.isFile()) {
         if (extensions.some(ext => entry.name.endsWith(ext))) {
           results.push(fullPath)
@@ -149,6 +158,21 @@ export class AstScanner {
       }
     }
     return results
+  }
+
+  /**
+   * Recursive walk step that tolerates a subdirectory removed between the parent
+   * listing and this readdir (e.g. concurrent temp-directory cleanup during test
+   * runs). The walk is a point-in-time snapshot, so a vanished entry is skipped
+   * instead of failing the whole scan; the root directory stays strict.
+   */
+  private collectFilesLenient(dir: string, extensions: string[]): string[] {
+    try {
+      return this.collectFiles(dir, extensions)
+    } catch (error) {
+      if (!(error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT')) throw error
+      return []
+    }
   }
 }
 
