@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "profiles": {
+    "cronus-core": {
+      "design": [
+        "Prefer small, explicit module seams; document non-obvious decisions in comments"
+      ],
+      "implementation": [
+        "Prefer clear, explicit code over clever abstractions",
+        "Keep functions small and focused with descriptive names",
+        "Match surrounding code style and TypeScript ESM conventions"
+      ],
+      "testing": [
+        "Write tests for every new feature and bug fix",
+        "Prefer integration tests for behavior and unit tests for logic"
+      ],
+      "delivery": [
+        "Verify with the narrowest relevant check: pnpm test and pnpm run typecheck",
+        "Commit frequently with Conventional Commits messages"
+      ]
+    }
+  }
+}
