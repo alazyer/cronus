@@ -23,7 +23,10 @@ export const NATIVE_WORKFLOW = `Cronus managed delivery:
    testing and delivery, never check/permission authority. Submit factual scoped
    plan content with cronus_plan (including all playbook requiredPlanSections);
    put preference discussion in separate advisoryNotes, never functional evidence.
-3. Wait for human /cronus approve <revision>. Follow the selected playbook.
+3. In a gated policy, wait for human /cronus approve <revision>. In an
+   autonomous policy (delivery.mode autonomous in cronus.native.json), plan
+   submission self-approves and the decisions ledger records the agent decision.
+   Follow the selected playbook.
    The built-in read-only-investigation and runtime-trace-forensics playbooks
    forbid native file edits; other implementation uses scoped native file tools.
 4. Call cronus_implemented, then cronus_verify. A built-in performance or metric
@@ -48,9 +51,12 @@ export const NATIVE_WORKFLOW = `Cronus managed delivery:
    bridge, not human review syntax. Digests prove supplied approved context, not
    subjective compliance. Never stamp unrelated results.
 6. Call cronus_finalize. Report completed only if its structured success=true.
-Use current revision from cronus_status for every transition. Changed executable
-inputs require human /cronus approve-checks. Explain blockers and wait for the
-named human action. Preserve unrelated work.`;
+Use current revision from cronus_status for every transition. In a gated policy,
+changed executable inputs require human /cronus approve-checks; in an autonomous
+policy the next cronus_verify re-approves them as a recorded agent decision, and
+uncertain prior execution auto-reconciles. Start, policy content and policy
+changes always remain human decisions. Explain blockers and wait for the named
+human action unless the policy is autonomous. Preserve unrelated work.`;
 
 export const KNOWLEDGE_TOOL = {
   name: 'cronus_knowledge',
@@ -87,7 +93,7 @@ edgeCases, risks, openQuestions. Title is a string; user and problem are items
 or null; the rest are item arrays. Items have text and sourceIds from facts
 (or [] for proposals). Run cronus prd draft <brief.md> to validate an
 unapproved draft; human approval remains separate.`, transition: false },
-  { name: 'cronus_plan', description: 'Submit factual plan content; optional advisoryNotes holds taste discussion separately. Implementation waits for human approval of plan and supplied context.', transition: true },
+  { name: 'cronus_plan', description: 'Submit factual plan content; optional advisoryNotes holds taste discussion separately. Gated policies wait for human approval of plan and supplied context; autonomous policies self-approve.', transition: true },
   { name: 'cronus_implemented', description: 'Finish approved implementation and invalidate older evidence. For an initial performance or metric baseline only, pass baseline: true before edits.', transition: true },
   { name: 'cronus_verify', description: 'Queue exact checks for native host shell execution; does not spawn hidden processes.', transition: true },
   { name: 'cronus_finalize', description: 'Conclude delivery only with all required current evidence.', transition: true },

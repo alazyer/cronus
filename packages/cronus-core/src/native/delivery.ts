@@ -286,19 +286,43 @@ export class NativeDelivery {
     return inputDigest(this.root, { ...policy, scope: policy.checkInputs })
   }
 
-  private decision(state: NativeRunState, kind: string, subjectDigest: string): void {
+  private decision(state: NativeRunState, kind: string, subjectDigest: string, authority: 'human' | 'agent' = 'human'): void {
     state.decisions.push({
       kind, revision: state.revision, subjectDigest,
-      actor: `human:${state.host}:${state.sessionId}`, at: new Date().toISOString(),
+      actor: `${authority}:${state.host}:${state.sessionId}`, at: new Date().toISOString(),
       ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
       ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
     })
   }
 
+  private autonomous(state: NativeRunState): boolean {
+    return state.policy.delivery?.mode === 'autonomous'
+  }
+
+  /** Autonomous policies re-approve changed check inputs as recorded agent decisions; gated policies demand a human. */
+  private ensureApprovedChecks(state: NativeRunState): void {
+    if (this.checkDigest(state.policy) === state.approvedCheckDigest) return
+    if (!this.autonomous(state)) {
+      throw new NativeDeliveryError('CHECK_APPROVAL_REQUIRED', 'Check scripts/configuration changed; human /cronus approve-checks is required')
+    }
+    if (state.checks.some(c => c.status === 'running')) throw new NativeDeliveryError('BUSY', 'Checks are running')
+    state.approvedCheckDigest = this.checkDigest(state.policy)
+    this.decision(state, 'approve-checks', state.approvedCheckDigest, 'agent')
+    state.checks = []
+    state.reviews = []
+    delete state.verifiedInputDigest
+  }
+
   private reconciled(state: NativeRunState): void {
-    if (state.recoveryPending) {
+    if (!state.recoveryPending) return
+    if (!this.autonomous(state)) {
       throw new NativeDeliveryError('RECOVERY_REQUIRED', 'Uncertain prior execution requires human /cronus reconcile <revision>; do not replay it automatically')
     }
+    this.decision(state, 'reconcile-stopped-work-and-side-effects', inputDigest(this.root, state.policy), 'agent')
+    state.recoveryPending = false
+    state.blocker = 'Prior execution reconciled autonomously; request fresh verification'
+    if (state.activation && !activationReady(state.activation)) state.outcome = 'active'
+    this.save(state)
   }
 
   private activated(state: NativeRunState): void {
@@ -551,9 +575,21 @@ export class NativeDelivery {
           digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest, state.playbook?.digest), approved: false,
           ...context
         }
-        state.stage = 'plan'
-        state.outcome = 'blocked'
-        state.blocker = 'Human approval of the current plan is required'
+        if (this.autonomous(state)) {
+          state.plan.approved = true
+          this.decision(state, 'approve-plan', tasteSubject(state, 'approve-plan'), 'agent')
+          if (state.playbook) {
+            state.consecutiveVerifyFailures = 0
+            state.verifyWaveFailed = false
+          }
+          state.stage = 'implement'
+          state.outcome = 'active'
+          delete state.blocker
+        } else {
+          state.stage = 'plan'
+          state.outcome = 'blocked'
+          state.blocker = 'Human approval of the current plan is required'
+        }
         state.checks = []
         state.reviews = []
         if (state.baseline) state.baseline.recording = false
@@ -683,9 +719,7 @@ export class NativeDelivery {
       throw new NativeDeliveryError('INVALID_STAGE', 'Complete the approved implementation before verification')
     }
     if (state.checks.some(c => c.status === 'running')) throw new NativeDeliveryError('BUSY', 'A host check is still running')
-    if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
-      throw new NativeDeliveryError('CHECK_APPROVAL_REQUIRED', 'Check scripts/configuration changed; human /cronus approve-checks is required')
-    }
+    this.ensureApprovedChecks(state)
     if (state.baseline?.recording
       && (inputDigest(this.root, state.policy) !== state.baseline.inputDigest
         || inputDigest(this.root, { ...state.policy, checkInputs: [] }) !== state.baseline.productDigest)) {
@@ -706,7 +740,7 @@ export class NativeDelivery {
     const state = this.load(true)
     if (['completed', 'cancelled'].includes(state.outcome)) return undefined
     if (action.kind === 'cronus') return undefined
-    if (state.recoveryPending && action.kind !== 'read') return 'Human reconciliation of uncertain execution is required'
+    if (state.recoveryPending && action.kind !== 'read' && !this.autonomous(state)) return 'Human reconciliation of uncertain execution is required'
     if (state.outcome === 'cancelling') return 'Cronus is waiting for cancellation of host-owned checks'
     this.fresh(state)
     if (action.kind === 'unknown') return 'Unclassified tool cannot run inside a managed Cronus run'
@@ -727,7 +761,7 @@ export class NativeDelivery {
     }
     if (action.kind === 'shell') {
       if (action.background) return 'Background shell execution cannot establish terminal Cronus check evidence'
-      if (this.checkDigest(state.policy) !== state.approvedCheckDigest) return 'Check executable inputs changed; renewed human approval required'
+      if (this.checkDigest(state.policy) !== state.approvedCheckDigest && !this.autonomous(state)) return 'Check executable inputs changed; renewed human approval required'
       if (action.cwd && safeRealpath(action.cwd) !== this.root) return 'Checks must run at the canonical worktree root'
       const approved = state.outcome === 'active' && state.stage === 'verify' && state.checks.some(c =>
         c.status === 'pending' && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
@@ -776,7 +810,8 @@ export class NativeDelivery {
     const state = this.load(true)
     this.fresh(state)
     if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
-      throw new NativeDeliveryError('CHECK_APPROVAL_REQUIRED', 'Check executable inputs changed')
+      this.ensureApprovedChecks(state)
+      this.save(state)
     }
     if (!activationReady(state.activation) && state.activation) {
       this.reconciled(state)
@@ -866,7 +901,7 @@ export class NativeDelivery {
           state.stage = 'plan'
           state.outcome = 'blocked'
           delete state.plan
-          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan and obtain human /cronus approve`
+          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan${this.autonomous(state) ? '' : ' and obtain human /cronus approve'}`
         } else {
           state.outcome = 'failed'
           state.blocker = `Check ${check.id} failed (${definition.command})`
@@ -1240,7 +1275,11 @@ export class NativeDelivery {
           next.push('Wait for running checks to finish before requesting fresh verification')
         }
       }
-      if (state.stage === 'review') next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`)
+      if (state.stage === 'review') {
+        next.push(this.autonomous(state)
+          ? 'Submit current requirement, correctness and security reviews through the independent review bridge with provenance "independent-context"; three current reviews required'
+          : `Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`)
+      }
       if (state.stage === 'finalize' && !success) {
         const issue = state.baseline && state.baseline.planDigest === state.plan?.digest
           ? this.baselineIssue(state) : undefined
