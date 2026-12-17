@@ -84,7 +84,10 @@
     "protectedPaths": [
       "secrets"
     ],
-    "evidenceDir": ".cronus-evidence"
+    "evidenceDir": ".cronus-evidence",
+    "delivery": {
+      "mode": "autonomous"
+    }
   },
   "taste": {
     "profile": "cronus-core"
