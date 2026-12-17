@@ -150,6 +150,31 @@ this declaration is a trust boundary, not a sandbox or proof of complete
 dependency discovery. A configured command is only as meaningful as the checks
 the project owner selected.
 
+### Optional autonomous delivery
+
+By default (`"delivery": {"mode": "gated"}`, or when the field is absent) the
+workflow keeps every human gate described below. Setting
+`"delivery": {"mode": "autonomous"}` in `cronus.native.json` opts a project into
+agent-driven completion:
+
+- Plan submission through `cronus_plan` self-approves and implementation starts
+  without `/cronus approve`.
+- Changed check inputs re-approve on the next `cronus_verify` instead of
+  requiring `/cronus approve-checks`; while a check is running the run still
+  waits for it to settle.
+- Uncertain prior execution (interrupted checks, owner recovery) auto-reconciles
+  instead of requiring `/cronus reconcile`.
+- L2 remains available: reviews must still arrive through the independent review
+  bridge with `provenance: "independent-context"`; `/cronus review` stays
+  available but is never required.
+
+Every self-approval and auto-reconciliation is recorded in the run's decisions
+ledger with an `agent:` actor, so evidence, knowledge eligibility and audits stay
+intact. `/cronus start` (selecting the policy and level), policy content and
+policy file changes always remain human decisions, and the OpenCode host still
+requires its native manual allow-once permission for `cronus_control`. The
+gates are weakened by explicit project policy, not removed from the kernel.
+
 Native check `durationMs` is optional and must be finite, non-negative and at
 most `Number.MAX_SAFE_INTEGER`; zero and fractional milliseconds are accepted.
 Invalid observed timing fails before check-artifact or state publication.
@@ -395,6 +420,8 @@ The slash commands below apply to **Pi, DSH and Copilot CLI**.
 3. Agent uses `cronus_plan`, providing the current `expectedRevision` and factual
    scoped plan in `content`; optional `advisoryNotes` keeps preference discussion
    separate. Human reviews its artifact, then runs `/cronus approve <revision>`.
+   With `delivery.mode: "autonomous"` in the policy, the plan self-approves and
+   the run proceeds directly to implementation.
 4. Agent edits through scoped native tools and calls `cronus_implemented`.
 5. Agent calls `cronus_verify`, then executes each exact requested command through
    the host's normal shell tool at the worktree root. Host permissions still
@@ -454,7 +481,9 @@ both the old extension and plugin registers identical tool names and causes a
 connection clash.
 
 If check scripts/configuration change, inspect those changes and run
-`/cronus approve-checks <revision>`, then request fresh verification.
+`/cronus approve-checks <revision>`, then request fresh verification. In an
+autonomous policy the next `cronus_verify` re-approves them as a recorded agent
+decision instead.
 Ordinary code changes invalidate affected evidence without being mistaken for
 requirement changes. Changed requirements or policy require a reconciled new
 run; the old requirement fingerprint is retained.

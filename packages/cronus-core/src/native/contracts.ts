@@ -29,6 +29,7 @@ export interface NativePolicy {
   protectedPaths?: string[]
   evidenceDir?: string
   knowledge?: { mode: 'off' | 'suggest' }
+  delivery?: { mode: 'gated' | 'autonomous' }
 }
 
 export interface NativeStart {
@@ -288,6 +289,13 @@ export function parseNativePolicy(value: unknown): NativePolicy {
       throw new NativeDeliveryError('INVALID_INPUT', 'Knowledge policy requires mode off or suggest')
     }
     result.knowledge = { mode: value.knowledge.mode }
+  }
+  if (value.delivery !== undefined) {
+    if (!isRecord(value.delivery) || Object.keys(value.delivery).some(key => key !== 'mode')
+      || (value.delivery.mode !== 'gated' && value.delivery.mode !== 'autonomous')) {
+      throw new NativeDeliveryError('INVALID_INPUT', 'Delivery policy requires mode gated or autonomous')
+    }
+    result.delivery = { mode: value.delivery.mode }
   }
   return result
 }

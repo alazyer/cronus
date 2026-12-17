@@ -43,7 +43,12 @@ Create `cronus.native.json` with frozen requirements, explicit product/check
 inputs and acceptance-criterion-to-check mappings. In Pi/DSH, start with human
 `/cronus start L1`; the agent completes native guard/Git-inventory activation
 probes from `cronus_status`, proposes a plan and waits for `/cronus approve
-<revision>`. OpenCode uses `cronus_control` plus a matching native **manual
+<revision>`. Setting `"delivery": {"mode": "autonomous"}` in the policy opts the
+project into autonomous delivery: plan submission self-approves, changed check
+inputs re-approve on the next `cronus_verify`, uncertain execution
+auto-reconciles, and every agent decision is still recorded in the run ledger
+(see [autonomous delivery](./docs/native-plugins.md#optional-autonomous-delivery)).
+OpenCode uses `cronus_control` plus a matching native **manual
 allow-once** permission decision, not slash-command provenance or automatic
 allow. Copilot CLI uses the same human-only `/cronus` slash channel as
 Pi/DSH, blocked from the model via `onUserPromptSubmitted`. See the
