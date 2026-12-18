@@ -1,7 +1,7 @@
 {
   "name": "@cronus/guard",
   "version": "0.4.0",
-  "description": "Cronus Guard plugin: secret isolation, sensitive file protection & command gating",
+  "description": "Cronus Guard: secret redaction, sensitive path protection & command gating",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,18 +10,27 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
+    "./guard": {
+      "types": "./dist/guard.d.ts",
+      "import": "./dist/guard.js"
+    },
+    "./command-gate": {
+      "types": "./dist/command-gate.d.ts",
+      "import": "./dist/command-gate.js"
+    },
     "./secret-redactor": {
       "types": "./dist/secret-redactor.d.ts",
       "import": "./dist/secret-redactor.js"
+    },
+    "./path-protector": {
+      "types": "./dist/path-protector.d.ts",
+      "import": "./dist/path-protector.js"
     }
   },
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
-  },
-  "dependencies": {
-    "cordis": "^4.0.0-rc.12"
   },
   "devDependencies": {
     "@types/node": "^22.13.9",

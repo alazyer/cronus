@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { Context } from 'cordis'
 import {
-  CronusGuardService,
+  CronusGuard,
+  auditTurn,
   SecretRedactor,
   maskSecret,
   PathProtector,
@@ -99,6 +99,107 @@ describe('SecretRedactor', () => {
     expect(res.redactedCount).toBe(7)
     expect(redactor.containsSecrets(res.text)).toBe(false)
   })
+
+  it('redacts unquoted .env/YAML/export secrets, JSON key-values, JSON Bearer, HTTP Basic Auth, DB URIs, truncated PEMs, and escaped-quote secrets idempotently', () => {
+    const raw = [
+      'DB_PASSWORD=super_secret_123',
+      'export API_TOKEN=my_exported_secret_99',
+      'password: my-yaml-secret-val # inline comment',
+      '{"password": "my-json-secret", "apiKey": "key_1234567890"}',
+      '{"Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"}',
+      'Authorization: Basic dXNlcjpwYXNzd29yZA==',
+      '{"Authorization": "Basic YWRtaW46c2VjcmV0"}',
+      'postgres://admin:s3cr3tPass@db.example.com:5432/prod',
+      'mongodb+srv://app:supersecret@cluster0.mongodb.net/db',
+      'redis://:myredispass@redis.internal:6379/0',
+      'password="my\\"secret123"',
+      "password='it\\'s_a_secret'",
+      '{"password": "my\\"json\\"secret"}'
+    ].join('\n')
+
+    const res = redactor.redact(raw)
+    expect(res.text).toContain('DB_PASSWORD=[REDACTED_GENERIC_PASSWORD]')
+    expect(res.text).toContain('export API_TOKEN=[REDACTED_GENERIC_PASSWORD]')
+    expect(res.text).toContain('password: [REDACTED_GENERIC_PASSWORD] # inline comment')
+    expect(res.text).toContain('"password": "[REDACTED_GENERIC_PASSWORD]"')
+    expect(res.text).toContain('"apiKey": "[REDACTED_GENERIC_PASSWORD]"')
+    expect(res.text).toContain('"Authorization": "Bearer [REDACTED_BEARER_TOKEN]"')
+    expect(res.text).toContain('Authorization: Basic [REDACTED_BASIC_AUTH]')
+    expect(res.text).toContain('"Authorization": "Basic [REDACTED_BASIC_AUTH]"')
+    expect(res.text).toContain('postgres://admin:[REDACTED_DATABASE_URI]@db.example.com:5432/prod')
+    expect(res.text).toContain('mongodb+srv://app:[REDACTED_DATABASE_URI]@cluster0.mongodb.net/db')
+    expect(res.text).toContain('redis://:[REDACTED_DATABASE_URI]@redis.internal:6379/0')
+    expect(res.text).toContain('password="[REDACTED_GENERIC_PASSWORD]"')
+    expect(res.text).toContain("password='[REDACTED_GENERIC_PASSWORD]'")
+    for (const leaked of [
+      'super_secret_123',
+      'my_exported_secret_99',
+      'my-yaml-secret-val',
+      'my-json-secret',
+      'key_1234567890',
+      'eyJhbGciOi',
+      'dXNlcjpwYXNzd29yZA==',
+      'YWRtaW46c2VjcmV0',
+      's3cr3tPass',
+      'supersecret',
+      'myredispass',
+      'secret123',
+      's_a_secret',
+      'json\\"secret'
+    ]) {
+      expect(res.text).not.toContain(leaked)
+    }
+    expect(redactor.containsSecrets(res.text)).toBe(false)
+    expect(redactor.redact(res.text).redactedCount).toBe(0)
+
+    // Truncated PEM blocks (multi-line, bare header, and inline JSON)
+    const truncMulti = redactor.redact('Key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7p\nABCD1234\n\nsafe tail')
+    expect(truncMulti.text).toBe('Key:\n[REDACTED_PRIVATE_KEY_BLOCK]\n\nsafe tail')
+    expect(truncMulti.text).not.toContain('MIIEow')
+    expect(redactor.containsSecrets(truncMulti.text)).toBe(false)
+
+    const truncBare = redactor.redact('-----BEGIN PRIVATE KEY-----')
+    expect(truncBare.text).toBe('[REDACTED_PRIVATE_KEY_BLOCK]')
+    expect(redactor.containsSecrets(truncBare.text)).toBe(false)
+
+    const truncJson = redactor.redact('{"key": "-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1r"}')
+    expect(truncJson.text).toBe('{"key": "[REDACTED_PRIVATE_KEY_BLOCK]"}')
+    expect(redactor.containsSecrets(truncJson.text)).toBe(false)
+
+    // Non-secrets stay untouched
+    for (const benign of [
+      '{"password": null}',
+      'password: false',
+      'export API_KEY=$OTHER_KEY',
+      'const password = getPass()',
+      'postgres://localhost:5432/db',
+      'postgres://user@localhost/db'
+    ]) {
+      expect(redactor.redact(benign).redactedCount, benign).toBe(0)
+      expect(redactor.containsSecrets(benign), benign).toBe(false)
+    }
+  })
+
+  it('redacts the secret capture group rather than a trailing delimiter for multi-group custom patterns', () => {
+    const custom = new SecretRedactor([
+      { name: 'DELIM_TOK', pattern: /my_tok=([A-Za-z0-9]{8,})(\s|$)/g },
+      { name: 'SEMI_KEY', pattern: /(custom_ref)=([A-Za-z0-9]{6,})(;|$)/g }
+    ])
+    const res = custom.redact('my_tok=abcdef1234 next custom_ref=xyz987654; done')
+    expect(res.text).toBe('my_tok=[REDACTED_DELIM_TOK] next custom_ref=[REDACTED_SEMI_KEY]; done')
+    expect(res.text).not.toContain('abcdef1234')
+    expect(res.text).not.toContain('xyz987654')
+    expect(res.redactedCount).toBe(2)
+  })
+
+  it('clamps maskSecret visibleChars <= 0 so zero plaintext characters leak', () => {
+    expect(maskSecret('supersecret', 0)).toBe('***********')
+    expect(maskSecret('supersecret', -1)).toBe('***********')
+    expect(maskSecret('supersecret', -5)).toBe('***********')
+    expect(maskSecret('supersecret', Number.NaN)).toBe('***********')
+    expect(maskSecret('', 0)).toBe('')
+    expect(maskSecret('abcdefghijkl', 2)).toBe('ab********kl')
+  })
 })
 
 describe('PathProtector', () => {
@@ -131,6 +232,56 @@ describe('PathProtector', () => {
   it('throws on assertAllowed with protected path', () => {
     expect(() => protector.assertAllowed('.env.production')).toThrow(ProtectedPathViolationError)
     expect(() => protector.assertAllowed('src/index.ts')).not.toThrow()
+  })
+
+  it('protects backup/env-suffixed .env files, credentials.*, secret_token.*, .git-credentials, .ssh/id_* variants, and .p12/.jks keystores while keeping ../ parent paths non-hidden', () => {
+    for (const p of [
+      '.env~',
+      '.env.local~',
+      '.env.production.dist',
+      '.env.staging.example',
+      'apps/web/.env.prod.example',
+      'credentials.json',
+      'config/credentials.yml',
+      'secret_token.txt',
+      'config/secret_token.json',
+      '.git-credentials',
+      '/home/dev/.git-credentials',
+      '.ssh/id_rsa_work',
+      '.ssh/id_ed25519_sk',
+      '/Users/dev/.ssh/id_custom',
+      'certs/client.p12',
+      'certs/truststore.jks'
+    ]) {
+      expect(protector.isProtected(p), p).toBe(true)
+    }
+
+    for (const safe of ['.env.example', '.env.sample', '.env.template', '.env.dist', 'src/id_generator.ts']) {
+      expect(protector.isProtected(safe), safe).toBe(false)
+    }
+
+    expect(isSystemOrHiddenPath('../src/index.ts')).toBe(false)
+    expect(isSystemOrHiddenPath('../../packages/app/index.ts')).toBe(false)
+    expect(isSystemOrHiddenPath('../.env')).toBe(true)
+    expect(isSystemOrHiddenPath('../.git/config')).toBe(true)
+    expect(isSystemOrHiddenPath('../node_modules/pkg/index.js')).toBe(true)
+  })
+
+  it('evaluates custom /g and /y RegExp patterns statelessly across repeated calls', () => {
+    const globalPattern = /secret-vault/g
+    const stickyPattern = /vault/y
+    globalPattern.lastIndex = 5
+    const customProtector = new PathProtector([globalPattern, stickyPattern])
+
+    for (let i = 0; i < 4; i++) {
+      expect(customProtector.isProtected('ops/secret-vault/data.json')).toBe(true)
+      expect(customProtector.isProtected('ops/secret-vault/data.json')).toBe(true)
+      expect(customProtector.isProtected('vault/data.json')).toBe(true)
+      expect(customProtector.isProtected('vault/data.json')).toBe(true)
+      expect(customProtector.isProtected('dir/vault/data.json')).toBe(false)
+    }
+    expect(globalPattern.lastIndex).toBe(5)
+    expect(stickyPattern.lastIndex).toBe(0)
   })
 })
 
@@ -186,17 +337,115 @@ describe('CommandGate', () => {
     expect(() => gate.assertSafe('git reset --hard')).toThrow(DestructiveCommandError)
     expect(() => gate.assertSafe('pnpm test')).not.toThrow()
   })
+
+  it('normalizes POSIX shell line continuations before evaluating rules', () => {
+    for (const multiline of [
+      'rm -rf \\\n /',
+      'rm -r\\\nf /etc',
+      'git \\\nreset --hard',
+      'git push --for\\\nce origin main',
+      'dd of=\\\n/dev/sda bs=1M',
+      'chmod 777 \\\r\n /',
+      'gi\\\nt push -f origin main'
+    ]) {
+      expect(gate.check(multiline).allowed, multiline).toBe(false)
+    }
+    expect(isGitCommand('gi\\\nt status')).toBe(true)
+    expect(isGitCommand('git \\\nstatus')).toBe(true)
+  })
+
+  it('blocks combined force-push flags, remote ref deletions, command substitutions before destructive flags, clean.requireForce=false, quoted dd, setuid chmod, destructive system subpaths, and TRUNCATE/DROP SCHEMA without false-positiving on inert echo', () => {
+    for (const dangerous of [
+      // combined short force-push flags
+      'git push -fu origin main',
+      'git push -uf origin main',
+      'git push origin main -fu',
+      // remote ref deletions
+      'git push origin :main',
+      'git push origin ":refs/heads/main"',
+      'git push --delete origin main',
+      'git push origin -d main',
+      'git push --mirror origin',
+      // command substitutions preceding destructive flags
+      'git push origin $(git branch --show-current) --force',
+      'git reset $(git rev-parse HEAD~1) --hard',
+      'git push origin `git rev-parse --abbrev-ref HEAD` -f',
+      'rm $(echo -n) -rf /',
+      'git clean $(echo -n) -fd',
+      // git -c clean.requireForce=false
+      'git -c clean.requireForce=false clean -d',
+      'git -c "clean.requireForce=false" clean -dx',
+      'git -C /repo -c clean.requireForce=0 clean -d',
+      // quoted dd of="/dev/..."
+      'dd if=/dev/zero of="/dev/sda" bs=1M',
+      "dd if=/dev/zero of='/dev/disk0'",
+      'dd "of=/dev/nvme0n1" bs=4M',
+      // special-bit / setuid chmod
+      'chmod 4777 /',
+      'chmod -R 2777 /etc',
+      'chmod 4755 /usr/bin/sudo',
+      'chmod u+s /bin/sh',
+      // destructive system / home sensitive subpaths
+      'rm -rf /etc/ssh',
+      'rm -rf ~/.ssh',
+      'rm -rf ~/.ssh/id_rsa',
+      'rm -rf "$HOME/.ssh"',
+      'rm -rf /usr/bin',
+      'rm -rf /var/lib/mysql',
+      // TRUNCATE <table> and DROP SCHEMA (including piped echo to SQL client)
+      'psql -c "TRUNCATE users;"',
+      'psql -c "TRUNCATE public.orders CASCADE;"',
+      'psql -c "DROP SCHEMA public CASCADE;"',
+      'echo "DROP TABLE users" | psql',
+      'echo ok && psql -c "TRUNCATE users;"'
+    ]) {
+      expect(gate.check(dangerous).allowed, dangerous).toBe(false)
+    }
+
+    for (const safe of [
+      'echo "DROP TABLE users"',
+      "echo 'TRUNCATE users'",
+      'echo "DROP SCHEMA public CASCADE;"',
+      'echo "SELECT 1; DROP TABLE users;"',
+      'echo "DROP TABLE users" && echo done',
+      'truncate -s 0 app.log',
+      'dd if=/dev/zero of="/dev/null" bs=1M count=1',
+      'echo $(git push --dry-run) --force',
+      'chmod 755 ./bin/cli.js',
+      'chmod 4755 ./dist/helper',
+      'rm -rf /var/folders/kn/temp-dir',
+      'rm -rf /Users/dev/project/dist',
+      'git push https://github.com/org/repo.git main',
+      'git push git@github.com:org/repo.git main',
+      'git push --follow-tags origin main'
+    ]) {
+      expect(gate.check(safe).allowed, safe).toBe(true)
+    }
+  })
+
+  it('evaluates custom /g and /y RegExp rules statelessly across repeated calls', () => {
+    const globalRule = { name: 'CUSTOM_G', pattern: /\bdanger-cmd\b/g, reason: 'custom global block' }
+    const stickyRule = { name: 'CUSTOM_Y', pattern: /sticky-cmd\b/y, reason: 'custom sticky block' }
+    globalRule.pattern.lastIndex = 4
+    const customGate = new CommandGate([globalRule, stickyRule])
+
+    for (let i = 0; i < 4; i++) {
+      expect(customGate.check('run danger-cmd now').allowed).toBe(false)
+      expect(customGate.check('run danger-cmd now').allowed).toBe(false)
+      expect(customGate.check('sticky-cmd --now').allowed).toBe(false)
+      expect(customGate.check('sticky-cmd --now').allowed).toBe(false)
+      expect(customGate.check('prefix sticky-cmd --now').allowed).toBe(true)
+    }
+    expect(globalRule.pattern.lastIndex).toBe(4)
+    expect(stickyRule.pattern.lastIndex).toBe(0)
+  })
 })
 
-describe('CronusGuardService in Cordis Context', () => {
-  it('registers and provides guard service through Cordis', async () => {
-    const ctx = new Context()
-    await ctx.plugin(CronusGuardService)
+describe('CronusGuard', () => {
+  it('audits turns, filters files, and summarizes results directly', () => {
+    const guard = new CronusGuard()
 
-    expect(ctx.guard).toBeDefined()
-
-    // Test turn audit with safe turn
-    const safeTurn = ctx.guard.auditTurn({
+    const safeTurn = guard.auditTurn({
       command: 'pnpm test',
       paths: ['src/app.ts', 'src/utils.ts'],
       content: 'function hello() { return 42; }'
@@ -204,8 +453,7 @@ describe('CronusGuardService in Cordis Context', () => {
     expect(safeTurn.safe).toBe(true)
     expect(safeTurn.issues).toHaveLength(0)
 
-    // Test turn audit with dangerous command and secret
-    const dangerousTurn = ctx.guard.auditTurn({
+    const dangerousTurn = guard.auditTurn({
       command: 'git reset --hard',
       paths: ['.env.local'],
       content: 'Export sk-proj-1234567890abcdefghijklmnop'
@@ -213,11 +461,78 @@ describe('CronusGuardService in Cordis Context', () => {
     expect(dangerousTurn.safe).toBe(false)
     expect(dangerousTurn.issues.length).toBeGreaterThanOrEqual(3)
     expect(dangerousTurn.sanitizedContent).toContain('[REDACTED_OPENAI_API_KEY]')
-    expect(ctx.guard.filterFiles(['src/a.ts', '.ENV', '.env.example'])).toEqual({
+    expect(guard.filterFiles(['src/a.ts', '.ENV', '.env.example'])).toEqual({
       allowed: ['src/a.ts', '.env.example'],
       blocked: ['.ENV']
     })
-    expect(ctx.guard.summarizeAudit(safeTurn)).toContain('SAFE')
-    expect(ctx.guard.summarizeAudit(dangerousTurn)).toContain('BLOCKED')
+    expect(guard.summarizeAudit(safeTurn)).toContain('SAFE')
+    expect(guard.summarizeAudit(dangerousTurn)).toContain('BLOCKED')
+  })
+
+  it('audits shell command inputs through both SecretRedactor and PathProtector without false positives on harmless commands', () => {
+    const guard = new CronusGuard()
+
+    for (const cmdWithProtectedPath of [
+      'cat .env',
+      'cat credentials.json',
+      'cp .env /tmp/x',
+      'node --env-file=.env.local server.js',
+      'cat <.env',
+      'cat "~/.ssh/id_rsa_prod"'
+    ]) {
+      const res = guard.auditTurn({ command: cmdWithProtectedPath })
+      expect(res.safe, cmdWithProtectedPath).toBe(false)
+      expect(res.issues.some(i => i.toLowerCase().includes('protected path')), cmdWithProtectedPath).toBe(true)
+    }
+
+    for (const cmdWithSecret of [
+      'curl -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" https://api.example.com',
+      'API_KEY=supersecret123 node app.js',
+      'psql postgres://admin:s3cr3tPass@db.example.com:5432/prod',
+      'echo sk-proj-1234567890abcdefghijklmnop'
+    ]) {
+      const res = guard.auditTurn({ command: cmdWithSecret })
+      expect(res.safe, cmdWithSecret).toBe(false)
+      expect(res.issues.some(i => i.toLowerCase().includes('secret')), cmdWithSecret).toBe(true)
+      expect(res.issues.join(' ')).not.toContain('eyJhbGciOi')
+      expect(res.issues.join(' ')).not.toContain('supersecret123')
+      expect(res.issues.join(' ')).not.toContain('s3cr3tPass')
+      expect(res.issues.join(' ')).not.toContain('sk-proj-')
+    }
+
+    for (const harmless of [
+      'npm test',
+      'pnpm --filter @cronus/guard run test',
+      'git status',
+      'cat .env.example',
+      'curl https://api.example.com/v1/credentials',
+      'git commit -m "update credentials docs"'
+    ]) {
+      const res = guard.auditTurn({ command: harmless })
+      expect(res.safe, harmless).toBe(true)
+      expect(res.issues, harmless).toHaveLength(0)
+    }
+  })
+})
+
+describe('Standalone Cordis-free CronusGuard & auditTurn', () => {
+  it('audits turns and filters files without requiring a Cordis Context', () => {
+    const guard = new CronusGuard()
+    const blocked = guard.auditTurn({
+      command: 'cat .env.local',
+      paths: ['credentials.json'],
+      content: `token=ghp_${'a1B2c3D4'.repeat(5)}`
+    })
+    expect(blocked.safe).toBe(false)
+    expect(blocked.issues.length).toBeGreaterThanOrEqual(3)
+    expect(blocked.sanitizedContent).toContain('[REDACTED_GITHUB_TOKEN]')
+    expect(guard.filterFiles(['src/index.ts', 'server.key', '.env.example'])).toEqual({
+      allowed: ['src/index.ts', '.env.example'],
+      blocked: ['server.key']
+    })
+
+    const standalone = auditTurn({ command: 'npm test', paths: ['src/index.ts'], content: 'ok' })
+    expect(standalone.safe).toBe(true)
+    expect(standalone.issues).toHaveLength(0)
   })
 })
