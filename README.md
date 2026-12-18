@@ -59,7 +59,7 @@ Pi/DSH, blocked from the model via `onUserPromptSubmitted`. See the
 | Pi | Coding agent `1.5.1`, TypeBox `1.3.27` | Project `.pi/extensions/cronus.js`, or explicit user agent directory |
 | DSH | Local `0.1.0-rc.5`, source snapshot recorded in compatibility docs | Explicit existing named native profile; owned profile patch or explicit overlay |
 | OpenCode | CLI `1.19.3` or `2.5.1` | Project `.opencode/plugins/cronus.js`, or explicit user config directory |
-| Copilot CLI | `1.0.106`, Agent Plugins 1.0 + `@github/copilot-sdk` | Copilot plugin manager (user scope); SDK extension shipped inside plugin |
+| Copilot CLI | `1.0.106`, Agent Plugins 1.0 (`mcp.json` + `com.github.copilot/hooks/hooks.json`) | Copilot plugin manager (user scope); pure plugin with bundled stdio MCP server + command hooks (no `--experimental`) |
 
 Real keyless native flows exercise scoped edits, shell denial, actual checks
 and L1 completion. This is not a remote-model/autonomous-delivery certification.

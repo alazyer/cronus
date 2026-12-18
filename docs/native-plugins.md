@@ -455,30 +455,32 @@ All `/cronus` recovery/review/check-approval instructions here mean equivalent
 The native control API and clients capable of replying to permissions are
 trusted host authority, not an OS-level proof of who clicked.
 
-**Copilot CLI controls:** `/cronus ...` is intercepted by `onUserPromptSubmitted`
-before the model, extension autodiscovery, or persistence ever see it; the
-hook always returns `{decision:"block"}`, so the literal prompt text never
-reaches the model and the human's typed command is the only trust boundary,
-the same guarantee Pi provides. Because Copilot's permission pipeline never
-delivers a terminal tool-call event for a `"denied"` result (unlike Pi/OpenCode,
-whose hosts still fire one when blocked), the adapter settles the activation
-guard probe's expected denial synchronously inside `onPreToolUse` itself rather
-than waiting for a result that will never arrive. Ending a Copilot session
-(`onSessionEnd`) releases that session's ownership the same way Pi's
-`session_shutdown` and OpenCode's `session.deleted` do.
+**Copilot CLI controls:** `/cronus ...` commands are executed in `userPromptSubmitted`
+and their model-facing prompt is replaced in `userPromptTransformed` via
+`modifiedTransformedPrompt` with the authoritative Cronus state or error (also
+handling Copilot CLI's `<skill-context name="cronus">` expansion when the
+`cronus` skill matches `/cronus`, while leaving natural-language skill prompts
+untouched). Command hooks (`userPromptSubmitted`, `userPromptTransformed`,
+`preToolUse`, `postToolUse`, `postToolUseFailure`, `sessionEnd`) route over an
+authenticated loopback IPC bridge (`127.0.0.1` + 256-bit bearer token in
+`$COPILOT_PLUGIN_DATA/bridges/host-<ppid>.json`) to the plugin's long-lived
+stdio MCP server (`server/index.mjs`) so all MCP tools and hooks share one
+`NativeSession` and writer lock per Copilot CLI host process. Because Copilot
+never delivers a terminal hook event for a denied `preToolUse` call, the
+adapter settles the activation guard probe's expected denial synchronously
+inside `preToolUse`. Ending a session (`sessionEnd`) releases ownership.
 
-**Copilot CLI plugin package:** `packages/cronus-copilot/plugin` uses Agent Plugins 1.0. Portable skills live
-under `skills/`; Copilot-only agents and the SDK extension live under
-`com.github.copilot/`. `cronus plugin install copilot` delegates this package
-to Copilot's own plugin manager; direct use is also available with
+**Copilot CLI plugin package:** `packages/cronus-copilot/plugin` is a pure
+Agent Plugins 1.0 plugin (no Copilot extension and no `--experimental` flag):
+portable `mcp.json` + `skills/` at the plugin root, bundled `server/index.mjs`,
+and Copilot-only `com.github.copilot/agents/` and `com.github.copilot/hooks/hooks.json`.
+`cronus plugin install copilot` delegates this package to Copilot's plugin
+manager; direct use is also available with
 `copilot plugin install alazyer/cronus:packages/cronus-copilot/plugin`.
-Copilot CLI extensions are experimental; enable them with `--experimental`
-or `/experimental on`.
 
-Before switching from an older direct extension install, remove its
-`.github/extensions/cronus/extension.mjs` or user-scoped counterpart. Loading
-both the old extension and plugin registers identical tool names and causes a
-connection clash.
+Before switching from an older extension-based install, remove any leftover
+`.github/extensions/cronus/extension.mjs` or user-scoped extension directory so
+both the old extension and the plugin MCP server do not register duplicate tools.
 
 If check scripts/configuration change, inspect those changes and run
 `/cronus approve-checks <revision>`, then request fresh verification. In an
@@ -703,9 +705,10 @@ and native dispatcher, with synthetic assistant messages rather than a model.
 DSH needs the inspected built rc.5 checkout. The original OpenCode smoke needs
 CLI `1.19.3` and the isolated probe dependency bootstrap; the v2 smoke needs
 CLI `2.5.1`. Copilot CLI has no scriptable way to reply
-to an interactive host permission prompt headlessly, so its evidence drives
-`createCronusExtension`'s hooks/tools directly with real shell execution and a
-fake session event emitter instead of a live `copilot` process:
+to an interactive host permission prompt headlessly, so its automated suite
+drives `createCronusPlugin`'s MCP JSON-RPC handler, command hooks, and
+authenticated loopback IPC bridge directly with real shell execution, alongside
+live `--plugin-dir` checks against `copilot 1.0.106`:
 
 ```sh
 rtk proxy pnpm run build

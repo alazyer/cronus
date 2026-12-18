@@ -41,7 +41,7 @@ to its plugin manager and never points back into this source workspace.
 | `cronus-pi-0.2.4.tgz` | Pi `pi.extensions` manifest; bundled `dist/index.js` | Pi coding agent `1.5.1`, Node `>=22.19.0` |
 | `cronus-dsh-0.2.4.tgz` | DSH `dsh.bundle.patch` manifest and `cordis.patch.yml` | Local DSH rc.5 snapshot; Node `^22.19.0 || >=24.0.0` |
 | `cronus-opencode-0.2.4.tgz` | Default factory in `dist/index.js`; default `{ id, setup }` plugin in `dist/v2.js` | OpenCode `1.19.3` or `2.5.1`; host-provided runtime |
-| `cronus-copilot-0.2.4.tgz` | Agent Plugins 1.0 bundle (`skills/`, `com.github.copilot/agents/`, `com.github.copilot/extensions/`); bundled `dist/index.js` factory | Copilot CLI `1.0.106`, Node `>=20` |
+| `cronus-copilot-0.2.4.tgz` | Agent Plugins 1.0 bundle (`mcp.json`, `skills/`, `com.github.copilot/agents/`, `com.github.copilot/hooks/hooks.json`, `server/index.mjs`) | Copilot CLI `1.0.106`, Node `>=20` |
 
 These packages contain no second harness runtime or model client. Host SDK
 types are development dependencies; schema helpers and the governance kernel

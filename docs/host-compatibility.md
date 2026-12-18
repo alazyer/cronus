@@ -11,7 +11,7 @@ Subsequent checks use the emitted self-contained Cronus adapters:
 | DSH local rc.5 | CLI-owned native named-profile install, unchanged YAML through `loadProfile`/composition/Loader, commands, denied activation guard, real Git inventory, guarded TypeScript edit, actual bash, L1/L2 human-review completion and owned uninstall | Minimal agent/session fixture; no full model/approval UI turn; rc.5 publishing gap remains |
 | OpenCode `1.19.3` | Emitted `.js` autodiscovery; real tool loop with denied activation guard, actual Git inventory, TypeScript edit, denied shell, actual bash and L1/L2 completion; two/five matching native allow-once receipts; native inventory permission-denial negative case | Fourteen/seventeen localhost scripted-provider requests for L1/L2; permission API replies, not real-human UI clicks; no remote LLM |
 | OpenCode `2.5.1` | Packaged `/server` plugin in a real CLI tool loop; L1/L2 completion, guard and inventory probes, shell checks, manual-once controls, permission denial and session recovery; CLI-installed project plugin autodiscovery | Local workspace and scripted localhost provider; permission API replies, not real-human UI clicks; Code Mode is blocked during managed runs |
-| Copilot CLI `1.0.106` | Direct extension-surface tests against the emitted `extension.mjs` factory: tool registration, `/cronus` prompt interception via `onUserPromptSubmitted`, denied/claimed activation guard and inventory probes, scoped edit, real child-process bash verification check, denied/failed shell paths through `onPreToolUse`/`onPostToolUseFailure`, full L1 completion and `onSessionEnd` ownership release | No live `copilot` CLI process or interactive permission UI; `tool.execution_complete` correlation is driven by a fake session event emitter, not the real SDK transport; `cronus_knowledge` accept/deprecate not separately exercised |
+| Copilot CLI `1.0.106` | Pure Agent Plugins 1.0 plugin (`mcp.json` + `com.github.copilot/hooks/hooks.json` + bundled `server/index.mjs`, no extension / no `--experimental`): MCP JSON-RPC tool registration, `/cronus` prompt interception via `userPromptSubmitted` + `userPromptTransformed` (raw & skill-expanded envelopes), authenticated `127.0.0.1` IPC bridge, denied/claimed activation guard and inventory probes, scoped edit, real child-process bash verification with Copilot exit-code output parsing, full L1 completion, `sessionEnd` ownership release, and live `--plugin-dir` hook + MCP loading in `copilot 1.0.106` | No interactive headless permission UI automation; `cronus_knowledge` accept/deprecate not separately exercised |
 
 Adapter boundary cases also cover nonzero/null exits, denial/error events,
 command/cwd mutation or missing proof, cancelled/mismatched/automatic/permanent
@@ -416,86 +416,43 @@ idle, disposal and missing terminal observations.
 
 ## Copilot adapter surface
 
-```ts
-import { joinSession } from "@github/copilot-sdk/extension";
-import type { Tool, SessionHooks } from "@github/copilot-sdk";
+`packages/cronus-copilot/plugin` ships as a pure **Agent Plugins 1.0** plugin
+with zero `@github/copilot-sdk` runtime dependency and no `--experimental` flag:
 
-const tools: Tool[] = [
-  {
-    name: "cronus_status",
-    description: "Read managed delivery status",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    skipPermission: true, // Delivery tools never prompt; governance is a hook, not a permission.
-    handler: (args, invocation) => {
-      // invocation: {sessionId, toolCallId, toolName, arguments}
-    },
-  },
-];
+- **`mcp.json`** declares a `stdio` MCP server (`node ${PLUGIN_ROOT}/server/index.mjs`)
+  serving `cronus_status`, `cronus_plan`, `cronus_implemented`, `cronus_verify`,
+  `cronus_finalize`, `cronus_cancel`, and `cronus_knowledge` over JSON-RPC 2.0
+  (supporting both NDJSON and `Content-Length` framing).
+- **`com.github.copilot/hooks/hooks.json`** registers version-1 command hooks
+  (`userPromptSubmitted`, `userPromptTransformed`, `preToolUse`, `postToolUse`,
+  `postToolUseFailure`, `sessionEnd`) using `exec node "${PLUGIN_ROOT}/server/index.mjs" --hook <event>`
+  on POSIX (`bash`) and `node "${PLUGIN_ROOT}/server/index.mjs" --hook <event>`
+  on Windows (`powershell`).
 
-const hooks: SessionHooks = {
-  onUserPromptSubmitted(input) {
-    // input: {sessionId,timestamp,workingDirectory,prompt}
-    // Return {decision:"block",reason} to consume "/cronus ..." before the model/persistence see it.
-  },
-  onPreToolUse(input) {
-    // input: {sessionId,toolCallId?,toolName,toolArgs,workingDirectory,...}
-    // Return {permissionDecision:"deny",permissionDecisionReason} to block.
-  },
-  onPostToolUseFailure(input) {
-    // Fires only for a "failure" result; "rejected"/"denied"/"timeout" never reach this hook.
-  },
-  onSessionEnd(input) {
-    // input: {sessionId,reason,finalMessage?,error?}; release ownership here.
-  },
-};
+**Single-owner loopback IPC bridge & `PLUGIN_ROOT` cwd:** Copilot CLI `1.0.106`
+spawns plugin `stdio` MCP servers with `process.cwd() === PLUGIN_ROOT` rather
+than the user's workspace directory, while hook stdin payloads carry the real
+workspace `cwd` and `sessionId`. The MCP server binds an ephemeral `127.0.0.1`
+socket protected by a 256-bit bearer token stored with `0600` permissions in
+`$COPILOT_PLUGIN_DATA/bridges/host-<ppid>.json` (plus a directory-hash fallback).
+Because POSIX `bash` hooks invoke `exec node`, the hook process inherits the
+exact Copilot CLI parent PID (`process.ppid`), so all hooks and MCP tools in a
+Copilot CLI session share one `NativeSession`, workspace `cwd`, and writer lock.
+`preToolUse` fails closed if the bridge disappears during an active managed run.
 
-const session = await joinSession({ tools, hooks });
-session.on("tool.execution_complete", (event) => {
-  // event.data: {toolCallId,success,shellExecution?:{exitCode},result?,error?}
-  // No sessionId/toolName on this event; correlate via toolCallId captured in onPreToolUse.
-});
-```
+**Human `/cronus` control & skill coexistence:** `userPromptSubmitted` executes
+human `/cronus ...` commands and `userPromptTransformed` replaces the model-facing
+prompt via `modifiedTransformedPrompt` with the authoritative Cronus state or
+error. `extractHumanCommand` recognizes both raw `/cronus ...` input and
+Copilot CLI's `<skill-context name="cronus">` expansion (strictly matching
+valid control syntax so natural-language `/cronus` skill usage stays undisturbed).
 
-`CopilotSession`, `Tool`, `SessionHooks` and related handler/input/output types
-come from the **main** `@github/copilot-sdk` entry (`import type` only, so
-esbuild strips them); only `joinSession`/`JoinSessionConfig` are exported from
-the lighter `@github/copilot-sdk/extension` subpath actually imported at
-runtime. Individual hook handler types (e.g. `PreToolUseHandler`) are not
-re-exported from the public barrel; derive them with
-`NonNullable<SessionHooks["onPreToolUse"]>` if needed.
-
-**Permission-denial observation gap:** unlike Pi/OpenCode, whose hosts still
-deliver a terminal tool-result event for a blocked call, Copilot's SDK
-documents that `"rejected"`, `"denied"` and `"timeout"` results never reach
-`onPostToolUseFailure`, and `onPostToolUse` only fires for successes — so a
-denied tool call produces **no further event at all**. The adapter therefore
-settles the activation guard probe's expected denial synchronously inside
-`onPreToolUse`, using the denial reason text itself as the probe's recorded
-output, instead of waiting on a host event that will never arrive.
-
-**Exit-code location:** `onPostToolUse`'s result object carries no exit code;
-only the session event `tool.execution_complete` has
-`shellExecution.exitCode`. That event has no `sessionId`/`toolName`, so
-correlating it back to the authorizing `onPreToolUse` call requires capturing
-`{sessionId, command}` keyed by `toolCallId` when the command is claimed, and
-consuming it either from this event (success path) or from
-`onPostToolUseFailure` (spawn/crash path).
-
-**Human channel:** `onUserPromptSubmitted` returning `{decision:"block"}`
-refuses the prompt entirely, pre-model and pre-persistence — the direct
-analog of Pi's `registerCommand`, and unlike OpenCode, which has no verified
-human-only slash-command channel at all.
-
-**Dual-scope tool-name clash (confirmed live):** installing both project and
-user scope for the same repository forks two extension subprocesses that
-both register the identical tool set. The second to connect to the running
-Copilot process is rejected outright —
-`External tool name clash: cronus_status, cronus_plan, ... already registered
-by another connection` (`code: -32603`) — and exits with
-`disposition: startup-failure`; the CLI's extension listing shows it as
-`failed` while the first stays `running`. There is no automatic project-
-shadows-user resolution for already-forked subprocesses at this pin; the
-fix is uninstalling one scope, not reinstalling the other.
+**Permission-denial & exit-code handling:** Copilot CLI does not emit
+`postToolUse`/`postToolUseFailure` for a denied `preToolUse` call, so the
+activation guard probe's expected denial is settled synchronously inside
+`preToolUse`. For completed shell commands, Copilot CLI emits
+`<shellId: N completed with exit code M>` in `postToolUse.toolResult.textResultForLlm`,
+which `parseShellOutcome` parses alongside `resultType` and `shellExecution.exitCode`.
 
 ## Autodiscovery and reproducibility
 
@@ -504,10 +461,9 @@ fix is uninstalling one scope, not reinstalling the other.
 - OpenCode scans `.opencode/{plugin,plugins}/*.{ts,js}`.
 - **Neither autodiscovers `.mjs`** at these pins. The OpenCode probe's `.mjs`
   fixture loads through an explicit file URL, not autodiscovery.
-- Copilot CLI forks `.github/extensions/<name>/extension.mjs` (project) or
-  `<config-dir>/extensions/<name>/extension.mjs` (user) as a child process
-  that calls `joinSession`; `.mjs` is the expected entry point here, the
-  opposite of Pi/OpenCode's autodiscovery filters above.
+- Copilot CLI loads Agent Plugins 1.0 bundles via `copilot plugin install` or
+  `--plugin-dir`, reading root `plugin.json`, `mcp.json`, `skills/`, and
+  `com.github.copilot/{agents,hooks}/`.
 - Bundling an adapter into a self-contained `.js`/`.ts` module avoids editing
   existing JSONC files. Do not bundle a second host runtime.
 
