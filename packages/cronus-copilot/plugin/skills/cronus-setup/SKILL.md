@@ -1,17 +1,17 @@
 ---
 name: cronus-setup
-description: Advisory Cronus bootstrap wizard. Asks topic-by-topic questions (delivery level, verify stages, optional native policy and taste profile), drafts candidate cronus.config.json / cronus.native.json / cronus.taste.json, validates them deterministically with `cronus setup validate`, and writes files only after explicit user approval. Use when the user asks to set up, initialize or configure Cronus for a repository.
+description: Advisory Cronus bootstrap wizard. Asks topic-by-topic questions (requirements, scope, checks, criteria, and delivery mode), drafts candidate cronus.native.json, validates it deterministically with `cronus setup validate`, and writes files only after explicit user approval. Use when the user asks to set up, initialize or configure Cronus for a repository.
 ---
 
 # Cronus Setup Wizard (advisory)
 
-Guide a user through bootstrapping Cronus configuration for a repository.
+Guide a user through bootstrapping Cronus native policy configuration for a repository.
 This skill is advisory: the human owns every decision and every file.
 
 ## Guardrails
 
-- Never write `cronus.config.json`, `cronus.native.json` or `cronus.taste.json`
-  without the user's explicit approval of the exact content to be written.
+- Never write `cronus.native.json` without the user's explicit approval of the
+  exact content to be written.
 - Never issue human-only commands on the user's behalf (for example
   `/cronus start`, `/cronus approve`); never approve plans, checks or runs for
   them.
@@ -23,21 +23,18 @@ This skill is advisory: the human owns every decision and every file.
 
 ## Workflow
 
-1. **Inventory.** Check which of `cronus.config.json`, `cronus.native.json` and
-   `cronus.taste.json` already exist, then run `cronus setup validate` and
-   report the verdict verbatim.
+1. **Inventory.** Check whether `cronus.native.json` already exists, then run
+   `cronus setup validate` and report the verdict verbatim.
 2. **Ask topic by topic.** One topic per message; confirm each answer before
    moving on:
-   - Delivery autonomy level (L1–L5) and verification stages
-     (typecheck/lint/test)
-   - Evidence directory and protected paths
-   - Native managed delivery (optional): requirements file, write scope,
-     checks, and acceptance criteria
-   - Optional developer taste profile and per-stage rules
-3. **Draft.** Prepare candidate files and show their full content (or a diff)
-   before anything is written.
+   - Requirements file (`SPEC.md`), write scope, and protected paths
+   - Verification checks and check inputs
+   - Acceptance criteria mapped to check IDs
+   - Delivery mode (`gated` or `autonomous`) and optional enforcement rules
+3. **Draft.** Prepare candidate `cronus.native.json` and show its full content
+   (or a diff) before anything is written.
 4. **Validate.** Run `cronus setup validate`; iterate on its deterministic
    failures until it passes.
 5. **Write on approval only.** Ask for explicit approval of the exact content,
-   write the approved files, then re-run `cronus setup validate` and report the
+   write the approved file, then re-run `cronus setup validate` and report the
    final result.

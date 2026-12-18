@@ -1,6 +1,6 @@
 # SPEC: <Feature or Change Title>
 
-> Copy to project-root `SPEC.md` (or the path set in `cronus.native.json` `requirements`).
+> Copy to project-root `SPEC.md` (or the path set in `cronus.native.json` `policy.requirements`, or top-level `requirements` in a flat policy).
 > Cronus hashes this file as the frozen requirement baseline for a managed run. Keep it focused on observable behavior, locked contracts, testing seams, and verifiable acceptance criteria; put file-by-file implementation steps in `cronus_plan`.
 
 ## Problem
@@ -39,7 +39,7 @@ List adjacent work explicitly excluded from this run:
 
 ## Acceptance Criteria
 
-Map each criterion 1:1 to `criteria[].checkIds` in `cronus.native.json`:
+Map criteria to `policy.criteria[].checkIds` in `cronus.native.json` (1:N mapping — each criterion maps to one or more check IDs, and check IDs may be shared across criteria):
 
-- **AC1:** <Observable, falsifiable outcome verified by check `<check-id>`>.
-- **AC2:** <Observable, falsifiable outcome verified by check `<check-id>`>.
+- **AC1:** <Observable, falsifiable outcome verified by check(s) `["<check-id>"]`>.
+- **AC2:** <Observable, falsifiable outcome verified by check(s) `["<check-id-a>", "<check-id-b>"]`>.

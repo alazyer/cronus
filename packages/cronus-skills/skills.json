@@ -4,31 +4,41 @@
     {
       "id": "cronus",
       "tier": "core",
-      "description": "Cronus PRD drafting with the active host session model, plus L1-L5 delivery governance. Use for draft PRDs from briefs, SDLC delivery, quality gates, architecture diffs, or PR readiness.",
+      "description": "Cronus PRD drafting with the active host session model and native L1/L2 managed delivery governance. Use for drafting PRDs from briefs or running governed /cronus delivery workflows.",
       "provenance": {
         "origin": "packages/cronus-copilot/plugin/skills/cronus",
         "license": "Apache-2.0",
-        "vendoredAt": "2026-12-14"
-      }
-    },
-    {
-      "id": "cronus-rsi",
-      "tier": "core",
-      "description": "Engineering-grade Recursive Self-Improvement (RSI) closed-loop engine for Cronus. Triage historical failure traces, formulate defense mutations, run holdout replay, and apply/rollback self-evolution revisions.",
-      "provenance": {
-        "origin": "packages/cronus-copilot/plugin/skills/cronus-rsi",
-        "license": "Apache-2.0",
-        "vendoredAt": "2026-12-14"
+        "vendoredAt": "2026-12-18"
       }
     },
     {
       "id": "cronus-setup",
       "tier": "core",
-      "description": "Advisory Cronus bootstrap wizard. Asks topic-by-topic questions (delivery level, verify stages, optional native policy and taste profile), drafts candidate cronus.config.json / cronus.native.json / cronus.taste.json, validates them deterministically with `cronus setup validate`, and writes files only after explicit user approval. Use when the user asks to set up, initialize or configure Cronus for a repository.",
+      "description": "Advisory Cronus bootstrap wizard. Asks topic-by-topic questions (requirements, scope, checks, criteria, and delivery mode), drafts candidate cronus.native.json, validates it deterministically with `cronus setup validate`, and writes files only after explicit user approval. Use when the user asks to set up, initialize or configure Cronus for a repository.",
       "provenance": {
         "origin": "self-developed (authored locally, not vendored from a third party)",
         "license": "Apache-2.0",
         "vendoredAt": "2026-12-16"
+      }
+    },
+    {
+      "id": "blast-radius",
+      "tier": "optional",
+      "description": "Find what a change could break somewhere else before it ships, beyond the diff, and prove the one fact it's safe because of by running real code instead of writing it up. Use for 'blast radius of X', 'what could this break', or reviewing a small diff you don't trust.",
+      "provenance": {
+        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/blast-radius (adapted for host-neutral instructions)",
+        "license": "MIT",
+        "vendoredAt": "2026-12-18"
+      }
+    },
+    {
+      "id": "diagnosing-bugs",
+      "tier": "optional",
+      "description": "Diagnosis loop for hard bugs and performance regressions. Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow.",
+      "provenance": {
+        "origin": "github.com/mattpocock/skills/tree/main/skills/engineering/diagnosing-bugs",
+        "license": "MIT",
+        "vendoredAt": "2026-12-18"
       }
     },
     {
@@ -46,9 +56,9 @@
       "tier": "optional",
       "description": "Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests.",
       "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/skills/engineering/tdd",
+        "origin": "github.com/mattpocock/skills/tree/main/skills/engineering/tdd (trimmed to concise self-contained vertical-slice seam discipline)",
         "license": "MIT",
-        "vendoredAt": "2026-12-15"
+        "vendoredAt": "2026-12-18"
       }
     },
     {
@@ -56,77 +66,7 @@
       "tier": "optional",
       "description": "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\".",
       "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/skills/engineering/code-review",
-        "license": "MIT",
-        "vendoredAt": "2026-12-15"
-      }
-    },
-    {
-      "id": "handoff",
-      "tier": "optional",
-      "description": "Compact the current conversation into a handoff document for another agent to pick up.",
-      "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/skills/productivity/handoff",
-        "license": "MIT",
-        "vendoredAt": "2026-12-15"
-      }
-    },
-    {
-      "id": "wizard",
-      "tier": "optional",
-      "description": "Generate an interactive bash wizard that walks a human through steps only they can perform. Use when provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover. Don't invoke this for steps the agent can perform itself.",
-      "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/skills/engineering/wizard",
-        "license": "MIT",
-        "vendoredAt": "2026-12-15"
-      }
-    },
-    {
-      "id": "writing-for-agents",
-      "tier": "optional",
-      "description": "Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.",
-      "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/skills/productivity/writing-for-agents",
-        "license": "MIT",
-        "vendoredAt": "2026-12-15"
-      }
-    },
-    {
-      "id": "commit-it",
-      "tier": "optional",
-      "description": "Execute git commit with conventional commit message analysis, intelligent staging, and message generation. Use when user asks to commit changes, create a git commit, or mentions \"/commit\". Supports: (1) Auto-detecting type and scope from changes, (2) Generating conventional commit messages from diff, (3) Interactive commit with optional type/scope/description overrides, (4) Intelligent file staging for logical grouping, (5) Defaulting to a series of small, logical commits grouped by concern when a diff mixes concerns",
-      "provenance": {
-        "origin": "self-developed (authored locally, not vendored from a third party)",
-        "license": "MIT",
-        "vendoredAt": "2026-12-15"
-      }
-    },
-    {
-      "id": "resolving-merge-conflicts",
-      "tier": "optional",
-      "description": "Use when you need to resolve an in-progress git merge/rebase conflict.",
-      "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/docs/engineering/resolving-merge-conflicts.md (skill archived upstream in v1.3.0; vendored from pre-removal plugin version)",
-        "license": "MIT",
-        "vendoredAt": "2026-12-15"
-      }
-    },
-    {
-      "id": "reframe",
-      "tier": "optional",
-      "description": "Teach the expert words for what the operator is building, borrow words from neighboring fields that solved the same problem, then rewrite their description with them. Use for /reframe.",
-      "provenance": {
-        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/reframe",
-        "license": "MIT",
-        "vendoredAt": "2026-12-18"
-      }
-    },
-    {
-      "id": "sharpen",
-      "tier": "optional",
-      "description": "Make a task deeper, not bigger, then rewrite the prompt. Use for /sharpen.",
-      "provenance": {
-        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/sharpen",
+        "origin": "github.com/mattpocock/skills/tree/main/skills/engineering/code-review (adapted for local SPEC.md and git history without external tracker setup)",
         "license": "MIT",
         "vendoredAt": "2026-12-18"
       }

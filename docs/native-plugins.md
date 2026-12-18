@@ -113,8 +113,10 @@ See [distribution](../DISTRIBUTION.md) for packaged assets and runtime limits.
 
 Create `cronus.native.json` in a Git worktree (see
 [`templates/SPEC.md`](../templates/SPEC.md) for a lean frozen requirements
-template). Scope explicit product inputs; map each acceptance criterion to an
-intentionally selected check.
+template). Scope explicit product inputs; map each acceptance criterion to one
+or more intentionally selected checks (`criteria[].checkIds` in a flat policy,
+or `policy.criteria[].checkIds` in a `schemaVersion` envelope; check IDs may be
+shared across criteria).
 
 ```json
 {
