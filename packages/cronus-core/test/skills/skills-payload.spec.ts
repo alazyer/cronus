@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { resolveSkillsPayload } from '../../src/skills-payload.js'
+import { resolveSkillsPayload, SkillsPayloadError } from '../../src/skills-command.js'
 
 it('finds a payload at the explicit base directory', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-payload-')))
@@ -26,10 +26,18 @@ it('walks up to the workspace packages/cronus-skills fallback from a nested dire
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-it('fails closed when no payload exists above the start directory', () => {
+it('fails closed with SkillsPayloadError when no payload exists or skills is not a directory', () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-payload-')))
-  const nested = path.join(root, 'deeply/nested')
-  fs.mkdirSync(nested, { recursive: true })
-  expect(() => resolveSkillsPayload(nested)).toThrow(/No @cronus\/skills payload/)
-  fs.rmSync(root, { recursive: true, force: true })
+  try {
+    const nested = path.join(root, 'deeply/nested')
+    fs.mkdirSync(nested, { recursive: true })
+    expect(() => resolveSkillsPayload(nested)).toThrow(SkillsPayloadError)
+
+    // skills.json exists, but `skills` is a regular file rather than a directory
+    fs.writeFileSync(path.join(nested, 'skills.json'), '{"schemaVersion":1,"skills":[]}')
+    fs.writeFileSync(path.join(nested, 'skills'), 'not a directory')
+    expect(() => resolveSkillsPayload(nested)).toThrow(SkillsPayloadError)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

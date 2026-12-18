@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isRecord } from './contracts.js'
-import { KNOWLEDGE_TOOL, NATIVE_TOOLS } from './session.js'
+import { NATIVE_TOOLS } from './session.js'
 import type { HostToolAction } from './delivery.js'
 
 const SINGLE_PATH_KEYS = ['path', 'filePath', 'file_path', 'file'] as const
@@ -78,7 +78,7 @@ const PATCH_META_RE = /^\s*\*\*\*\s+(?:Begin Patch|End Patch|End of File)\s*$/
 const SUSPECT_PATCH_DIRECTIVE_RE = /^(?:\s*\*\*\*|(?:---|\+\+\+)\s+\S+|(?:rename|copy)\s+to\s+\S+)/i
 
 export function nativeToolAction(name: string, value: unknown, directory: string): HostToolAction {
-  if (name === KNOWLEDGE_TOOL.name || NATIVE_TOOLS.some(tool => tool.name === name)) return { kind: 'cronus' }
+  if (NATIVE_TOOLS.some(tool => tool.name === name)) return { kind: 'cronus' }
   const args = isRecord(value) ? value : {}
   if (name === 'bash') {
     let resolvedCwd: string | undefined

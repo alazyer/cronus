@@ -1,12 +1,68 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import type { CronusKernelContext } from './kernel.js'
+import { PathProtector } from '@cronus/guard/path-protector'
+import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { isRecord } from './native/contracts.js'
 import { productInputPath, scopedPath } from './native/storage.js'
-import { readSafeCatalog } from './safe-catalog.js'
+
+export interface SafeCatalogBytes {
+  readonly bytes: Buffer
+  readonly text: string
+  readonly sha256: string
+}
+
+/** Reads a project file with no-follow, nonblocking, bounded UTF-8 checks. */
+export function readSafeCatalog(
+  root: string,
+  filename: string,
+  limit: number,
+  fail: (message: string) => never
+): SafeCatalogBytes {
+  if (!(fs.constants.O_NOFOLLOW > 0) || !(fs.constants.O_NONBLOCK > 0)) {
+    fail('No-follow nonblocking catalog reads are unsupported on this platform')
+  }
+  let fd: number
+  try {
+    fd = fs.openSync(
+      path.join(fs.realpathSync(root), filename),
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    )
+  } catch {
+    fail(`Cannot open ${filename} as a no-follow regular file`)
+  }
+  let bytes: Buffer
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || stat.size > limit) fail(`Catalog must be a regular file of at most ${Math.floor(limit / 1024)} KiB`)
+    const buffer = Buffer.alloc(limit + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const count = fs.readSync(fd, buffer, length, buffer.length - length, null)
+      if (count === 0) break
+      length += count
+    }
+    if (length > limit) fail(`Catalog exceeds ${Math.floor(limit / 1024)} KiB`)
+    bytes = buffer.subarray(0, length)
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Catalog ')) throw error
+    fail(`Cannot read ${filename}`)
+  } finally {
+    fs.closeSync(fd)
+  }
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(bytes)) fail('Catalog must contain valid UTF-8')
+  return {
+    bytes,
+    text,
+    sha256: createHash('sha256').update(bytes).digest('hex')
+  }
+}
 
 const briefLimit = 32_000
+const sourceFileLimit = 256 * 1024
+const ignoredDirs = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cronus-evidence', '.next', '.nuxt'])
+const sourceExts = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 
 export interface PrdDraftFact {
   id: string
@@ -21,9 +77,100 @@ export interface PrdDraftContext {
   total: number
 }
 
+export interface PrdDraftGuard {
+  assertSafePath(target: string): void
+  containsSecrets(text: string): boolean
+  isProtectedPath?(target: string): boolean
+}
+
+export interface PrdDraftRepoScan {
+  routes: Array<{ method: string; path: string; file: string; line: number }>
+  types: Array<{ kind: string; name: string; file: string; line: number }>
+  components: Array<{ name: string; file: string; line: number }>
+}
+
 export interface PrdDraftServices {
-  guard: Pick<CronusKernelContext['guard'], 'assertSafePath' | 'containsSecrets'>
-  intel: Pick<CronusKernelContext['intel'], 'scanDirectory'>
+  guard?: PrdDraftGuard
+  intel?: { scanDirectory(directory: string): PrdDraftRepoScan }
+}
+
+function defaultGuard(): PrdDraftGuard {
+  const protector = new PathProtector()
+  const redactor = new SecretRedactor()
+  return {
+    assertSafePath: target => protector.assertAllowed(target),
+    containsSecrets: text => redactor.containsSecrets(text),
+    isProtectedPath: target => protector.isProtected(target)
+  }
+}
+
+function scanRepositoryFacts(directory: string, guard: PrdDraftGuard): PrdDraftRepoScan {
+  const routes: PrdDraftRepoScan['routes'] = []
+  const types: PrdDraftRepoScan['types'] = []
+  const components: PrdDraftRepoScan['components'] = []
+  const defaultProtector = guard.isProtectedPath ? undefined : new PathProtector()
+  const isProtected = (rel: string): boolean =>
+    guard.isProtectedPath ? guard.isProtectedPath(rel) : defaultProtector!.isProtected(rel)
+
+  const routeRe = /\b(?:app|router|server|fastify)\.(get|post|put|patch|delete|options|head)\s*\(\s*['"`]([^'"`\r\n]+)['"`]/i
+  const typeRe = /^(?:export\s+)?(?:declare\s+)?(interface|type|class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b/
+  const componentFnRe = /^(?:export\s+(?:default\s+)?)?function\s+([A-Z][A-Za-z0-9_]*)\s*\(/
+  const componentConstRe = /^(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>/
+
+  const walk = (current: string): void => {
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true })
+    } catch {
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      const fullPath = path.join(current, entry.name)
+      const relPath = path.relative(directory, fullPath).replaceAll(path.sep, '/')
+      if (isProtected(relPath)) continue
+      if (entry.isDirectory()) {
+        if (ignoredDirs.has(entry.name) || entry.name.startsWith('.')) continue
+        walk(fullPath)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const ext = path.extname(entry.name).toLowerCase()
+      if (!sourceExts.has(ext)) continue
+      let stat: fs.Stats
+      try {
+        stat = fs.lstatSync(fullPath)
+      } catch {
+        continue
+      }
+      if (!stat.isFile() || stat.size === 0 || stat.size > sourceFileLimit) continue
+      const content = fs.readFileSync(fullPath, 'utf8')
+      const isUiFile = ext === '.tsx' || ext === '.jsx'
+      const lines = content.split(/\r?\n/)
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!.trim()
+        const lineNumber = i + 1
+        const routeMatch = line.match(routeRe)
+        if (routeMatch) {
+          routes.push({ method: routeMatch[1]!.toUpperCase(), path: routeMatch[2]!, file: fullPath, line: lineNumber })
+        }
+        const typeMatch = line.match(typeRe)
+        if (typeMatch) {
+          types.push({ kind: typeMatch[1]!, name: typeMatch[2]!, file: fullPath, line: lineNumber })
+        }
+        if (isUiFile) {
+          const compMatch = line.match(componentFnRe) ?? line.match(componentConstRe)
+          if (compMatch) {
+            components.push({ name: compMatch[1]!, file: fullPath, line: lineNumber })
+          }
+        }
+      }
+    }
+  }
+
+  walk(directory)
+  return { routes, types, components }
 }
 
 interface DraftItem {
@@ -163,11 +310,12 @@ function renderDraft(draft: DraftPrd, facts: Map<string, PrdDraftFact>, findings
 export function preparePrdDraft(
   root: string,
   briefPath: string,
-  ctx: PrdDraftServices
+  ctx?: PrdDraftServices
 ): PrdDraftContext {
+  const guard = ctx?.guard ?? defaultGuard()
   const directory = fs.realpathSync(root)
   const input = productInputPath(directory, briefPath)
-  ctx.guard.assertSafePath(input)
+  guard.assertSafePath(input)
   const stat = fs.statSync(input)
   if (!stat.isFile() || stat.size > briefLimit || stat.size === 0) {
     throw new Error('[Cronus PRD Draft] Brief must be a non-empty file of at most 32 KB')
@@ -175,7 +323,7 @@ export function preparePrdDraft(
   const brief = readSafeCatalog(directory, path.relative(directory, input), briefLimit, message => {
     throw new Error(`[Cronus PRD Draft] Brief read failed: ${message}`)
   }).text
-  if (!brief.trim() || brief.includes('\ufffd') || ctx.guard.containsSecrets(brief)) {
+  if (!brief.trim() || brief.includes('\ufffd') || guard.containsSecrets(brief)) {
     throw new Error('[Cronus PRD Draft] Empty, invalid, or sensitive brief')
   }
   const facts = new Map<string, PrdDraftFact>()
@@ -186,7 +334,7 @@ export function preparePrdDraft(
     }
   })
 
-  const intel = ctx.intel.scanDirectory(directory)
+  const intel = ctx?.intel ? ctx.intel.scanDirectory(directory) : scanRepositoryFacts(directory, guard)
   const allRepoFacts = [
     ...intel.routes.map(route => ({ text: `${route.method} ${route.path}`, file: route.file, line: route.line })),
     ...intel.types.map(type => ({ text: `${type.kind} ${type.name}`, file: type.file, line: type.line })),
@@ -205,7 +353,7 @@ export function preparePrdDraft(
   })
 
   const entries = [...facts.values()]
-  if (ctx.guard.containsSecrets(JSON.stringify(entries))) {
+  if (guard.containsSecrets(JSON.stringify(entries))) {
     throw new Error('[Cronus PRD Draft] Sensitive grounding fact detected')
   }
   return {
@@ -220,14 +368,15 @@ export function writePrdDraft(
   root: string,
   briefPath: string,
   candidate: unknown,
-  ctx: PrdDraftServices
+  ctx?: PrdDraftServices
 ): PrdDraftResult {
+  const guard = ctx?.guard ?? defaultGuard()
   const directory = fs.realpathSync(root)
   const output = scopedPath(directory, '.cronus-evidence/prd-draft.md')
   if (fs.existsSync(output)) throw new Error('[Cronus PRD Draft] Draft already exists; move it before drafting again')
-  const context = preparePrdDraft(directory, briefPath, ctx)
+  const context = preparePrdDraft(directory, briefPath, { guard, intel: ctx?.intel })
   if (!isRecord(candidate) || candidate.contextDigest !== context.digest ||
-    ctx.guard.containsSecrets(JSON.stringify(candidate))) {
+    guard.containsSecrets(JSON.stringify(candidate))) {
     throw new Error('[Cronus PRD Draft] Invalid or stale candidate; request fresh context')
   }
   const facts = new Map(context.facts.map(fact => [fact.id, fact]))

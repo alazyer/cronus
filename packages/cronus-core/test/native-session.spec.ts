@@ -1,7 +1,14 @@
 import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import { NativeSession, formatNativeStatus, nativeTextAvailable } from '../src/native.js'
+import {
+  NativeDeliveryError,
+  NativeSession,
+  formatNativeStatus,
+  getHumanCommandHelp,
+  isDeliveryRunActive,
+  nativeTextAvailable
+} from '../src/native.js'
 import { activateSession } from './native-fixture.js'
 
 const roots: string[] = []
@@ -120,5 +127,92 @@ it('supports /cronus help and formatNativeStatus helper', () => {
 
   const aliasStatus = session.humanCommand('s')
   expect(aliasStatus.runId).toBe(started.runId)
+})
+
+it('validates human command syntax, revisions, release lifecycle, and helper utilities', () => {
+  const session = setup()
+  expect(isDeliveryRunActive(session.directory)).toBe(false)
+  expect(session.previewHumanCommand('help')).toEqual({ command: 'help' })
+  expect(() => session.humanCommand('bogus')).toThrow(NativeDeliveryError)
+
+  const started = session.humanCommand('start L2')
+  expect(isDeliveryRunActive(session.directory)).toBe(true)
+  expect(session.worktreeRoot).toBe(fs.realpathSync(session.directory))
+  expect(() => session.humanCommand('approve abc')).toThrow('exact revision')
+  expect(() => session.humanCommand('approve -1')).toThrow('exact revision')
+  expect(() => session.humanCommand('review bogus pass 1 notes')).toThrow('Use /cronus review')
+  expect(() => session.tool('cronus_plan', { expectedRevision: started.revision, content: 'x', baseline: true }))
+    .toThrow('baseline requires cronus_implemented')
+  expect(() => session.tool('cronus_status', {})).not.toThrow()
+
+  // Release clears active ownership and marks owner released
+  const released = session.humanCommand('release')
+  expect(released.runId).toBe(started.runId)
+  expect(session.active).toBe(false)
+  expect(isDeliveryRunActive(session.directory)).toBe(false)
+
+  expect(getHumanCommandHelp('APPROVE')).toContain('Approve current plan')
+  expect(getHumanCommandHelp('unknown-cmd')).toBeUndefined()
+})
+
+it('rejects non-independent-context subagent reviews and mutated shell commands in after()', () => {
+  const session = setup()
+  session.humanCommand('start L2')
+  let state = activateSession(session)
+  state = session.tool('cronus_plan', { expectedRevision: state.revision, content: 'Implement and verify AC' })
+  state = session.humanCommand(`approve ${state.revision}`)
+  state = session.tool('cronus_implemented', { expectedRevision: state.revision })
+  state = session.tool('cronus_verify', { expectedRevision: state.revision })
+
+  expect(session.before('mutated', { kind: 'shell', command: 'node --test', cwd: session.directory })).toBeUndefined()
+  const afterMutated = session.after('mutated', {
+    passed: true,
+    output: 'ok',
+    observedCommand: 'echo forged'
+  })!
+  expect(afterMutated.checks[0]?.status).toBe('failed')
+
+  // Retry check cleanly and verify review bridge provenance enforcement + human review flags
+  state = session.tool('cronus_verify', { expectedRevision: afterMutated.revision })
+  expect(session.before('clean', { kind: 'shell', command: 'node --test', cwd: session.directory })).toBeUndefined()
+  state = session.after('clean', { passed: true, output: 'ok' })!
+  const formatted = formatNativeStatus(state)
+  expect(formatted).toContain('Checks: 1/1 passed [██████████] 100%')
+  expect(formatted).toContain('Criteria: 1/1 passed')
+
+  expect(() => session.recordSubagentReviews([{
+    dimension: 'requirement',
+    passed: true,
+    notes: 'Spoofed human provenance',
+    reviewer: 'agent',
+    provenance: 'human',
+    inputDigest: state.inputDigest!
+  }], state.revision)).toThrow('independent-context')
+
+  const reviewed = session.humanCommand(
+    `review requirement pass ${state.revision} --reviewer lead-reviewer Checked AC1`
+  )
+  expect(reviewed.next.some(line => line.includes('review requirement'))).toBe(false)
+  const allReviewed = session.recordSubagentReviews([
+    {
+      dimension: 'correctness',
+      passed: true,
+      notes: 'Verified edge cases',
+      reviewer: 'subagent-correctness',
+      provenance: 'independent-context',
+      inputDigest: reviewed.inputDigest!
+    },
+    {
+      dimension: 'security',
+      passed: true,
+      notes: 'Verified boundaries',
+      reviewer: 'subagent-security',
+      provenance: 'independent-context',
+      inputDigest: reviewed.inputDigest!
+    }
+  ], reviewed.revision)
+  const finalized = session.tool('cronus_finalize', { expectedRevision: allReviewed.revision })
+  expect(finalized.success).toBe(true)
+  expect(finalized.achieved).toBe('review_completed')
 })
 

@@ -2,7 +2,14 @@ import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NativeDelivery } from '../src/native.js'
+import { NativeDelivery, NativeDeliveryError } from '../src/native.js'
+import {
+  activationReady,
+  createActivation,
+  parseActivation,
+  readInventoryOutput,
+  summarizeActivation
+} from '../src/native/activation.js'
 import { activateDelivery, inventoryOutput } from './native-fixture.js'
 
 const roots: string[] = []
@@ -237,4 +244,63 @@ it('does not fabricate an initial inventory for legacy snapshots', () => {
   expect(resumed.blocker).toContain('Legacy run')
   expect(legacy.guard({ kind: 'write', paths: ['src/value.ts'] })).toContain('activation')
   expect(legacy.cancel().outcome).toBe('cancelled')
+})
+
+it('createActivation, parseActivation, activationReady, and summarizeActivation enforce activation contract boundaries', () => {
+  const act = createActivation('digest-abc')
+  expect(activationReady(act)).toBe(false)
+  expect(activationReady(undefined)).toBe(false)
+  expect(summarizeActivation(act)).toContain('Activation[PENDING]')
+  expect(summarizeActivation(act)).toContain('human-control:observed')
+  expect(summarizeActivation(act)).toContain('activation-guard:pending')
+  expect(parseActivation(act)).toEqual(act)
+
+  // Tampered probe command, bad nonce, duplicate/missing capabilities fail closed
+  expect(() => parseActivation({ ...act, nonce: 'not-a-uuid' })).toThrow(NativeDeliveryError)
+  expect(() => parseActivation({
+    ...act,
+    probes: [{ ...act.probes[0]!, command: 'echo tampered' }, act.probes[1]!]
+  })).toThrow('command changed')
+  expect(() => parseActivation({
+    ...act,
+    capabilities: act.capabilities.slice(0, 3)
+  })).toThrow('Missing or duplicate')
+  expect(() => parseActivation({
+    ...act,
+    probes: [{ ...act.probes[0]!, status: 'bogus' }, act.probes[1]!]
+  })).toThrow('Invalid activation probe status')
+})
+
+it('readInventoryOutput parses porcelain-z renames/copies and rejects malformed frames', () => {
+  const nonce = '11111111-1111-4111-8111-111111111111'
+  const root = '/work/repo'
+  const valid = `noise\nCRONUS_ACTIVATION_V1:${nonce} ` + JSON.stringify({
+    root,
+    capturedAt: '2026-11-11T04:00:00.000Z',
+    status: ' M src/a.ts\0R  src/new.ts\0src/old.ts\0C  src/copy.ts\0src/orig.ts\0?? untracked.txt\0'
+  })
+  const parsed = readInventoryOutput(valid, nonce, root)
+  expect(parsed.capturedAt).toBe('2026-11-11T04:00:00.000Z')
+  expect(parsed.entries).toEqual([
+    { status: ' M', path: 'src/a.ts' },
+    { status: 'R ', path: 'src/new.ts', originalPath: 'src/old.ts' },
+    { status: 'C ', path: 'src/copy.ts', originalPath: 'src/orig.ts' },
+    { status: '??', path: 'untracked.txt' }
+  ])
+
+  // Rejects duplicate frames, invalid JSON, bad timestamp, traversal, and missing NUL terminator
+  expect(() => readInventoryOutput(`${valid}\n${valid}`, nonce, root)).toThrow('Missing, duplicate')
+  expect(() => readInventoryOutput(`CRONUS_ACTIVATION_V1:${nonce} {bad`, nonce, root)).toThrow('complete JSON')
+  expect(() => readInventoryOutput(
+    `CRONUS_ACTIVATION_V1:${nonce} ` + JSON.stringify({ root, capturedAt: 'not-a-date', status: '' }),
+    nonce, root
+  )).toThrow('invalid')
+  expect(() => readInventoryOutput(
+    `CRONUS_ACTIVATION_V1:${nonce} ` + JSON.stringify({ root, capturedAt: '2026-11-11T04:00:00.000Z', status: '?? /abs/path\0' }),
+    nonce, root
+  )).toThrow('non-relative')
+  expect(() => readInventoryOutput(
+    `CRONUS_ACTIVATION_V1:${nonce} ` + JSON.stringify({ root, capturedAt: '2026-11-11T04:00:00.000Z', status: '?? no-nul' }),
+    nonce, root
+  )).toThrow('truncated')
 })

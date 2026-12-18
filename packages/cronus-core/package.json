@@ -1,7 +1,7 @@
 {
   "name": "@cronus/core",
   "version": "0.4.0",
-  "description": "Cronus SDLC Harness Core: Cordis micro-kernel orchestrator & CLI",
+  "description": "Cronus native-first delivery governance kernel & CLI",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -25,12 +25,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@cronus/evidence": "workspace:*",
-    "@cronus/guard": "workspace:*",
-    "@cronus/llm": "workspace:*",
-    "@cronus/repo-intel": "workspace:*",
-    "@cronus/self-verifier": "workspace:*",
-    "cordis": "^4.0.0-rc.12"
+    "@cronus/guard": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.13.9",

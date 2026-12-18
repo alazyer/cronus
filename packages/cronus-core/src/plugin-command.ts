@@ -1,34 +1,193 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import childProcess from 'node:child_process'
-import { canonicalWorktree, readJSON } from './native/storage.js'
-import { isRecord, NativeDeliveryError } from './native/contracts.js'
-import { installPluginFiles, uninstallPluginFiles } from './plugin-installation.js'
-import type { PluginFile } from './plugin-installation.js'
+import { atomicJSON, canonicalWorktree, digest, fileDigest, readJSON } from './native/storage.js'
+import { isRecord, NativeDeliveryError, requireString } from './native/contracts.js'
 
-type Host = 'pi' | 'dsh' | 'opencode' | 'copilot'
-type Scope = 'project' | 'user' | 'profile'
+export interface PluginFile {
+  path: string
+  content: string
+}
+
+interface InstallationRecord {
+  schemaVersion: 1
+  files: { path: string; digest: string }[]
+}
+
+export interface InstallationPreview {
+  action: 'install' | 'uninstall'
+  apply: boolean
+  files: string[]
+  changed: boolean
+}
+
+function readRecord(filename: string): InstallationRecord | undefined {
+  if (!fs.existsSync(filename)) return undefined
+  const data = readJSON(filename)
+  if (!isRecord(data) || data.schemaVersion !== 1 || !Array.isArray(data.files)) {
+    throw new NativeDeliveryError('INVALID_INSTALLATION', 'Unsupported installation record')
+  }
+  return {
+    schemaVersion: 1,
+    files: data.files.map((file: unknown) => {
+      if (!isRecord(file)) throw new NativeDeliveryError('INVALID_INSTALLATION', 'Invalid installed file')
+      return { path: requireString(file.path, 'file.path'), digest: requireString(file.digest, 'file.digest') }
+    })
+  }
+}
+
+function noSymlink(filename: string): void {
+  let current = path.resolve(filename)
+  while (true) {
+    let stat: fs.Stats | undefined
+    try { stat = fs.lstatSync(current) } catch (error) {
+      if (!isRecord(error) || error.code !== 'ENOENT') throw error
+    }
+    if (stat?.isSymbolicLink()) {
+      throw new NativeDeliveryError('INSTALL_CONFLICT', `Refusing symlinked installation target: ${filename}`)
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return
+    current = parent
+  }
+}
+
+function assertOwned(files: InstallationRecord['files']): void {
+  for (const file of files) {
+    noSymlink(file.path)
+    if (!fs.existsSync(file.path) || fileDigest(file.path) !== file.digest) {
+      throw new NativeDeliveryError('INSTALL_CONFLICT', `Installed file changed or disappeared: ${file.path}; preserve user changes and resolve manually`)
+    }
+  }
+}
+
+function lock(filename: string): () => void {
+  fs.mkdirSync(path.dirname(filename), { recursive: true })
+  try {
+    fs.mkdirSync(filename)
+  } catch (error) {
+    if (isRecord(error) && error.code === 'EEXIST') throw new NativeDeliveryError('INSTALL_CONFLICT', 'Another installation is active or needs recovery')
+    throw error
+  }
+  return () => fs.rmdirSync(filename)
+}
+
+export function installPluginFiles(
+  files: PluginFile[], recordPath: string, apply = false
+): InstallationPreview {
+  noSymlink(recordPath)
+  const normalized = files.map(file => ({ path: path.resolve(file.path), content: file.content }))
+  if (normalized.length === 0 || new Set(normalized.map(f => f.path)).size !== normalized.length) {
+    throw new NativeDeliveryError('INVALID_INSTALLATION', 'Installation requires unique explicit files')
+  }
+  const inspect = (): { previous: InstallationRecord | undefined; changed: boolean } => {
+    const previous = readRecord(recordPath)
+    if (previous) {
+      if (previous.files.length !== normalized.length || previous.files.some(f => !normalized.some(n => n.path === f.path))) {
+        throw new NativeDeliveryError('INSTALL_CONFLICT', 'Installation layout changed; uninstall the previous layout first')
+      }
+      assertOwned(previous.files)
+    }
+    for (const file of normalized) {
+      noSymlink(file.path)
+      if (!previous && fs.existsSync(file.path)) {
+        throw new NativeDeliveryError('INSTALL_CONFLICT', `Target already exists and is not owned by Cronus: ${file.path}`)
+      }
+    }
+    return {
+      previous,
+      changed: !previous || normalized.some(f => previous.files.find(p => p.path === f.path)?.digest !== digest(f.content))
+    }
+  }
+  const inspected = inspect()
+  const preview: InstallationPreview = { action: 'install', apply, files: normalized.map(f => f.path), changed: inspected.changed }
+  if (!apply || !inspected.changed) return preview
+  const unlock = lock(`${recordPath}.lock`)
+  const backups = new Map<string, string>()
+  const created: string[] = []
+  const temps: string[] = []
+  try {
+    const current = inspect()
+    if (!current.changed) return { ...preview, changed: false }
+    for (const file of normalized) {
+      if (fs.existsSync(file.path)) backups.set(file.path, fs.readFileSync(file.path, 'utf8'))
+      else created.push(file.path)
+      fs.mkdirSync(path.dirname(file.path), { recursive: true })
+      const temp = `${file.path}.cronus-install.tmp`
+      fs.writeFileSync(temp, file.content, { flag: 'wx', mode: 0o600 })
+      temps.push(temp)
+      fs.renameSync(temp, file.path)
+    }
+    atomicJSON(recordPath, {
+      schemaVersion: 1, files: normalized.map(file => ({ path: file.path, digest: digest(file.content) }))
+    })
+    return preview
+  } catch (error) {
+    for (const temp of temps) if (fs.existsSync(temp)) fs.unlinkSync(temp)
+    for (const file of normalized) {
+      if (!fs.existsSync(file.path) || fileDigest(file.path) !== digest(file.content)) continue
+      const backup = backups.get(file.path)
+      if (backup !== undefined) fs.writeFileSync(file.path, backup)
+      else if (created.includes(file.path)) fs.unlinkSync(file.path)
+    }
+    throw error
+  } finally {
+    unlock()
+  }
+}
+
+export function uninstallPluginFiles(recordPath: string, expectedFiles: string[], apply = false): InstallationPreview {
+  noSymlink(recordPath)
+  const record = readRecord(recordPath)
+  if (!record) return { action: 'uninstall', apply, files: [], changed: false }
+  const expected = expectedFiles.map(filename => path.resolve(filename))
+  if (record.files.length !== expected.length || record.files.some(file => !expected.includes(file.path))) {
+    throw new NativeDeliveryError('INSTALL_CONFLICT', 'Recorded file layout does not match the selected host installation')
+  }
+  assertOwned(record.files)
+  const preview: InstallationPreview = { action: 'uninstall', apply, files: record.files.map(f => f.path), changed: true }
+  if (!apply) return preview
+  const unlock = lock(`${recordPath}.lock`)
+  const removed: { path: string; content: string }[] = []
+  try {
+    const current = readRecord(recordPath)
+    if (!current) throw new NativeDeliveryError('INSTALL_CONFLICT', 'Installation record changed')
+    assertOwned(current.files)
+    if (JSON.stringify(current) !== JSON.stringify(record)) throw new NativeDeliveryError('INSTALL_CONFLICT', 'Installation record changed')
+    for (const file of current.files) {
+      const content = fs.readFileSync(file.path, 'utf8')
+      fs.unlinkSync(file.path)
+      removed.push({ path: file.path, content })
+    }
+    fs.unlinkSync(recordPath)
+    return preview
+  } catch (error) {
+    for (const file of removed) {
+      if (!fs.existsSync(file.path)) fs.writeFileSync(file.path, file.content, { flag: 'wx', mode: 0o600 })
+    }
+    throw error
+  } finally {
+    unlock()
+  }
+}
+
+type Host = 'pi' | 'opencode' | 'copilot'
+type Scope = 'project' | 'user'
 interface Options {
   host: Host
   scope: Scope
   apply: boolean
-  overlay: boolean
   project?: string
   configDir?: string
-  profile?: string
   hostVersion?: string
 }
 
-export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|dsh|opencode|copilot [options]
+export const PLUGIN_HELP = `cronus plugin install|uninstall|doctor pi|opencode|copilot [options]
   --project <worktree>     Pi/OpenCode project scope (default: current worktree)
   --scope user            User scope; required for Pi/OpenCode, default for Copilot
   --config-dir <directory>
                           Pi agent directory / OpenCode config directory /
-                          COPILOT_HOME override / DSH_HOME containing the
-                          selected native profile
-  --profile <name>        DSH only: explicit existing named native profile
-  --overlay               DSH only: emit an explicit --patch overlay instead
-                          of owning the profile's cordis.patch.yml
+                          COPILOT_HOME override
   --host-version <version>
                           OpenCode only: select exact available version when
                           the executable cannot be probed
@@ -40,7 +199,7 @@ No host upgrade, credentials or model loop.`
 
 const openCodeV2Version = '2.5.1'
 const versions: Record<Host, readonly string[]> = {
-  pi: ['1.5.1'], dsh: ['0.1.0-rc.5'], opencode: ['1.19.3', openCodeV2Version], copilot: ['1.0.106']
+  pi: ['1.5.1'], opencode: ['1.19.3', openCodeV2Version], copilot: ['1.0.106']
 }
 
 function invalid(message: string): never {
@@ -51,12 +210,11 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
   const action = args[0]
   if (action !== 'install' && action !== 'uninstall' && action !== 'doctor') invalid('Expected install, uninstall or doctor')
   const host = args[1]
-  if (host !== 'pi' && host !== 'dsh' && host !== 'opencode' && host !== 'copilot') invalid('Expected pi, dsh, opencode or copilot')
+  if (host !== 'pi' && host !== 'opencode' && host !== 'copilot') invalid('Expected pi, opencode or copilot')
   const options: Options = {
     host,
-    scope: host === 'dsh' ? 'profile' : host === 'copilot' ? 'user' : 'project',
-    apply: false,
-    overlay: false
+    scope: host === 'copilot' ? 'user' : 'project',
+    apply: false
   }
   const seen = new Set<string>()
   for (let i = 2; i < args.length; i++) {
@@ -64,15 +222,13 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
     if (seen.has(flag)) invalid(`Duplicate option: ${flag}`)
     seen.add(flag)
     if (flag === '--apply') { options.apply = true; continue }
-    if (flag === '--overlay') { options.overlay = true; continue }
     const value = args[++i]
     if (!value || value.startsWith('--')) invalid(`Missing value for ${flag}`)
     if (flag === '--scope') {
-      if (value !== 'project' && value !== 'user' && value !== 'profile') invalid('Unknown installation scope')
+      if (value !== 'project' && value !== 'user') invalid('Unknown installation scope')
       options.scope = value
     } else if (flag === '--project') options.project = value
     else if (flag === '--config-dir') options.configDir = value
-    else if (flag === '--profile') options.profile = value
     else if (flag === '--host-version') options.hostVersion = value
     else invalid(`Unknown option: ${flag}`)
   }
@@ -80,17 +236,11 @@ function parse(args: string[]): { action: 'install' | 'uninstall' | 'doctor'; op
   if (options.hostVersion && (host !== 'opencode' || action === 'uninstall' || !versions.opencode.includes(options.hostVersion))) {
     invalid('--host-version requires install or doctor for an exact available OpenCode version')
   }
-  if (host === 'dsh') {
-    if (options.scope !== 'profile' || options.project || !options.configDir
-      || !options.profile || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(options.profile)) {
-      invalid('DSH requires an explicit --profile <name> and --config-dir <DSH_HOME>, in profile scope')
-    }
-  } else if (host === 'copilot') {
-    if (options.scope !== 'user' || options.project || options.profile || options.overlay) {
+  if (host === 'copilot') {
+    if (options.scope !== 'user' || options.project) {
       invalid('Copilot plugins use user scope; omit --project and use --config-dir only to override COPILOT_HOME')
     }
-  } else if (options.scope === 'profile' || options.profile || options.overlay
-    || (options.scope === 'project' && options.configDir)
+  } else if ((options.scope === 'project' && options.configDir)
     || (options.scope === 'user' && (!options.configDir || options.project))) {
     invalid('Pi/OpenCode require project scope or explicit --scope user --config-dir <native-directory>')
   }
@@ -104,23 +254,6 @@ function directory(filename: string): string {
 }
 
 function layout(options: Options, cwd: string) {
-  if (options.host === 'dsh') {
-    const home = directory(path.resolve(cwd, options.configDir!))
-    const profileRoot = path.join(home, 'profiles', options.profile!)
-    const profile = directory(profileRoot)
-    if (profile !== profileRoot) invalid('Symlinked DSH profile directories are unsupported')
-    const manifest = readJSON(path.join(profile, 'package.json'))
-    if (!isRecord(manifest) || !isRecord(manifest.dsh) || !isRecord(manifest.dsh.profile)) {
-      invalid('Target is not an initialized native DSH profile; initialize it with the host first')
-    }
-    const owned = path.join(profile, '.cronus/plugins/dsh')
-    const module = path.join(owned, 'index.mjs')
-    const patch = options.overlay ? path.join(owned, 'cronus.patch.yml') : path.join(profile, 'cordis.patch.yml')
-    return {
-      module, patch, record: path.join(owned, 'installation.json'), targets: [module, patch],
-      activation: { executable: 'dsh', env: { DSH_HOME: home }, args: ['--profile', options.profile!, ...(options.overlay ? ['--patch', patch] : [])], automaticProfilePatch: !options.overlay }
-    }
-  }
   const root = options.scope === 'project'
     ? canonicalWorktree(path.resolve(cwd, options.project ?? '.'))
     : directory(path.resolve(cwd, options.configDir!))
@@ -129,7 +262,7 @@ function layout(options: Options, cwd: string) {
     : path.join(root, options.host === 'pi' ? 'extensions' : 'plugins')
   const module = path.join(pluginDir, 'cronus.js')
   return {
-    module, patch: undefined, record: path.join(root, '.cronus/plugins', options.host, 'installation.json'),
+    module, record: path.join(root, '.cronus/plugins', options.host, 'installation.json'),
     targets: [module], activation: { executable: options.host, args: [], discovery: pluginDir }
   }
 }
@@ -138,10 +271,7 @@ function payload(host: Host, target: ReturnType<typeof layout>, assetDirectories
   const asset = host === 'opencode' && hostVersion === openCodeV2Version ? 'index-v2.mjs' : 'index.mjs'
   const filename = assetDirectories.map(root => path.join(root, host, asset)).find(file => fs.existsSync(file))
   if (!filename) throw new NativeDeliveryError('MISSING_PLUGIN_ASSET', `Missing bundled ${host} asset; distribute plugins/ with the CLI or build all native packages`)
-  return [
-    { path: target.module, content: fs.readFileSync(filename, 'utf8') },
-    ...(target.patch ? [{ path: target.patch, content: `- insert:\n    - id: cronus\n      name: ${JSON.stringify(target.module)}\n` }] : [])
-  ]
+  return [{ path: target.module, content: fs.readFileSync(filename, 'utf8') }]
 }
 
 function probeVersion(host: Host, env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -149,13 +279,12 @@ function probeVersion(host: Host, env: NodeJS.ProcessEnv = process.env): string 
   const line = probe.status === 0 ? (probe.stdout.split('\n')[0] ?? '').trim() : undefined
   return line === undefined ? undefined : host === 'copilot'
     ? line.match(/^GitHub Copilot CLI (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.?$/)?.[1]
-    : line.match(/^(?:(?:pi|dsh|opencode)\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1]
+    : line.match(/^(?:(?:pi|opencode)\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1]
 }
 
 function runtimeCompatible(host: Host): boolean {
   const [major = 0, minor = 0] = process.versions.node.split('.').map(Number)
   if (host === 'pi') return major > 22 || (major === 22 && minor >= 19)
-  if (host === 'dsh') return major >= 24 || (major === 22 && minor >= 19)
   return major >= 20
 }
 

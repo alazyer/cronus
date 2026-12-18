@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { installPluginFiles, uninstallPluginFiles } from '../src/plugin-installation.js'
+import { installPluginFiles, uninstallPluginFiles } from '../src/plugin-command.js'
 
 const roots: string[] = []
 function fixture() {

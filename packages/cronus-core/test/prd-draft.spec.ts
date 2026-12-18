@@ -4,8 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { PathProtector, SecretRedactor } from '@cronus/guard'
-import { AstScanner } from '@cronus/repo-intel'
+import { PathProtector, SecretRedactor } from '@cronus/guard/guard'
 import { preparePrdDraft, writePrdDraft, type PrdDraftContext, type PrdDraftServices } from '../src/prd-draft.js'
 
 describe('Session-hosted PRD drafting', () => {
@@ -70,10 +69,9 @@ describe('Session-hosted PRD drafting', () => {
       guard: {
         assertSafePath: target => protector.assertAllowed(target),
         containsSecrets: text => redactor.containsSecrets(text)
-      },
-      intel: new AstScanner()
+      }
     }
-    context = preparePrdDraft(directory, 'brief.md', services)
+    context = preparePrdDraft(directory, 'brief.md')
   })
 
   afterEach(() => {
@@ -210,7 +208,7 @@ describe('Session-hosted PRD drafting', () => {
         }
         return snapshot
       })
-      const scan = vi.spyOn(services.intel, 'scanDirectory')
+      const scan = vi.spyOn(fs, 'readdirSync')
       expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('[Cronus PRD Draft]')
       expect(scan).not.toHaveBeenCalled()
       expect(fs.readFileSync(peer, 'utf8')).toBe('# Peer brief must not enter context\n')
@@ -232,7 +230,7 @@ describe('Session-hosted PRD drafting', () => {
       }
       return snapshot
     })
-    const scan = vi.spyOn(services.intel, 'scanDirectory')
+    const scan = vi.spyOn(fs, 'readdirSync')
     expect(() => preparePrdDraft(directory, 'brief.md', services)).toThrow('[Cronus PRD Draft]')
     expect(scan).not.toHaveBeenCalled()
     expect(fs.existsSync(output())).toBe(false)
@@ -254,5 +252,24 @@ describe('Session-hosted PRD drafting', () => {
     if (fd === undefined) throw new Error('Brief descriptor was not inspected')
     expect(() => fs.fstatSync(fd)).toThrow(/EBADF/)
     expect(fs.existsSync(output())).toBe(false)
+  })
+
+  it('grounds routes, types, and UI components natively without repo-intel while skipping protected files and node_modules', () => {
+    fs.writeFileSync(path.join(directory, 'src', 'types.ts'), 'export interface UserStats { count: number }\nexport type RoleName = string\n')
+    fs.writeFileSync(path.join(directory, 'src', 'StatsCard.tsx'), 'export function StatsCard() { return <div /> }\n')
+    fs.mkdirSync(path.join(directory, 'node_modules', 'pkg'), { recursive: true })
+    fs.writeFileSync(path.join(directory, 'node_modules', 'pkg', 'index.ts'), 'export interface IgnoredType {}\n')
+    fs.writeFileSync(path.join(directory, '.env.local'), 'export interface SecretType {}\n')
+
+    const first = preparePrdDraft(directory, 'brief.md')
+    const second = preparePrdDraft(directory, 'brief.md')
+    expect(first.digest).toBe(second.digest)
+    const texts = first.facts.map(f => f.text)
+    expect(texts).toContain('GET /api/users/stats')
+    expect(texts).toContain('interface UserStats')
+    expect(texts).toContain('type RoleName')
+    expect(texts).toContain('UI StatsCard')
+    expect(texts).not.toContain('interface IgnoredType')
+    expect(texts).not.toContain('interface SecretType')
   })
 })

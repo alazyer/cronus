@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { SkillsPayload } from '../../src/skills-payload.js'
+import type { SkillsPayload } from '../../src/skills-command.js'
 
 export interface SkillsFixture {
   root: string

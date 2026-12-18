@@ -1,8 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { PathProtector } from '@cronus/guard/path-protector'
+import { SecretRedactor } from '@cronus/guard/secret-redactor'
 import { NativeDeliveryError } from './contracts.js'
 import type { NativePolicy } from './contracts.js'
+
+const guardPathProtector = new PathProtector()
+const guardSecretRedactor = new SecretRedactor()
+
+export function isGuardProtectedPath(relativePath: string): boolean {
+  return guardPathProtector.isProtected(relativePath.replaceAll(path.sep, '/'))
+}
 
 export function validCheckDuration(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -83,7 +92,7 @@ export function inputDigest(root: string, policy: NativePolicy): string {
     const filename = scopedPath(root, relative)
     if (visited.has(filename)) return
     visited.add(filename)
-    if (protectedPaths.some(p => within(p, filename))) {
+    if (protectedPaths.some(p => within(p, filename)) || isGuardProtectedPath(path.relative(root, filename))) {
       throw new NativeDeliveryError('PROTECTED_INPUT', `Input scope contains a protected path: ${relative}`)
     }
     hash.update(JSON.stringify(relative.replaceAll(path.sep, '/')))
@@ -150,6 +159,5 @@ export function baselineOutputFlags(output: string, truncated?: boolean, unavail
 }
 
 export function redact(output: string): string {
-  return output.slice(0, MAX_CAPTURED_OUTPUT_LENGTH)
-    .replace(/((?:authorization|api[_-]?key|password|token)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;]+/gi, '$1[REDACTED]')
+  return guardSecretRedactor.redact(output).text.slice(0, MAX_CAPTURED_OUTPUT_LENGTH)
 }

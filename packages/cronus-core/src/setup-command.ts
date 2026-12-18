@@ -1,15 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { getCronusConfigPath, loadCronusConfig } from './config.js'
 import { parseNativeStartPolicy } from './native/contracts.js'
-import { validateTasteCatalog } from './taste.js'
 
 export const SETUP_HELP = `cronus setup validate [options]
-  Validate Cronus bootstrap configuration in the current worktree:
-  - cronus.config.json (or .cronusrc.json / .cronusrc): required; missing or
-    invalid fails the check
-  - cronus.native.json: optional; invalid content fails, absence is reported
-  - cronus.taste.json: optional; invalid content fails, absence is reported
+  Validate Cronus native configuration in the current worktree:
+  - cronus.native.json: required; missing or invalid fails the check
   --json                  Emit machine-readable JSON
 The CLI verdict is deterministic; agents must rely on it instead of judging
 configuration files themselves.`
@@ -63,27 +58,16 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function checkConfig(root: string): SetupFileCheck {
-  const configPath = getCronusConfigPath(root)
-  if (!configPath) {
-    return {
-      file: 'cronus.config.json',
-      status: 'absent',
-      error: 'No cronus.config.json (or .cronusrc.json / .cronusrc) found; Cronus requires a project config'
-    }
-  }
-  try {
-    loadCronusConfig(root)
-    return { file: path.basename(configPath), status: 'valid' }
-  } catch (error) {
-    return { file: path.basename(configPath), status: 'invalid', error: errorMessage(error) }
-  }
-}
-
 function checkNative(root: string): SetupFileCheck {
   const file = 'cronus.native.json'
   const fullPath = path.join(root, file)
-  if (!fs.existsSync(fullPath)) return { file, status: 'absent' }
+  if (!fs.existsSync(fullPath)) {
+    return {
+      file,
+      status: 'absent',
+      error: 'No cronus.native.json found; Cronus requires a native policy file'
+    }
+  }
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(fullPath, 'utf8'))
     parseNativeStartPolicy(parsed)
@@ -93,24 +77,11 @@ function checkNative(root: string): SetupFileCheck {
   }
 }
 
-function checkTaste(root: string): SetupFileCheck {
-  const file = 'cronus.taste.json'
-  const fullPath = path.join(root, file)
-  if (!fs.existsSync(fullPath)) return { file, status: 'absent' }
-  try {
-    validateTasteCatalog(root)
-    return { file, status: 'valid' }
-  } catch (error) {
-    return { file, status: 'invalid', error: errorMessage(error) }
-  }
-}
-
 export function setupValidate(context: SetupContext = {}): SetupValidateResult {
   const root = path.resolve(context.root ?? process.cwd())
-  const config = checkConfig(root)
-  const files = [config, checkNative(root), checkTaste(root)]
-  const ok = config.status === 'valid'
-    && files.every(file => file.status !== 'invalid')
+  const nativePolicy = checkNative(root)
+  const files = [nativePolicy]
+  const ok = nativePolicy.status === 'valid'
   return { ok, action: 'validate', root, files }
 }
 

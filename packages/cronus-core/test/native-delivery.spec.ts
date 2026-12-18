@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { KnowledgeStore, NativeDelivery, parseNativePolicy } from '../src/native.js'
+import { NativeDelivery, parseNativePolicy } from '../src/native.js'
 import { nativeToolAction } from '../src/native/tools.js'
 import { scopedPath } from '../src/native/storage.js'
-import { activateDelivery, enablePlaybook } from './native-fixture.js'
+import { activateDelivery } from './native-fixture.js'
 import type { NativeLevel, NativePolicy, NativeRunState, NativeStatus, ReviewDimension } from '../src/native.js'
 
 const directories: string[] = []
@@ -66,11 +66,11 @@ describe('host-neutral native delivery', () => {
     { scope: ['src'], checkInputs: ['./src'] },
     { scope: ['./src/./'], checkInputs: ['src//'] },
     { scope: ['src'], checkInputs: ['src'], protectedPaths: ['./private'] }
-  ])('finalizes knowledge-off delivery with accepted relative policy spelling: %j', paths => {
+  ])('finalizes delivery with accepted relative policy spelling: %j', paths => {
     const root = worktree()
     fs.writeFileSync(path.join(root, 'src/check.cjs'), "require('node:assert/strict').equal(1 + 1, 2)\n")
     const policy: NativePolicy = {
-      requirements: './SPEC.md', ...paths, knowledge: { mode: 'off' },
+      requirements: './SPEC.md', ...paths,
       checks: [{ id: 'test', command: 'node src/check.cjs', description: 'AC1' }],
       criteria: [{ id: 'AC1', description: 'Expected value', checkIds: ['test'] }]
     }
@@ -274,9 +274,7 @@ describe('host-neutral native delivery', () => {
     f.verify()
     f.result()
     const status = f.advance('finalize')
-    const store = new KnowledgeStore(f.root)
-    const source = { runId: status.runId, evidenceDir: '.cronus-evidence' }
-    expect(store.source(source).outcome).toBe('completed')
+    expect(status.outcome).toBe('completed')
     const stateFile = path.join(f.root, '.cronus-evidence/runs', status.runId, 'state.json')
     const original = fs.readFileSync(stateFile)
     const saved: NativeRunState = JSON.parse(original.toString('utf8'))
@@ -287,7 +285,6 @@ describe('host-neutral native delivery', () => {
       const changed = template.replace('"__DURATION__"', value)
       fs.writeFileSync(stateFile, changed)
       expect(() => f.delivery.status()).toThrow('durationMs')
-      expect(() => store.source(source)).toThrow('durationMs')
       expect(fs.readFileSync(stateFile, 'utf8')).toBe(changed)
     }
     fs.writeFileSync(stateFile, original)
@@ -552,38 +549,16 @@ describe('host-neutral native delivery', () => {
     delivery.cancel()
   })
 
-  it('closes multi-path write smuggling, CRLF patch headers, background shells, invalid cwd, and frozen catalog writes', () => {
+  it('closes multi-path write smuggling, CRLF patch headers, background shells, and invalid cwd', () => {
     const f = fixture()
     f.delivery.cancel()
-    fs.writeFileSync(path.join(f.root, 'cronus.native.json'), JSON.stringify({
+    const policy = {
       ...f.policy,
-      scope: ['src', 'cronus.taste.json', 'cronus.playbooks.json']
-    }))
-    fs.writeFileSync(path.join(f.root, 'cronus.playbooks.json'), JSON.stringify({
-      schemaVersion: 1,
-      playbooks: {
-        'custom-safe': {
-          title: 'Custom Safe',
-          summary: 'Scoped safe test playbook',
-          minLevel: 'L1',
-          requiredPlanSections: ['Plan'],
-          stages: {
-            understand: ['Read spec'],
-            plan: ['Write plan'],
-            implement: ['Edit code'],
-            verify: ['Run checks'],
-            review: ['Review diff'],
-            finalize: ['Summarize']
-          },
-          stopRules: ['Stop on blocker'],
-          reviewFocus: ['Check boundaries']
-        }
-      }
-    }))
-    enablePlaybook(f.root, 'custom-safe', { withTaste: true })
+      requiredPlanSections: ['Plan']
+    }
+    fs.writeFileSync(path.join(f.root, 'cronus.native.json'), JSON.stringify(policy))
     const delivery = new NativeDelivery(f.root)
-    const rawPolicy = JSON.parse(fs.readFileSync(path.join(f.root, 'cronus.native.json'), 'utf8'))
-    delivery.start({ level: 'L1', policy: rawPolicy, policyPath: 'cronus.native.json', host: 'fixture', sessionId: 'harden' })
+    delivery.start({ level: 'L1', policy, policyPath: 'cronus.native.json', host: 'fixture', sessionId: 'harden' })
     activateDelivery(delivery)
     let status = delivery.advance({
       kind: 'plan',
@@ -620,10 +595,6 @@ describe('host-neutral native delivery', () => {
     expect(delivery.guard(nativeToolAction('apply_patch', {
       patch: '*** Begin Patch\r\n*** Update File:   \r\n*** End Patch\r\n'
     }, f.root))).toContain('Unclassified')
-
-    // Frozen governance catalogs cannot be mutated even when scope includes them
-    expect(delivery.guard(nativeToolAction('edit', { path: 'cronus.taste.json' }, f.root))).toContain('Frozen governance catalog')
-    expect(delivery.guard(nativeToolAction('edit', { path: 'cronus.playbooks.json' }, f.root))).toContain('Frozen governance catalog')
     expect(delivery.guard(nativeToolAction('edit', { path: 'src/index.ts' }, f.root))).toBeUndefined()
 
     // Background shell execution, conflicting cwd aliases, and nonexistent cwd are denied cleanly
@@ -656,5 +627,90 @@ describe('host-neutral native delivery', () => {
     expect(() => parseNativePolicy({ ...f.policy, checks: [] })).toThrow('non-empty')
     expect(() => parseNativePolicy({ ...f.policy, criteria: [{ id: 'AC', description: 'x', checkIds: ['unknown'] }] })).toThrow('unknown check')
     expect(() => parseNativePolicy({ ...f.policy, checkInputs: [] })).toThrow('non-empty')
+  })
+
+  it('redacts GitHub tokens, API keys, PEM blocks, Basic/Bearer headers, and JSON/.env passwords in persisted check artifacts', () => {
+    const f = fixture('L1', ['node --test'])
+    f.ready()
+    f.verify()
+    expect(f.delivery.claimCheck('call-secret', 'node --test', f.root)).toBe(true)
+
+    const ghp = `ghp_${'a1B2c3D4'.repeat(5)}`
+    const skProj = `sk-proj-${'xY9zW8vU7t'.repeat(3)}`
+    const bearer = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload123456'
+    const basic = 'YWRtaW46c3VwZXJzZWNyZXQ='
+    const jsonPwd = 'JsonSuperSecret99'
+    const envPwd = 'EnvSuperSecret88'
+    const pemKey = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC'
+
+    const rawOutput = [
+      `token leak: ${ghp}`,
+      `openai leak: ${skProj}`,
+      `Authorization: Bearer ${bearer}`,
+      `Authorization: Basic ${basic}`,
+      `{"password": "${jsonPwd}"}`,
+      `DB_PASSWORD=${envPwd}`,
+      `-----BEGIN PRIVATE KEY-----\n${pemKey}\n-----END PRIVATE KEY-----`
+    ].join('\n')
+
+    const status = f.delivery.observeCheck({
+      invocationId: 'call-secret',
+      command: 'node --test',
+      cwd: f.root,
+      passed: true,
+      output: rawOutput
+    })
+    const artifactRel = status.checks[0]?.artifact
+    expect(artifactRel).toBeTruthy()
+    const artifactPath = path.join(f.root, artifactRel!)
+    const persisted = fs.readFileSync(artifactPath, 'utf8')
+
+    for (const secret of [ghp, skProj, bearer, basic, jsonPwd, envPwd, pemKey]) {
+      expect(persisted).not.toContain(secret)
+    }
+    expect(persisted).toContain('[REDACTED_')
+  })
+
+  it.each([
+    '.env.local',
+    '.env.production',
+    'credentials.json',
+    '.git-credentials',
+    'server.key',
+    'cert.pem'
+  ])('excludes protected path %s from native input digests and guards tool access', secretFile => {
+    const root = worktree()
+    fs.writeFileSync(path.join(root, 'src', secretFile), 'SECRET=supersecretvalue\n')
+    const policy: NativePolicy = {
+      requirements: 'SPEC.md',
+      scope: ['src'],
+      checkInputs: ['package.json'],
+      checks: [{ id: 'test0', description: 'AC1', command: 'node --test' }],
+      criteria: [{ id: 'AC1', description: 'AC1', checkIds: ['test0'] }]
+    }
+    expect(() => new NativeDelivery(root).start({ level: 'L1', policy, host: 'fixture', sessionId: 's' }))
+      .toThrow(/protected/i)
+
+    // Guard also denies scoped read/write targeting the protected file
+    fs.unlinkSync(path.join(root, 'src', secretFile))
+    const delivery = new NativeDelivery(root)
+    delivery.start({ level: 'L1', policy, host: 'fixture', sessionId: 's' })
+    activateDelivery(delivery)
+    expect(delivery.guard({ kind: 'read', paths: [path.join('src', secretFile)] })).toContain('protected')
+    expect(delivery.guard({ kind: 'write', paths: [path.join('src', secretFile)] })).toContain('protected')
+  })
+
+  it('allows non-secret .env.example inside native input scope', () => {
+    const root = worktree()
+    fs.writeFileSync(path.join(root, 'src/.env.example'), 'PORT=3000\n')
+    const policy: NativePolicy = {
+      requirements: 'SPEC.md',
+      scope: ['src'],
+      checkInputs: ['package.json'],
+      checks: [{ id: 'test0', description: 'AC1', command: 'node --test' }],
+      criteria: [{ id: 'AC1', description: 'AC1', checkIds: ['test0'] }]
+    }
+    expect(() => new NativeDelivery(root).start({ level: 'L1', policy, host: 'fixture', sessionId: 's' }))
+      .not.toThrow()
   })
 })

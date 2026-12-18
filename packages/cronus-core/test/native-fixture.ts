@@ -2,58 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { NativeDelivery, NativeSession } from '../src/native.js'
 
-export function enableTaste(root: string, policyFilename = 'cronus.native.json') {
-  const filename = path.join(root, policyFilename)
-  const policy: unknown = JSON.parse(fs.readFileSync(filename, 'utf8'))
-  const taste = { profile: 'minimal-change' }
-  fs.writeFileSync(path.join(root, 'cronus.taste.json'), JSON.stringify({
-    schemaVersion: 1,
-    profiles: {
-      'minimal-change': {
-        design: ['Prefer existing seams.'],
-        implementation: ['Smallest complete change.'],
-        testing: ['Focused boundary tests.'],
-        delivery: ['Concise evidence summary.']
-      }
-    }
-  }))
-  fs.writeFileSync(filename, JSON.stringify({ schemaVersion: 1, policy, taste }))
-  return taste
-}
-
-export function enablePlaybook(
+export function configurePolicy(
   root: string,
-  id = 'bug-fix',
-  options: { withTaste?: boolean; policyFilename?: string } = {}
+  overrides: Record<string, unknown>,
+  policyFilename = 'cronus.native.json'
 ) {
-  const filename = path.join(root, options.policyFilename ?? 'cronus.native.json')
-  const raw: unknown = JSON.parse(fs.readFileSync(filename, 'utf8'))
-  const policy = typeof raw === 'object' && raw !== null && 'policy' in raw
-    ? (raw as { policy: unknown }).policy
-    : raw
-  const playbook = { id }
-  let taste: { profile: string } | undefined
-  if (options.withTaste) {
-    taste = { profile: 'minimal-change' }
-    fs.writeFileSync(path.join(root, 'cronus.taste.json'), JSON.stringify({
-      schemaVersion: 1,
-      profiles: {
-        'minimal-change': {
-          design: ['Prefer existing seams.'],
-          implementation: ['Smallest complete change.'],
-          testing: ['Focused boundary tests.'],
-          delivery: ['Concise evidence summary.']
-        }
-      }
-    }))
-  }
-  fs.writeFileSync(filename, JSON.stringify({
-    schemaVersion: 2,
-    policy,
-    playbook,
-    ...(taste ? { taste } : {})
-  }))
-  return { playbook, ...(taste ? { taste } : {}) }
+  const filename = path.join(root, policyFilename)
+  const policy: Record<string, unknown> = JSON.parse(fs.readFileSync(filename, 'utf8'))
+  fs.writeFileSync(filename, JSON.stringify({ ...policy, ...overrides }))
 }
 
 export function inventoryOutput(nonce: string, root: string, status = ''): string {

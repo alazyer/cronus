@@ -5,20 +5,15 @@ import {
   NativeDeliveryError, isRecord, parseNativePolicy, parseNativeStartPolicy, requireString
 } from './contracts.js'
 import type {
-  NativeAction, NativeCheckRecord, NativeOutcome, NativePolicy, NativeReview,
+  NativeAction, NativeBaseline, NativeCheckRecord, NativeOutcome, NativePolicy, NativeReview,
   NativeRunState, NativeStage, NativeStart, NativeStartPolicy, NativeStatus, ReviewDimension
 } from './contracts.js'
 import {
   MAX_CAPTURED_OUTPUT_LENGTH, atomicJSON, baselineOutputFlags, canonicalWorktree, digest, fileDigest, inputDigest,
-  readJSON, redact, scopedPath, validCheckDuration, validatePaths, within
+  isGuardProtectedPath, readJSON, redact, scopedPath, validCheckDuration, validatePaths, within
 } from './storage.js'
 import { ACTIVATION_PLAN, GUARD_BLOCK_PREFIX, activationReady, createActivation, parseActivation, readInventoryOutput } from './activation.js'
 import type { NATIVE_TOOLS } from './session.js'
-import { KnowledgeStore } from './knowledge.js'
-import type { KnowledgeSource } from './knowledge.js'
-import { resolveTaste } from '../taste.js'
-import { checkPlanSections, projectPlaybookView, resolvePlaybook } from '../playbook.js'
-import { parseTasteProof, planDigest, tasteSubject } from './taste-proof.js'
 
 type BoundCheckRecord = NativeCheckRecord & { artifactDigest?: string }
 
@@ -52,14 +47,56 @@ export interface HostToolAction {
   background?: boolean
 }
 
-function isReadOnlyInvestigation(playbook: NativeRunState['playbook']): boolean {
-  return playbook?.source === 'builtin'
-    && ['runtime-trace-forensics', 'read-only-investigation'].includes(playbook.id)
+function normalizeHeading(heading: string): string {
+  return heading.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
-function isMeasurementPlaybook(playbook: NativeRunState['playbook']): boolean {
-  return playbook?.source === 'builtin'
-    && ['performance-investigation', 'metric-improvement'].includes(playbook.id)
+function checkPlanSections(content: string, requiredSections: readonly string[]): string[] {
+  const lines = content.replace(/\r\n/g, '\n').split('\n')
+  const populated = new Set<string>()
+  let inFence = false
+  let inComment = false
+  let fenceMarker = ''
+  let currentHeading: string | undefined
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (inComment || (!inFence && /^ {0,3}<!--/.test(rawLine))) {
+      inComment = !rawLine.includes('-->')
+      if (currentHeading && trimmed.length > 0) populated.add(currentHeading)
+      continue
+    }
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine)
+    if (fenceMatch && (inFence || fenceMatch[1]![0] === '~'
+      || !trimmed.slice(fenceMatch[1]!.length).includes('`'))) {
+      const marker = fenceMatch[1]!
+      if (!inFence) {
+        inFence = true
+        fenceMarker = marker
+      } else if (marker[0] === fenceMarker[0] && marker.length >= fenceMarker.length
+        && trimmed.slice(marker.length).trim() === '') {
+        inFence = false
+        fenceMarker = ''
+      }
+      if (currentHeading) populated.add(currentHeading)
+      continue
+    }
+    if (inFence) {
+      if (currentHeading && trimmed.length > 0) populated.add(currentHeading)
+      continue
+    }
+    const headingMatch = /^ {0,3}(#{1,6})[ \t](\s*.+?\s*#*\s*)$/.exec(rawLine)
+    if (headingMatch) {
+      const level = headingMatch[1]!.length
+      currentHeading = level === 2 || level === 3
+        ? normalizeHeading(headingMatch[2]!.replace(/(?:^|[ \t])#+[ \t]*$/, ''))
+        : undefined
+      continue
+    }
+    if (currentHeading && trimmed.length > 0) populated.add(currentHeading)
+  }
+
+  return requiredSections.filter(section => !populated.has(normalizeHeading(section)))
 }
 
 function safeRealpath(target: string): string | undefined {
@@ -82,8 +119,55 @@ function integer(value: unknown): number {
   return value
 }
 
+function parseBaselineAndFailures(value: Record<string, unknown>, state: NativeRunState): void {
+  if (value.consecutiveVerifyFailures !== undefined) {
+    if (typeof value.consecutiveVerifyFailures !== 'number'
+      || !Number.isSafeInteger(value.consecutiveVerifyFailures)
+      || value.consecutiveVerifyFailures < 0 || value.consecutiveVerifyFailures > 1000) {
+      throw new NativeDeliveryError('INVALID_RECORD', 'Invalid saved consecutiveVerifyFailures counter')
+    }
+    state.consecutiveVerifyFailures = value.consecutiveVerifyFailures
+  }
+  if (value.verifyWaveFailed !== undefined) {
+    if (typeof value.verifyWaveFailed !== 'boolean') throw new NativeDeliveryError('INVALID_RECORD', 'Invalid saved verifyWaveFailed marker')
+    state.verifyWaveFailed = value.verifyWaveFailed
+  }
+  if (value.baseline !== undefined) {
+    if (!isRecord(value.baseline)) throw new NativeDeliveryError('INVALID_RECORD', 'Invalid saved baseline')
+    const baseline = value.baseline
+    if (typeof baseline.planDigest !== 'string' || !/^[a-f0-9]{64}$/.test(baseline.planDigest)
+      || baseline.inputDigest !== state.baselineInputDigest
+      || typeof baseline.productDigest !== 'string' || !/^[a-f0-9]{64}$/.test(baseline.productDigest)
+      || typeof baseline.recording !== 'boolean' || !Array.isArray(baseline.checks)
+      || baseline.checks.length > state.policy.checks.length) {
+      throw new NativeDeliveryError('INVALID_RECORD', 'Invalid saved baseline')
+    }
+    const checks = baseline.checks.map((item: unknown): NativeBaseline['checks'][number] => {
+      if (!isRecord(item) || typeof item.id !== 'string' || !state.policy.checks.some(c => c.id === item.id)
+        || (item.status !== 'passed' && item.status !== 'failed')
+        || typeof item.invocationId !== 'string' || !item.invocationId
+        || typeof item.host !== 'string' || !item.host
+        || typeof item.artifact !== 'string' || !item.artifact
+        || typeof item.artifactDigest !== 'string' || !/^[a-f0-9]{64}$/.test(item.artifactDigest)) {
+        throw new NativeDeliveryError('INVALID_RECORD', 'Invalid saved baseline check')
+      }
+      return {
+        id: item.id, status: item.status, invocationId: item.invocationId, host: item.host,
+        artifact: item.artifact, artifactDigest: item.artifactDigest
+      }
+    })
+    if (new Set(checks.map(check => check.id)).size !== checks.length) {
+      throw new NativeDeliveryError('INVALID_RECORD', 'Duplicate saved baseline checks')
+    }
+    state.baseline = {
+      planDigest: baseline.planDigest, inputDigest: baseline.inputDigest,
+      productDigest: baseline.productDigest, recording: baseline.recording, checks
+    }
+  }
+}
+
 function parseState(value: unknown): NativeRunState {
-  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4) || !Array.isArray(value.checks)
+  if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || !Array.isArray(value.checks)
     || !Array.isArray(value.reviews) || !Array.isArray(value.operations) || !Array.isArray(value.decisions)) {
     throw new NativeDeliveryError('INVALID_RECORD', 'Unsupported or malformed run state')
   }
@@ -172,7 +256,7 @@ function parseState(value: unknown): NativeRunState {
       approved: value.plan.approved
     }
   }
-  parseTasteProof(value, state)
+  parseBaselineAndFailures(value, state)
   return state
 }
 
@@ -196,20 +280,14 @@ export function readNativePolicy(root: string, filename = 'cronus.native.json'):
 
 export function previewNativeStart(directory: string, filename = 'cronus.native.json') {
   const root = canonicalWorktree(directory)
-  const startPolicy = readNativePolicy(root, filename)
-  const policy = 'policy' in startPolicy ? startPolicy.policy : startPolicy
-  const taste = resolveTaste(root, 'policy' in startPolicy ? startPolicy.taste : undefined)
-  const playbook = resolvePlaybook(root, 'policy' in startPolicy && startPolicy.schemaVersion === 2 ? startPolicy.playbook : undefined)
+  const policy = readNativePolicy(root, filename)
   validatePaths(root, policy)
   return {
     policy,
-    ...(taste ? { taste } : {}),
-    ...(playbook ? { playbook } : {}),
     policyDigest: fileDigest(scopedPath(root, filename)),
     requirementDigest: fileDigest(scopedPath(root, policy.requirements)),
     inputDigest: inputDigest(root, policy),
-    activation: ACTIVATION_PLAN,
-    knowledge: { mode: policy.knowledge?.mode ?? 'off' }
+    activation: ACTIVATION_PLAN
   }
 }
 
@@ -248,9 +326,6 @@ export class NativeDelivery {
     if (validatePaths(this.root, state.policy) !== owner.evidenceRoot) {
       throw new NativeDeliveryError('INVALID_RECORD', 'Run output location changed')
     }
-    if (state.taste || state.playbook) new KnowledgeStore(this.root).source({
-      runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot)
-    })
     return state
   }
 
@@ -289,9 +364,7 @@ export class NativeDelivery {
   private decision(state: NativeRunState, kind: string, subjectDigest: string, authority: 'human' | 'agent' = 'human'): void {
     state.decisions.push({
       kind, revision: state.revision, subjectDigest,
-      actor: `${authority}:${state.host}:${state.sessionId}`, at: new Date().toISOString(),
-      ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
-      ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
+      actor: `${authority}:${state.host}:${state.sessionId}`, at: new Date().toISOString()
     })
   }
 
@@ -339,9 +412,12 @@ export class NativeDelivery {
       }
       const record = readJSON(filename)
       if (!isRecord(record) || typeof record.output !== 'string'
+        || record.runId !== state.id || record.checkId !== check.id
+        || record.baselinePlanDigest !== state.baseline!.planDigest
+        || record.baselineProductDigest !== state.baseline!.productDigest
         || (record.outputTruncated !== undefined && typeof record.outputTruncated !== 'boolean')
         || (record.outputUnavailable !== undefined && typeof record.outputUnavailable !== 'boolean')) {
-        throw new NativeDeliveryError('INVALID_EVIDENCE', 'Baseline check output is unavailable')
+        throw new NativeDeliveryError('INVALID_EVIDENCE', 'Baseline check artifact does not match saved baseline')
       }
       return {
         id: check.id, status: check.status, artifact: check.artifact, output: record.output,
@@ -398,23 +474,12 @@ export class NativeDelivery {
 
   start(input: NativeStart): NativeStatus {
     const level = enumeration(input.level, ['L1', 'L2'], 'native level')
-    const startPolicy = parseNativeStartPolicy(input.policy)
-    const policy = 'policy' in startPolicy ? startPolicy.policy : startPolicy
-    const taste = resolveTaste(this.root, 'policy' in startPolicy ? startPolicy.taste : undefined)
-    const playbook = resolvePlaybook(this.root, 'policy' in startPolicy && startPolicy.schemaVersion === 2 ? startPolicy.playbook : undefined)
-    if (playbook && playbook.minLevel === 'L2' && level !== 'L2') {
-      throw new NativeDeliveryError(
-        'PLAYBOOK_LEVEL_REQUIRED',
-        `Playbook "${playbook.id}" requires delivery level L2`,
-        'Start with /cronus start L2'
-      )
-    }
+    const policy = parseNativeStartPolicy(input.policy)
     const evidenceRoot = validatePaths(this.root, policy)
     const now = new Date().toISOString()
     const state: NativeRunState = {
-      schemaVersion: playbook ? 4 : taste ? 3 : 2,
-      ...(taste ? { taste } : {}),
-      ...(playbook ? { playbook, consecutiveVerifyFailures: 0, verifyWaveFailed: false } : {}),
+      schemaVersion: 2,
+      ...(policy.maxVerifyFailures !== undefined ? { consecutiveVerifyFailures: 0, verifyWaveFailed: false } : {}),
       id: `run-${randomUUID()}`, root: this.root, evidenceRoot,
       host: requireString(input.host, 'host'), sessionId: requireString(input.sessionId, 'sessionId'),
       level, stage: 'understand', outcome: 'active', revision: 0,
@@ -433,7 +498,7 @@ export class NativeDelivery {
       state.policyPath = input.policyPath
       state.policyFileDigest = fileDigest(scopedPath(this.root, input.policyPath))
     }
-    this.decision(state, 'start', tasteSubject(state, 'start'))
+    this.decision(state, 'start', digest(JSON.stringify(state.policy)))
     fs.mkdirSync(path.dirname(this.lock), { recursive: true, mode: 0o700 })
     let replacing = false
     try {
@@ -482,46 +547,6 @@ export class NativeDelivery {
     return this.view(this.load())
   }
 
-  knowledgeContext(): { source: KnowledgeSource; policy: NativePolicy } {
-    const state = this.load(true)
-    if (['completed', 'cancelled', 'cancelling'].includes(state.outcome)) {
-      throw new NativeDeliveryError('TERMINAL_RUN', 'Knowledge access requires an active run or explicit human maintenance')
-    }
-    this.fresh(state)
-    this.reconciled(state)
-    this.activated(state)
-    if (state.policy.knowledge?.mode !== 'suggest') {
-      throw new NativeDeliveryError('KNOWLEDGE_DISABLED', 'Enable knowledge.mode suggest in an explicitly approved native policy')
-    }
-    return {
-      source: { runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot) },
-      policy: state.policy
-    }
-  }
-
-  knowledgeSource(expectedRevision: number, operationId: string, contentDigest: string): KnowledgeSource {
-    const context = this.knowledgeContext()
-    const state = this.load(true)
-    const request = { kind: 'knowledge-propose', expectedRevision, operationId, contentDigest }
-    if (this.receipt(state, request)) return context.source
-    if (state.verifiedInputDigest !== inputDigest(this.root, state.policy)
-      || state.checks.length !== state.policy.checks.length || state.checks.some(check => check.status !== 'passed')) {
-      throw new NativeDeliveryError('UNVERIFIED', 'Knowledge proposals require current observed verification evidence')
-    }
-    return context.source
-  }
-
-  registerKnowledgeArtifact(expectedRevision: number, operationId: string, contentDigest: string): void {
-    const state = this.load(true)
-    const request = { kind: 'knowledge-propose', expectedRevision, operationId, contentDigest }
-    if (this.receipt(state, request)) return
-    const filename = '.cronus-evidence/knowledge/records.json'
-    if (!state.activation?.generatedPaths.includes(filename)) {
-      state.activation?.generatedPaths.push(filename)
-    }
-    this.finishOperation(state, request)
-  }
-
   observeWorkflowTool(name: (typeof NATIVE_TOOLS)[number]['name']): void {
     const state = this.load(true)
     const capability = state.activation?.capabilities.find(c => c.name === 'workflow-tools')
@@ -551,34 +576,24 @@ export class NativeDelivery {
     switch (action.kind) {
       case 'plan': {
         requireString(action.content, 'plan')
-        if (action.advisoryNotes !== undefined) requireString(action.advisoryNotes, 'plan advisoryNotes')
-        if (state.playbook) {
-          const missing = checkPlanSections(action.content, state.playbook.requiredPlanSections)
+        if (state.policy.requiredPlanSections?.length) {
+          const missing = checkPlanSections(action.content, state.policy.requiredPlanSections)
           if (missing.length > 0) {
             throw new NativeDeliveryError(
               'PLAN_INCOMPLETE',
-              `Plan for playbook "${state.playbook.id}" is missing required non-empty sections: ${missing.map(s => `## ${s}`).join(', ')}`,
-              'Add non-empty ## headings for each required playbook section and resubmit cronus_plan'
+              `Plan is missing required non-empty sections: ${missing.map(s => `## ${s}`).join(', ')}`,
+              'Add non-empty ## headings for each required policy section and resubmit cronus_plan'
             )
           }
         }
-        const context = {
-          ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
-          ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
-        }
         state.plan = {
-          artifact: this.artifact(state, 'plan', {
-            content: action.content,
-            ...(action.advisoryNotes !== undefined ? { advisoryNotes: action.advisoryNotes } : {}),
-            ...context
-          }),
-          digest: planDigest(action.content, action.advisoryNotes, state.taste?.digest, state.playbook?.digest), approved: false,
-          ...context
+          artifact: this.artifact(state, 'plan', { content: action.content }),
+          digest: digest(action.content), approved: false
         }
         if (this.autonomous(state)) {
           state.plan.approved = true
-          this.decision(state, 'approve-plan', tasteSubject(state, 'approve-plan'), 'agent')
-          if (state.playbook) {
+          this.decision(state, 'approve-plan', state.plan.digest, 'agent')
+          if (state.policy.maxVerifyFailures !== undefined) {
             state.consecutiveVerifyFailures = 0
             state.verifyWaveFailed = false
           }
@@ -602,9 +617,6 @@ export class NativeDelivery {
           throw new NativeDeliveryError('INVALID_INPUT', 'baseline must be a boolean')
         }
         if (action.baseline) {
-          if (!isMeasurementPlaybook(state.playbook)) {
-            throw new NativeDeliveryError('INVALID_ACTION', 'Baseline waves require a built-in performance or metric playbook')
-          }
           if (inputDigest(this.root, state.policy) !== state.baselineInputDigest) {
             throw new NativeDeliveryError('INVALID_BASELINE', 'Capture the baseline before changing approved inputs')
           }
@@ -652,8 +664,6 @@ export class NativeDelivery {
         delete state.blocker
         state.finalArtifact = this.artifact(state, 'signoff', {
           schemaVersion: 1, runId: state.id, root: state.root, level: state.level,
-          ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
-          ...(state.playbook ? { playbookDigest: state.playbook.digest } : {}),
           requirementDigest: state.requirementDigest, inputDigest: currentDigest,
           achieved: state.level === 'L1' ? 'local_verified' : 'review_completed',
           criteria: status.criteria,
@@ -681,8 +691,8 @@ export class NativeDelivery {
     this.activated(state)
     if (!state.plan || state.stage !== 'plan') throw new NativeDeliveryError('NO_PLAN', 'Submit a plan before approving it')
     state.plan.approved = true
-    this.decision(state, 'approve-plan', tasteSubject(state, 'approve-plan'))
-    if (state.playbook) {
+    this.decision(state, 'approve-plan', state.plan.digest)
+    if (state.policy.maxVerifyFailures !== undefined) {
       state.consecutiveVerifyFailures = 0
       state.verifyWaveFailed = false
     }
@@ -727,7 +737,7 @@ export class NativeDelivery {
     }
     state.stage = 'verify'
     state.outcome = 'active'
-    if (state.playbook) state.verifyWaveFailed = false
+    if (state.policy.maxVerifyFailures !== undefined) state.verifyWaveFailed = false
     if (state.baseline?.recording) state.baseline.checks = []
     state.checks = state.policy.checks.map(c => ({ id: c.id, status: 'pending' }))
     state.reviews = []
@@ -767,8 +777,8 @@ export class NativeDelivery {
         c.status === 'pending' && state.policy.checks.some(p => p.id === c.id && p.command === action.command))
       return approved ? undefined : 'Managed runs allow only the exact pending verification commands in the native shell; use scoped native editing tools'
     }
-    if (action.kind === 'write' && isReadOnlyInvestigation(state.playbook)) {
-      return 'This investigation playbook does not allow native file edits'
+    if (action.kind === 'write' && state.policy.readOnly) {
+      return 'This read-only policy does not allow native file edits'
     }
     if (!action.paths?.length) return 'Native path information is required for a scoped tool'
     const protectedPaths = ['.git', '.cronus-evidence', '.env', ...(state.policy.protectedPaths ?? [])]
@@ -782,7 +792,8 @@ export class NativeDelivery {
       }
       const resolved = scopedPath(this.root, path.relative(this.root, absolute))
       if (protectedPaths.some(p => within(p, resolved)
-        || (action.kind === 'read' && action.recursive === true && within(resolved, p)))) {
+        || (action.kind === 'read' && action.recursive === true && within(resolved, p)))
+        || isGuardProtectedPath(path.relative(this.root, resolved))) {
         return 'Tool targets protected Cronus/repository metadata'
       }
       if (action.kind === 'write') {
@@ -793,10 +804,6 @@ export class NativeDelivery {
         if (resolved === scopedPath(this.root, state.policy.requirements)
           || (state.policyPath && resolved === scopedPath(this.root, state.policyPath))) {
           return 'Frozen requirement/policy changes require a new approved run'
-        }
-        if ((state.taste && resolved === scopedPath(this.root, state.taste.catalogPath))
-          || (state.playbook && resolved === scopedPath(this.root, state.playbook.catalogPath ?? 'cronus.playbooks.json'))) {
-          return 'Frozen governance catalog changes require a new approved run'
         }
         if (!state.plan?.approved || state.stage === 'plan') return 'Approve the plan before editing'
         if (!state.policy.scope.some(p => within(scopedPath(this.root, p), resolved))) return 'Write is outside the approved product scope'
@@ -891,17 +898,17 @@ export class NativeDelivery {
       state.blocker = check.reason
     } else if (!observation.passed) {
       check.status = 'failed'
-      if (state.playbook) {
+      const limit = state.policy.maxVerifyFailures
+      if (limit !== undefined && !state.baseline?.recording) {
         if (!state.verifyWaveFailed) {
           state.verifyWaveFailed = true
           state.consecutiveVerifyFailures = (state.consecutiveVerifyFailures ?? 0) + 1
         }
-        const limit = state.playbook.maxConsecutiveVerifyFailures
-        if (limit !== undefined && (state.consecutiveVerifyFailures ?? 0) >= limit) {
+        if ((state.consecutiveVerifyFailures ?? 0) >= limit) {
           state.stage = 'plan'
           state.outcome = 'blocked'
           delete state.plan
-          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan${this.autonomous(state) ? '' : ' and obtain human /cronus approve'}`
+          state.blocker = `Policy stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan${this.autonomous(state) ? '' : ' and obtain human /cronus approve'}`
         } else {
           state.outcome = 'failed'
           state.blocker = `Check ${check.id} failed (${definition.command})`
@@ -914,7 +921,7 @@ export class NativeDelivery {
       check.status = 'passed'
       if (state.checks.every(c => c.status === 'passed' && c.inputDigest === currentDigest)) {
         if (!state.baseline?.recording) state.verifiedInputDigest = currentDigest
-        if (state.playbook) {
+        if (state.policy.maxVerifyFailures !== undefined) {
           state.consecutiveVerifyFailures = 0
           state.verifyWaveFailed = false
         }
@@ -1025,20 +1032,13 @@ export class NativeDelivery {
     }
     for (const review of reviews) {
       if (Object.keys(review).some(key => ![
-        'dimension', 'passed', 'notes', 'reviewer', 'provenance', 'inputDigest', 'runId', 'tasteDigest', 'playbookDigest', 'revision'
+        'dimension', 'passed', 'notes', 'reviewer', 'provenance', 'inputDigest', 'runId', 'revision'
       ].includes(key))) {
         throw new NativeDeliveryError('INVALID_REVIEW', 'Unsupported review result fields')
       }
       if (state.level !== 'L2' || state.stage !== 'review' || state.verifiedInputDigest !== currentDigest
         || review.inputDigest !== currentDigest) throw new NativeDeliveryError('STALE_REVIEW', 'Review requires current completed verification')
-      if (state.taste || state.playbook) {
-        if (review.runId !== state.id || review.revision !== expectedRevision
-          || (state.taste ? review.tasteDigest !== state.taste.digest : review.tasteDigest !== undefined)
-          || (state.playbook ? review.playbookDigest !== state.playbook.digest : review.playbookDigest !== undefined)) {
-          throw new NativeDeliveryError('STALE_REVIEW', 'Review requires submitted current runId, context digest(s) and revision')
-        }
-      } else if (review.tasteDigest !== undefined || review.playbookDigest !== undefined
-        || review.runId !== undefined && review.runId !== state.id
+      if (review.runId !== undefined && review.runId !== state.id
         || review.revision !== undefined && review.revision !== expectedRevision) {
         throw new NativeDeliveryError('STALE_REVIEW', 'Review run/context/revision does not match')
       }
@@ -1143,8 +1143,10 @@ export class NativeDelivery {
       }
       delete state.verifiedInputDigest
       state.reviews = []
-      if (state.taste || state.playbook) state.checks = []
-      if (state.playbook) state.verifyWaveFailed = false
+      if (state.policy.maxVerifyFailures !== undefined) {
+        state.checks = []
+        state.verifyWaveFailed = false
+      }
       this.save(state)
       return this.view(state)
     } finally {
@@ -1192,9 +1194,6 @@ export class NativeDelivery {
             throw new NativeDeliveryError('INVALID_EVIDENCE', 'Observed check artifact is missing or changed')
           }
         }
-        new KnowledgeStore(this.root).source({
-          runId: state.id, evidenceDir: path.relative(this.root, state.evidenceRoot)
-        })
       } catch (error) {
         if (!(error instanceof NativeDeliveryError)
           && !(isRecord(error) && ['ENOENT', 'ENOTDIR'].includes(String(error.code)))) throw error
@@ -1247,8 +1246,8 @@ export class NativeDelivery {
       if (state.stage === 'plan') {
         if (state.plan) {
           next.push(`Human: /cronus approve ${state.revision} after reviewing the plan artifact`)
-        } else if (state.playbook) {
-          next.push(`Submit a scoped plan with cronus_plan including required sections: ${state.playbook.requiredPlanSections.map(s => `## ${s}`).join(', ')}`)
+        } else if (state.policy.requiredPlanSections?.length) {
+          next.push(`Submit a scoped plan with cronus_plan including required sections: ${state.policy.requiredPlanSections.map(s => `## ${s}`).join(', ')}`)
         } else {
           next.push('Submit a scoped plan with cronus_plan')
         }
@@ -1256,8 +1255,8 @@ export class NativeDelivery {
       if (state.stage === 'implement') {
         next.push(state.baseline?.recording
           ? this.baselineIssue(state) ?? 'Baseline recorded; make the approved product change, then call cronus_implemented and rerun checks'
-          : isReadOnlyInvestigation(state.playbook)
-          ? 'Complete the investigation without native file edits, then call cronus_implemented to start approved checks'
+          : state.policy.readOnly
+          ? 'Complete the read-only investigation without native file edits, then call cronus_implemented to start approved checks'
           : 'Implement using authorized native tools, then cronus_implemented')
       }
       if (state.stage === 'verify') {
@@ -1302,13 +1301,9 @@ export class NativeDelivery {
         planDigest: state.baseline.planDigest, inputDigest: state.baseline.inputDigest, recording: state.baseline.recording,
         checks: this.baselineChecks(state)
       } } : {}),
-      ...(state.taste ? { taste: state.taste } : {}),
-      ...(state.playbook ? { playbook: projectPlaybookView(state.playbook, state.stage, state.consecutiveVerifyFailures ?? 0, state.level === 'L1') } : {}),
       ...(state.stage === 'review' ? {
         reviewRequest: {
-          runId: state.id, revision: state.revision, inputDigest: currentDigest,
-          ...(state.taste ? { tasteDigest: state.taste.digest } : {}),
-          ...(state.playbook ? { playbookDigest: state.playbook.digest } : {})
+          runId: state.id, revision: state.revision, inputDigest: currentDigest
         }
       } : {}),
       ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
@@ -1316,8 +1311,7 @@ export class NativeDelivery {
       ...(blocker ? { blocker } : {}),
       ...(success ? { achieved: state.level === 'L1' ? 'local_verified' as const : 'review_completed' as const } : {}),
       ...(state.finalArtifact ? { finalArtifact: state.finalArtifact } : {}),
-      ...(state.plan ? { plan: state.plan } : {}),
-      ...(state.policy.knowledge?.mode === 'suggest' ? { knowledge: { mode: 'suggest' as const } } : {})
+      ...(state.plan ? { plan: state.plan } : {})
     }
   }
 }

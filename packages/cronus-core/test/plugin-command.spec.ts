@@ -10,7 +10,7 @@ function fixture() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-plugin-command-')))
   roots.push(root)
   fs.mkdirSync(path.join(root, '.git'))
-  for (const host of ['pi', 'dsh', 'opencode', 'copilot']) {
+  for (const host of ['pi', 'opencode', 'copilot']) {
     fs.mkdirSync(path.join(root, 'assets', host), { recursive: true })
     fs.writeFileSync(path.join(root, 'assets', host, 'index.mjs'), 'export default () => {};\n')
   }
@@ -197,28 +197,6 @@ it('requires explicit user scope and native config directory without touching de
   expect(fs.existsSync(path.join(home, 'extensions/cronus.js'))).toBe(false)
 })
 
-it('registers a DSH native named-profile patch, refuses unowned YAML and offers explicit overlay mode', () => {
-  const f = fixture()
-  const profile = path.join(f.root, 'profiles/demo')
-  fs.mkdirSync(profile, { recursive: true })
-  fs.writeFileSync(path.join(profile, 'package.json'), '{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}')
-  const base = ['dsh', '--profile', 'demo', '--config-dir', f.root]
-  expect(() => f.run('install', 'dsh')).toThrow('explicit --profile')
-  const nativePatch = path.join(profile, 'cordis.patch.yml')
-  fs.writeFileSync(nativePatch, '# user-owned patch\n')
-  expect(() => f.run('install', ...base, '--apply')).toThrow('not owned')
-  const overlay = f.run('install', ...base, '--overlay', '--apply')
-  expect(overlay.activation).toMatchObject({ env: { DSH_HOME: f.root }, args: ['--profile', 'demo', '--patch', expect.any(String)], automaticProfilePatch: false })
-  expect(fs.readFileSync(nativePatch, 'utf8')).toBe('# user-owned patch\n')
-  f.run('uninstall', ...base, '--overlay', '--apply')
-  fs.unlinkSync(nativePatch)
-  const direct = f.run('install', ...base, '--apply')
-  expect(direct.activation).toMatchObject({ args: ['--profile', 'demo'], automaticProfilePatch: true })
-  expect(fs.readFileSync(nativePatch, 'utf8')).toContain(JSON.stringify(path.join(profile, '.cronus/plugins/dsh/index.mjs')))
-  f.run('uninstall', ...base, '--apply')
-  expect(fs.existsSync(nativePatch)).toBe(false)
-})
-
 it('fails closed on symlinked native discovery directories and changed owned files', () => {
   const f = fixture()
   fs.mkdirSync(path.join(f.root, 'elsewhere'))
@@ -250,25 +228,16 @@ it.each([
   { host: 'pi', mode: 'project' },
   { host: 'opencode', mode: 'project' },
   { host: 'pi', mode: 'user' },
-  { host: 'opencode', mode: 'user' },
-  { host: 'dsh', mode: 'profile' },
-  { host: 'dsh', mode: 'overlay' }
+  { host: 'opencode', mode: 'user' }
 ])('repairs the selected $host $mode installation using doctor hints', ({ host, mode }) => {
   const f = fixture()
   const directory = "selected host's $HOME config"
   const selected = path.join(f.root, directory)
   fs.mkdirSync(selected)
   if (mode === 'project') fs.mkdirSync(path.join(selected, '.git'))
-  if (host === 'dsh') {
-    const profile = path.join(selected, 'profiles/demo')
-    fs.mkdirSync(profile, { recursive: true })
-    fs.writeFileSync(path.join(profile, 'package.json'), '{"dsh":{"profile":{}}}')
-  }
   const options = mode === 'project' ? ['--project', directory]
-    : mode === 'user' ? ['--scope', 'user', '--config-dir', directory]
-      : ['--scope', 'profile', '--profile', 'demo', '--config-dir', directory,
-        ...(mode === 'overlay' ? ['--overlay'] : [])]
-  const version = host === 'pi' ? '1.5.1' : host === 'opencode' ? '1.19.3' : '0.1.0-rc.5'
+    : ['--scope', 'user', '--config-dir', directory]
+  const version = host === 'pi' ? '1.5.1' : '1.19.3'
   vi.spyOn(childProcess, 'spawnSync').mockReturnValue({
     pid: 123, status: 0, signal: null, stdout: version + '\n', stderr: '', output: ['', '', '']
   })
@@ -300,7 +269,7 @@ it.each([
   ['install', 'opencode', '--host-version', '2.5.2'],
   ['install', 'pi', '--host-version', '2.5.1'],
   ['uninstall', 'opencode', '--host-version', '2.5.1'],
-  ['install', 'dsh', '--profile', '../escape', '--config-dir', '.']
+  ['install', 'dsh']
 ])('rejects invalid or ambiguous installation arguments: %j', (...args) => {
   const f = fixture()
   expect(() => f.run(...args)).toThrow()
