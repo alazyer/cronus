@@ -15,6 +15,7 @@ agent/model loop.
 * [Master Architecture & Phased Roadmap](./PLAN.md)
 * [Distribution & Deployment Guide](./DISTRIBUTION.md)
 * [Native Plugin Installation & Workflow](./docs/native-plugins.md)
+* [Skills Guide & Routing](./docs/skills.md)
 * [Exact Host Contracts & Limitations](./docs/host-compatibility.md)
 * [Native Plugin Design & Self-Grilling](./docs/plans/native-harness-plugins.md)
 * [DSH Profiles](./profiles/)
