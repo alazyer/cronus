@@ -111,8 +111,10 @@ See [distribution](../DISTRIBUTION.md) for packaged assets and runtime limits.
 
 ## Project policy
 
-Create `cronus.native.json` in a Git worktree. Scope explicit product inputs;
-map each acceptance criterion to an intentionally selected check.
+Create `cronus.native.json` in a Git worktree (see
+[`templates/SPEC.md`](../templates/SPEC.md) for a lean frozen requirements
+template). Scope explicit product inputs; map each acceptance criterion to an
+intentionally selected check.
 
 ```json
 {
