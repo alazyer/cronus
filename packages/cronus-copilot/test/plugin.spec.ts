@@ -56,12 +56,13 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     }
   })
 
-  it('excludes cronus-rsi and all 7 optional-tier skills from the bundled plugin/skills', () => {
+  it('excludes cronus-rsi and all 8 optional-tier skills from the bundled plugin/skills', () => {
     for (const skill of [
       'cronus-rsi',
       'blast-radius',
       'diagnosing-bugs',
       'grilling',
+      'in-your-own-words',
       'tdd',
       'code-review',
       'correct',

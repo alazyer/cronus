@@ -46,7 +46,7 @@ function parseFrontmatter(content: string): Record<string, string> {
 describe('@cronus/skills manifest', () => {
   const manifest = loadManifest()
 
-  it('declares schema version 1 and the exact 9 curated skill ids and tiers', () => {
+  it('declares schema version 1 and the exact 10 curated skill ids and tiers', () => {
     expect(manifest.schemaVersion).toBe(1)
     expect(manifest.skills.map(skill => skill.id).sort()).toEqual([
       'blast-radius',
@@ -57,6 +57,7 @@ describe('@cronus/skills manifest', () => {
       'cronus-setup',
       'diagnosing-bugs',
       'grilling',
+      'in-your-own-words',
       'tdd',
     ])
     expect(manifest.skills.filter(skill => skill.tier === 'core').map(skill => skill.id).sort()).toEqual([
@@ -70,6 +71,7 @@ describe('@cronus/skills manifest', () => {
       'create-verification-skill',
       'diagnosing-bugs',
       'grilling',
+      'in-your-own-words',
       'tdd',
     ])
   })
@@ -94,8 +96,8 @@ describe('@cronus/skills manifest', () => {
     expect(frontmatter.description).toBe(skill.description)
   })
 
-  it('sets disable-model-invocation: true on exactly the 3 explicit-invocation skills', () => {
-    const manualOnly = new Set(['blast-radius', 'correct', 'create-verification-skill'])
+  it('sets disable-model-invocation: true on exactly the 4 explicit-invocation skills', () => {
+    const manualOnly = new Set(['blast-radius', 'correct', 'create-verification-skill', 'in-your-own-words'])
     for (const skill of manifest.skills) {
       const skillPath = path.join(skillsDir, skill.id, 'SKILL.md')
       expect(fs.existsSync(skillPath), `missing ${skill.id}/SKILL.md`).toBe(true)
@@ -157,6 +159,20 @@ describe('@cronus/skills manifest', () => {
     expect(content).not.toContain('tests.md')
     expect(content).not.toContain('mocking.md')
     expect(content).not.toContain('codebase-design')
+  })
+
+  it('in-your-own-words requires code-grounded restatement and confirmation before planning or editing', () => {
+    const content = fs.readFileSync(path.join(skillsDir, 'in-your-own-words', 'SKILL.md'), 'utf-8')
+    expect(content).toContain('Non-goals')
+    expect(content).toContain('Acceptance checks')
+    expect(content).toContain('confirm')
+    expect(content).not.toContain('.cursor/')
+  })
+
+  it('grilling ends with an in-your-own-words restatement before planning or acting', () => {
+    const content = fs.readFileSync(path.join(skillsDir, 'grilling', 'SKILL.md'), 'utf-8')
+    expect(content).toContain('in your own words')
+    expect(content).toContain('non-goals')
   })
 
   it('create-verification-skill detects host skill root and ships feature-map references', () => {

@@ -46,9 +46,19 @@
       "tier": "optional",
       "description": "Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.",
       "provenance": {
-        "origin": "github.com/mattpocock/skills/tree/main/skills/productivity/grilling",
+        "origin": "github.com/mattpocock/skills/tree/main/skills/productivity/grilling (added closing in-your-own-words confirmation step)",
         "license": "MIT",
-        "vendoredAt": "2026-12-15"
+        "vendoredAt": "2026-12-18"
+      }
+    },
+    {
+      "id": "in-your-own-words",
+      "tier": "optional",
+      "description": "Restate the task, non-goals, assumptions, boundaries, and acceptance checks in plain words from the actual codebase before planning or editing. Use for /in-your-own-words.",
+      "provenance": {
+        "origin": "self-developed (authored locally, not vendored from a third party)",
+        "license": "Apache-2.0",
+        "vendoredAt": "2026-12-18"
       }
     },
     {
