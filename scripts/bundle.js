@@ -17,10 +17,7 @@ async function bundle() {
     platform: 'node',
     target: 'node20',
     format: 'esm',
-    outfile,
-    external: [
-      'typescript'
-    ]
+    outfile
   })
 
   // Ensure executable permission

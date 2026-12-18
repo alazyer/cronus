@@ -16,7 +16,7 @@ async function evolve() {
 
   // Step 1: Pre-build test & verification
   console.log('🧪 Step 1: Running pre-flight verification...')
-  execSync('node dist/bin/cronus.mjs verify .', { stdio: 'inherit', cwd: rootDir })
+  execSync('pnpm run typecheck && pnpm test', { stdio: 'inherit', cwd: rootDir })
 
   // Step 2: Build & Pack
   console.log('\n📦 Step 2: Compiling workspace and packing fresh distribution...')
@@ -31,11 +31,8 @@ async function evolve() {
 
   // Step 4: Verify installed global CLI
   console.log('\n🧪 Step 4: Verifying newly installed global cronus CLI...')
-  execSync('cronus verify .', { stdio: 'inherit', cwd: rootDir })
-
-  // Step 5: Signoff
-  console.log('\n📦 Step 5: Emitting delivery signoff...')
-  execSync('cronus signoff "Autonomous Hourly Self-Evolution" .', { stdio: 'inherit', cwd: rootDir })
+  execSync('cronus --help', { stdio: 'inherit', cwd: rootDir })
+  execSync('cronus skills list --json', { stdio: 'inherit', cwd: rootDir })
 
   console.log(`\n=============================================================`)
   console.log(`✨ Cronus successfully self-evolved, packaged, and reinstalled!`)

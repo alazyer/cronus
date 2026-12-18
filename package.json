@@ -1,7 +1,7 @@
 {
   "name": "cronus-sdlc-harness",
   "version": "0.4.0",
-  "description": "Cronus Full-Chain SDLC Harness on Cordis micro-kernel",
+  "description": "Cronus native-first local delivery governance harness",
   "private": true,
   "type": "module",
   "engines": { "node": "^22.19.0 || >=24.0.0" },
@@ -16,7 +16,6 @@
   "devDependencies": {
     "@vitest/coverage-v8": "^3.2.7",
     "@types/node": "^22.13.9",
-    "cordis": "^4.0.0-rc.12",
     "esbuild": "^0.28.2",
     "typescript": "^5.8.2",
     "vitest": "^3.0.7"

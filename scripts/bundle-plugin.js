@@ -5,8 +5,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const host = process.argv[2]
-if (!['pi', 'dsh', 'opencode', 'copilot'].includes(host)) {
-  throw new Error('Expected plugin host: pi, dsh, opencode or copilot')
+if (!['pi', 'opencode', 'copilot'].includes(host)) {
+  throw new Error('Expected plugin host: pi, opencode or copilot')
 }
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const packageRoot = path.join(root, 'packages', `cronus-${host}`)

@@ -16,6 +16,8 @@ async function pack() {
   const distPackagesDir = path.resolve(distDir, 'packages')
   const stagingDir = path.resolve(distDir, 'pack-staging', 'cronus')
 
+  fs.rmSync(stagingDir, { recursive: true, force: true })
+  fs.rmSync(distPackagesDir, { recursive: true, force: true })
   fs.mkdirSync(distBinDir, { recursive: true })
   fs.mkdirSync(distPackagesDir, { recursive: true })
   fs.mkdirSync(path.join(stagingDir, 'bin'), { recursive: true })
@@ -28,11 +30,11 @@ async function pack() {
   console.log('\n🔨 Step 2: Creating standalone CLI bundle...')
   execSync('node scripts/bundle.js', { stdio: 'inherit', cwd: rootDir })
 
-  // 3. Include self-contained native adapters alongside the legacy CLI.
+  // 3. Include self-contained native adapters alongside the native-first CLI.
   console.log(`\n🎁 Step 3: Generating standalone CLI distributable tarball (${standaloneTarball})...`)
   fs.copyFileSync(path.join(distBinDir, 'cronus.mjs'), path.join(stagingDir, 'bin', 'cronus.mjs'))
   fs.chmodSync(path.join(stagingDir, 'bin', 'cronus.mjs'), 0o755)
-  const hosts = ['pi', 'dsh', 'opencode', 'copilot']
+  const hosts = ['pi', 'opencode', 'copilot']
   for (const host of hosts) {
     const pluginDir = path.join(stagingDir, 'plugins', host)
     fs.mkdirSync(pluginDir, { recursive: true })
@@ -52,6 +54,8 @@ async function pack() {
   for (const file of ['native-plugins.md', 'host-compatibility.md']) {
     fs.copyFileSync(path.join(rootDir, 'docs', file), path.join(stagingDir, 'docs', file))
   }
+  fs.mkdirSync(path.join(stagingDir, 'templates'), { recursive: true })
+  fs.copyFileSync(path.join(rootDir, 'templates', 'SPEC.md'), path.join(stagingDir, 'templates', 'SPEC.md'))
 
   if (fs.existsSync(path.resolve(rootDir, 'DISTRIBUTION.md'))) {
     fs.copyFileSync(path.resolve(rootDir, 'DISTRIBUTION.md'), path.join(stagingDir, 'README.md'))
@@ -61,16 +65,13 @@ async function pack() {
   const standalonePkgJson = {
     name: 'cronus',
     version,
-    description: 'Cronus local delivery governance, native plugins and legacy standalone CLI',
+    description: 'Cronus native-first local delivery governance CLI and plugins',
     type: 'module',
     bin: {
       cronus: './bin/cronus.mjs'
     },
-    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs', 'plugins/copilot/plugin', 'skills.json', 'skills'],
-    engines: { node: '>=20' },
-    dependencies: {
-      typescript: JSON.parse(fs.readFileSync(path.join(rootDir, 'node_modules/typescript/package.json'), 'utf8')).version
-    }
+    files: ['bin/cronus.mjs', 'README.md', 'DISTRIBUTION.md', 'docs/native-plugins.md', 'docs/host-compatibility.md', 'templates/SPEC.md', ...hosts.map(host => `plugins/${host}/index.mjs`), 'plugins/opencode/index-v2.mjs', 'plugins/copilot/plugin', 'skills.json', 'skills'],
+    engines: { node: '>=20' }
   }
 
   fs.writeFileSync(
@@ -88,15 +89,11 @@ async function pack() {
   console.log('\n🎁 Step 4: Generating internal module tarballs...')
   const packages = [
     'cronus-guard',
-    'cronus-self-verifier',
-    'cronus-repo-intel',
-    'cronus-evidence',
-    'cronus-llm',
     'cronus-core',
     'cronus-pi',
-    'cronus-dsh',
     'cronus-opencode',
-    'cronus-copilot'
+    'cronus-copilot',
+    'cronus-skills'
   ]
 
   for (const pkg of packages) {
@@ -115,6 +112,7 @@ async function pack() {
     const prefix = path.join(smoke, 'cli')
     execFileSync('npm', ['install', '-g', '--prefix', prefix, path.join(distPackagesDir, standaloneTarball), '--ignore-scripts', '--no-audit', '--no-fund'], { stdio: 'pipe' })
     assert.equal(JSON.parse(fs.readFileSync(path.join(prefix, 'lib/node_modules/cronus/package.json'), 'utf8')).version, version)
+    assert.ok(fs.existsSync(path.join(prefix, 'lib/node_modules/cronus/templates/SPEC.md')), 'Packaged CLI must include templates/SPEC.md')
     const installedCronusBin = path.join(prefix, 'bin', 'cronus')
     const worktree = path.join(smoke, 'worktree')
     fs.mkdirSync(path.join(worktree, '.git'), { recursive: true })
@@ -147,8 +145,8 @@ else process.exit(2)
 `, { mode: 0o755 })
     const copilotHome = path.join(smoke, 'copilot-home')
     const invoke = args => execFileSync(installedCronusBin, args, { encoding: 'utf8', cwd: worktree, env: { ...process.env, COPILOT_HOME: copilotHome, PATH: `${hostBin}${path.delimiter}${process.env.PATH ?? ''}` } })
-    assert.ok(invoke(['ground', worktree]).includes('Gate 1'), 'Legacy grounding must remain available')
-    fs.writeFileSync(path.join(worktree, 'cronus.config.json'), '{invalid legacy config')
+    assert.ok(invoke(['--help']).includes('Native-first'), 'Native-first CLI help must be available')
+    assert.equal(JSON.parse(invoke(['skills', 'list', '--json'])).ok, true)
     for (const host of ['pi', 'opencode', 'copilot']) {
       const args = host === 'copilot'
         ? ['plugin', 'install', host]
@@ -206,7 +204,7 @@ else process.exit(2)
         assert.equal(fs.existsSync(path.join(packageDir, 'plugin/com.github.copilot/extensions')), false)
       }
       const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
-      assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
+      assert.equal(typeof module.default, 'function')
       if (host === 'opencode') {
         const v2 = await import(pathToFileURL(path.join(packageDir, 'dist/v2.js')).href)
         assert.equal(v2.default?.id, 'cronus')
