@@ -62,7 +62,7 @@ describe('Cronus Copilot CLI Plugin Package', () => {
   })
 
   it('excludes optional-tier skills from the bundled plugin/skills', () => {
-    for (const skill of ['grilling', 'tdd', 'code-review', 'handoff', 'wizard', 'writing-for-agents', 'commit-it', 'resolving-merge-conflicts']) {
+    for (const skill of ['grilling', 'tdd', 'code-review', 'handoff', 'wizard', 'writing-for-agents', 'commit-it', 'resolving-merge-conflicts', 'reframe', 'sharpen', 'correct', 'create-verification-skill']) {
       const pluginSkillDir = path.join(pluginDir, 'skills', skill)
       expect(fs.existsSync(pluginSkillDir), `optional skill ${skill} must not be bundled into plugin/skills`).toBe(false)
     }

@@ -50,12 +50,16 @@ describe('@cronus/skills manifest', () => {
     expect(manifest.skills.map(skill => skill.id).sort()).toEqual([
       'code-review',
       'commit-it',
+      'correct',
+      'create-verification-skill',
       'cronus',
       'cronus-rsi',
       'cronus-setup',
       'grilling',
       'handoff',
+      'reframe',
       'resolving-merge-conflicts',
+      'sharpen',
       'tdd',
       'wizard',
       'writing-for-agents',
@@ -88,6 +92,23 @@ describe('@cronus/skills manifest', () => {
       if (entry.isDirectory()) {
         expect(declared.has(entry.name), `undeclared skill directory: ${entry.name}`).toBe(true)
       }
+    }
+  })
+
+  it('create-verification-skill detects host skill root and ships feature-map references', () => {
+    const skillDir = path.join(skillsDir, 'create-verification-skill')
+    const content = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf-8')
+    expect(content).toContain('<skills-dir>/verify-<app>/')
+    expect(content).toContain('.github/skills')
+    expect(content).toContain('.claude/skills')
+    expect(content).toContain('.cursor/skills')
+    expect(content).toContain('.opencode/skill')
+    expect(content).toContain('.pi/skills')
+    expect(content).toContain('.agents/skills')
+    expect(content).not.toContain('.cursor/skills/verify-<app>/')
+    expect(content).not.toContain('/maintain-verification-skill')
+    for (const file of ['README.md', 'create-note.md', 'search.md']) {
+      expect(fs.existsSync(path.join(skillDir, 'references', 'feature-map-example', file))).toBe(true)
     }
   })
 })

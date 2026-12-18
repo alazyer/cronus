@@ -110,6 +110,46 @@
         "license": "MIT",
         "vendoredAt": "2026-12-15"
       }
+    },
+    {
+      "id": "reframe",
+      "tier": "optional",
+      "description": "Teach the expert words for what the operator is building, borrow words from neighboring fields that solved the same problem, then rewrite their description with them. Use for /reframe.",
+      "provenance": {
+        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/reframe",
+        "license": "MIT",
+        "vendoredAt": "2026-12-18"
+      }
+    },
+    {
+      "id": "sharpen",
+      "tier": "optional",
+      "description": "Make a task deeper, not bigger, then rewrite the prompt. Use for /sharpen.",
+      "provenance": {
+        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/sharpen",
+        "license": "MIT",
+        "vendoredAt": "2026-12-18"
+      }
+    },
+    {
+      "id": "correct",
+      "tier": "optional",
+      "description": "Find the mistakes agents keep repeating in this repo and make each one impossible. Try architecture first, then types, then a lint whose error names the fix, then a test, and write docs last. Prove each check fails on a real past mistake. Repeat this each time the operator corrects you. Use for /correct.",
+      "provenance": {
+        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/correct",
+        "license": "MIT",
+        "vendoredAt": "2026-12-18"
+      }
+    },
+    {
+      "id": "create-verification-skill",
+      "tier": "optional",
+      "description": "Generate a project-local verification skill that drives your app the way a user does — any language, framework, or platform. Use for /create-verification-skill, \"make a control skill for this repo\", or when a project has no scripted way to prove UI/CLI/service behavior.",
+      "provenance": {
+        "origin": "github.com/cursor/plugins/tree/main/pstack/skills/create-verification-skill (adapted for host-detected skill location)",
+        "license": "MIT",
+        "vendoredAt": "2026-12-18"
+      }
     }
   ]
 }
