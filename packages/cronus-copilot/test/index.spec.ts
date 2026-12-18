@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import createCronusPlugin, { extractHumanCommand, runHookCli, startBridge } from '../src/index.js'
 import { isRecord } from '@cronus/core/native'
-import { enablePlaybook, enableTaste } from '../../cronus-core/test/native-fixture.js'
+import { configurePolicy } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -30,8 +30,7 @@ function fixture() {
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
     checks: [{ id: 'value', description: 'AC1 value equals 2', command }],
-    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }],
-    knowledge: { mode: 'suggest' }
+    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }]
   }))
   return { root, command }
 }
@@ -48,7 +47,7 @@ function submitHumanPrompt(
   })
 }
 
-it('exposes the six delivery tools and optional knowledge tool over MCP JSON-RPC', () => {
+it('exposes the six delivery tools over MCP JSON-RPC', () => {
   const { root } = fixture()
   const plugin = createCronusPlugin(root)
   const init = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })
@@ -59,7 +58,7 @@ it('exposes the six delivery tools and optional knowledge tool over MCP JSON-RPC
   const listed = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
   const tools = (listed?.result as { tools: { name: string }[] }).tools
   expect(tools.map(tool => tool.name).sort()).toEqual([
-    'cronus_cancel', 'cronus_finalize', 'cronus_implemented', 'cronus_knowledge', 'cronus_plan', 'cronus_status', 'cronus_verify'
+    'cronus_cancel', 'cronus_finalize', 'cronus_implemented', 'cronus_plan', 'cronus_status', 'cronus_verify'
   ])
 
   const noRunStatus = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'cronus_status', arguments: {} } })
@@ -107,9 +106,9 @@ it('executes /cronus commands through userPromptSubmitted + userPromptTransforme
   expect(passthrough).toBeUndefined()
 })
 
-it('loads a new investigation playbook from the packaged plugin server bundle', async () => {
+it('loads readOnly policy enforcement from the packaged plugin server bundle', async () => {
   const { root } = fixture()
-  enablePlaybook(root, 'read-only-investigation')
+  configurePolicy(root, { readOnly: true })
   const filename = path.resolve('packages/cronus-copilot/plugin/server/index.mjs')
   const packaged: typeof import('../src/index.js') = await import(pathToFileURL(filename).href)
   const plugin = packaged.default(root)
@@ -117,9 +116,7 @@ it('loads a new investigation playbook from the packaged plugin server bundle', 
     properties: { baseline: { type: 'boolean' } }
   })
   const started = plugin.humanCommand('start L1', 'packaged')
-  expect(started).toMatchObject({
-    playbook: { id: 'read-only-investigation', source: 'builtin' }
-  })
+  expect(started).toMatchObject({ outcome: 'active', stage: 'understand' })
 })
 
 it('reports an error rewrite for an invalid /cronus command', () => {
@@ -193,15 +190,13 @@ it('releases ownership and forgets pending shell correlations on sessionEnd', ()
 })
 
 it.each([
-  { taste: false, baseline: false, missingBaselineOutput: false, summarizedBaseline: false },
-  { taste: true, baseline: false, missingBaselineOutput: false, summarizedBaseline: false },
-  { taste: false, baseline: true, missingBaselineOutput: false, summarizedBaseline: false },
-  { taste: false, baseline: true, missingBaselineOutput: true, summarizedBaseline: false },
-  { taste: false, baseline: true, missingBaselineOutput: false, summarizedBaseline: true }
-])('runs a full L1 delivery through MCP tools + command hooks and real shell execution (%j)', ({ taste, baseline, missingBaselineOutput, summarizedBaseline }) => {
+  { baseline: false, missingBaselineOutput: false, summarizedBaseline: false },
+  { baseline: true, missingBaselineOutput: false, summarizedBaseline: false },
+  { baseline: true, missingBaselineOutput: true, summarizedBaseline: false },
+  { baseline: true, missingBaselineOutput: false, summarizedBaseline: true }
+])('runs a full L1 delivery through MCP tools + command hooks and real shell execution (%j)', ({ baseline, missingBaselineOutput, summarizedBaseline }) => {
   const { root, command } = fixture()
-  if (taste) enableTaste(root)
-  if (baseline) enablePlaybook(root, 'performance-investigation')
+  if (baseline) configurePolicy(root, { requiredPlanSections: ['Workload & Metric', 'Evidence & Hypothesis', 'Change & Verification Plan'] })
   const plugin = createCronusPlugin(root)
   const sessionId = 'l1-session'
 
@@ -238,27 +233,18 @@ it.each([
 
   submitHumanPrompt(plugin, sessionId, root, '/cronus start L1')
   let status = call('cronus_status')
-  const tasteContext = status.taste
-  if (taste) expect(tasteContext).toMatchObject({ profileId: 'minimal-change' })
-  else expect(tasteContext).toBeUndefined()
   const activation = status.activation as { probes: { id: string; command: string }[] }
   for (const probe of activation.probes) {
     const { denied } = runBash(probe.command)
     expect(denied, probe.id).toBe(probe.id === 'activation-guard')
   }
   status = call('cronus_status')
-  const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
   const plan = baseline
     ? '## Workload & Metric\nValue check.\n## Evidence & Hypothesis\nValue is wrong.\n## Change & Verification Plan\nChange value and run check.'
     : 'Change value to 2; verify AC1 with node test'
   status = call('cronus_plan', {
-    expectedRevision: status.revision, content: plan,
-    ...(taste ? { advisoryNotes } : {})
+    expectedRevision: status.revision, content: plan
   })
-  if (taste) {
-    if (!isRecord(status.plan) || typeof status.plan.artifact !== 'string') throw new Error('Missing plan')
-    expect(JSON.parse(fs.readFileSync(path.join(root, status.plan.artifact), 'utf8'))).toMatchObject({ advisoryNotes })
-  }
   submitHumanPrompt(plugin, sessionId, root, `/cronus approve ${status.revision}`)
   status = call('cronus_status')
   expect(status.stage).not.toBe('planned')
@@ -310,19 +296,14 @@ it.each([
   status = call('cronus_finalize', { expectedRevision: status.revision })
   expect(status.success).toBe(true)
   expect(status.achieved).toBe('local_verified')
-  expect(status.taste).toEqual(tasteContext)
 }, 15_000)
 
-it('enforces playbook minLevel and plan sections through Copilot plugin hooks', () => {
+it('enforces readOnly and requiredPlanSections through Copilot plugin hooks', () => {
   const { root } = fixture()
-  enablePlaybook(root, 'risky-change')
+  configurePolicy(root, { readOnly: true, requiredPlanSections: ['Investigation'] })
   const plugin = createCronusPlugin(root)
-  const blockedL1 = submitHumanPrompt(plugin, 's-pb', root, '/cronus start L1')
-  expect(String(blockedL1?.modifiedTransformedPrompt)).toContain('requires delivery level L2')
-
-  enablePlaybook(root, 'bug-fix')
   const started = submitHumanPrompt(plugin, 's-pb', root, '/cronus start L1')
-  expect(String(started?.modifiedTransformedPrompt)).toContain('"id": "bug-fix"')
+  expect(String(started?.modifiedTransformedPrompt)).toContain('"stage": "understand"')
   plugin.handleHook('sessionEnd', { sessionId: 's-pb', timestamp: Date.now(), cwd: root, reason: 'user_exit' })
 })
 

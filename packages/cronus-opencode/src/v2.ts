@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, GUARD_BLOCK_PREFIX,
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, GUARD_BLOCK_PREFIX,
   isRecord, nativeText, nativeTextAvailable, nativeToolAction, previewNativeStart
 } from '@cronus/core/native'
 
@@ -346,27 +346,13 @@ export default {
       name: definition.name,
       description: definition.description + (definition.name === 'cronus_status'
         ? '\nOpenCode: request cronus_control with a manual allow-once decision.\n' + NATIVE_WORKFLOW : ''),
-      input: schema(definition.name === 'cronus_plan'
-        ? { ...fields, advisoryNotes: { type: 'string', minLength: 1, maxLength: 200000 } }
-        : definition.name === 'cronus_implemented' ? { ...fields, baseline: { type: 'boolean' } } : fields),
+      input: schema(definition.name === 'cronus_implemented' ? { ...fields, baseline: { type: 'boolean' } } : fields),
       options: { codemode: false },
       execute: async (input, ctx) => {
         if (!isRecord(input) || ctx.codemode || ctx.automation) throw new Error('Direct Cronus invocation required')
         return { content: JSON.stringify(session(ctx.sessionID).tool(definition.name, input)) }
       }
     }))
-    definitions.push({
-      name: KNOWLEDGE_TOOL.name, description: KNOWLEDGE_TOOL.description,
-      input: schema({
-        action: { enum: ['propose', 'lookup'] }, content: { type: 'string', minLength: 1, maxLength: 200000 },
-        expectedRevision: fields.expectedRevision, operationId: { type: 'string', minLength: 1 }
-      }, ['action', 'content']),
-      options: { codemode: false },
-      execute: async (input, ctx) => {
-        if (!isRecord(input) || ctx.codemode || ctx.automation) throw new Error('Direct Cronus invocation required')
-        return { content: JSON.stringify(session(ctx.sessionID).knowledgeTool(input)) }
-      }
-    })
     definitions.push({
       name: 'cronus_control',
       description: 'Request human Cronus control through a native manual allow-once permission.',

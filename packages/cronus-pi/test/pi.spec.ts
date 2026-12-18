@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process'
 import {
   createAgentSession, discoverAndLoadExtensions, SessionManager, SettingsManager
 } from '@earendil-works/pi-coding-agent'
-import { isRecord, nativeText, KnowledgeStore } from '@cronus/core/native'
-import { enablePlaybook, enableTaste } from '../../cronus-core/test/native-fixture.js'
+import { isRecord, nativeText } from '@cronus/core/native'
+import { configurePolicy } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 const shellLogs: string[] = []
@@ -36,17 +36,16 @@ it('loads the emitted self-contained extension through pinned Pi autodiscovery i
   expect(loaded.extensions).toHaveLength(1)
   const extension = loaded.extensions[0]!
   expect([...extension.tools.keys()].sort()).toEqual([
-    'cronus_cancel', 'cronus_finalize', 'cronus_implemented', 'cronus_knowledge', 'cronus_plan', 'cronus_status', 'cronus_verify'
+    'cronus_cancel', 'cronus_finalize', 'cronus_implemented', 'cronus_plan', 'cronus_status', 'cronus_verify'
   ])
   expect(extension.tools.get('cronus_implemented')).toHaveProperty('definition.parameters.properties.baseline')
   expect(extension.commands.has('cronus')).toBe(true)
 })
 
 it.each([
-  { level: 'L1', taste: false, baseline: false }, { level: 'L2', taste: false, baseline: false },
-  { level: 'L1', taste: true, baseline: false }, { level: 'L2', taste: true, baseline: false },
-  { level: 'L1', taste: false, baseline: true }
-] as const)('runs $level through actual Pi tools without a model call (taste: $taste, baseline: $baseline)', async ({ level, taste, baseline }) => {
+  { level: 'L1', baseline: false }, { level: 'L2', baseline: false },
+  { level: 'L1', baseline: true }
+] as const)('runs $level through actual Pi tools without a model call (baseline: $baseline)', async ({ level, baseline }) => {
   const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-pi-flow-')))
   roots.push(temporary)
   const root = path.join(temporary, ' project ')
@@ -71,11 +70,9 @@ it.each([
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
     checks: [{ id: 'value', description: 'AC1 value equals 2', command }],
-    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }],
-    knowledge: { mode: 'suggest' }
+    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }]
   }))
-  if (taste) enableTaste(root)
-  if (baseline) enablePlaybook(root, 'performance-investigation')
+  if (baseline) configurePolicy(root, { requiredPlanSections: ['Workload & Metric', 'Evidence & Hypothesis', 'Change & Verification Plan'] })
   const extensions = await discoverAndLoadExtensions([], root, agentDir)
   const resourceLoader = {
     getExtensions: () => extensions,
@@ -94,7 +91,7 @@ it.each([
     cwd: root, agentDir, resourceLoader,
     settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
     sessionManager: SessionManager.inMemory(root),
-    tools: ['bash', 'write', 'cronus_status', 'cronus_plan', 'cronus_implemented', 'cronus_verify', 'cronus_finalize', 'cronus_knowledge']
+    tools: ['bash', 'write', 'cronus_status', 'cronus_plan', 'cronus_implemented', 'cronus_verify', 'cronus_finalize']
   })
   try {
     await session.bindExtensions({ mode: 'print' })
@@ -125,9 +122,6 @@ it.each([
       return parsed
     }
     let status = await call('cronus_status')
-    const tasteContext = status.taste
-    if (taste) expect(tasteContext).toMatchObject({ profileId: 'minimal-change' })
-    else expect(tasteContext).toBeUndefined()
     if (!isRecord(status.activation) || !Array.isArray(status.activation.probes)) throw new Error('Native activation work missing')
     for (const probe of status.activation.probes) {
       if (!isRecord(probe) || typeof probe.command !== 'string') throw new Error('Invalid native activation command')
@@ -139,18 +133,12 @@ it.each([
     expect(status.activation.initialInventory.entries).toContainEqual({ status: 'A ', path: 'src/value.ts' })
     expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: 'user-notes.txt' })
     expect(status.activation.initialInventory.entries).toContainEqual({ status: '??', path: ' ' })
-    const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
     status = await call('cronus_plan', {
       expectedRevision: status.revision,
       content: baseline
         ? '## Workload & Metric\nValue check.\n## Evidence & Hypothesis\nValue is wrong.\n## Change & Verification Plan\nChange value and run check.'
-        : 'Change value to 2; verify AC1 with native node test',
-      ...(taste ? { advisoryNotes } : {})
+        : 'Change value to 2; verify AC1 with native node test'
     })
-    if (taste) {
-      if (!isRecord(status.plan) || typeof status.plan.artifact !== 'string') throw new Error('Missing plan')
-      expect(JSON.parse(fs.readFileSync(path.join(root, status.plan.artifact), 'utf8'))).toMatchObject({ advisoryNotes })
-    }
     await control.handler(`approve ${status.revision}`, runner.createCommandContext())
     if (baseline) {
       status = await call('cronus_status')
@@ -181,52 +169,10 @@ it.each([
         status = await call('cronus_status')
       }
     }
-    const forbidden = await execute('cronus_knowledge', { action: 'accept', content: '{}' })
-    expect(forbidden.isError).toBe(true)
-    if (!Array.isArray(status.checks) || !isRecord(status.checks[0])) throw new Error('Missing native check')
-    const candidate = {
-      claim: 'Preserve surrounding whitespace in the canonical worktree path when matching native check cwd.',
-      reuseWhen: 'When using native verification in a whitespace-suffixed worktree.',
-      reasonToKeep: 'Avoids binding the check to a different directory after trimming its path.',
-      evidenceRefs: [status.checks[0].artifact],
-      appliesTo: ['src/value.ts']
-    }
-    const proposal = await execute('cronus_knowledge', {
-      action: 'propose', content: JSON.stringify(candidate), expectedRevision: status.revision, operationId: 'pi-knowledge'
-    })
-    expect(proposal.isError, nativeText(proposal.result)).toBe(false)
-    const proposed: unknown = JSON.parse(nativeText(proposal.result))
-    if (!isRecord(proposed) || !isRecord(proposed.record) || typeof proposed.record.id !== 'string') {
-      throw new Error('Missing knowledge proposal')
-    }
-    const recordId = proposed.record.id
-    const store = new KnowledgeStore(root)
-    const premature = store.preview(recordId)
-    await expect(control.handler(`knowledge accept ${recordId} ${premature.revision} ${premature.digest}`,
-      runner.createCommandContext())).rejects.toThrow()
     status = await call('cronus_status')
     status = await call('cronus_finalize', { expectedRevision: status.revision })
     expect(status.success).toBe(true)
     expect(status.achieved).toBe(level === 'L1' ? 'local_verified' : 'review_completed')
-    expect(status.taste).toEqual(tasteContext)
-    const late = await execute('cronus_knowledge', { action: 'propose', content: JSON.stringify(candidate) })
-    expect(late.isError).toBe(true)
-    const preview = store.preview(recordId)
-    await control.handler(`knowledge inspect ${recordId}`, runner.createCommandContext())
-    await control.handler(`knowledge accept ${recordId} ${preview.revision} ${preview.digest}`, runner.createCommandContext())
-    await control.handler(`knowledge open ${status.runId}`, runner.createCommandContext())
-    const found = await execute('cronus_knowledge', {
-      action: 'lookup', content: '{"query":"whitespace","paths":["src/value.ts"]}'
-    })
-    expect(found.isError, nativeText(found.result)).toBe(false)
-    expect(JSON.parse(nativeText(found.result))).toMatchObject({ outcome: 'found', records: [{ id: recordId }] })
-    const accepted = store.preview(recordId)
-    await control.handler(`knowledge deprecate ${recordId} ${accepted.revision} ${accepted.digest}`, runner.createCommandContext())
-    const excluded = await execute('cronus_knowledge', {
-      action: 'lookup', content: '{"query":"whitespace","paths":["src/value.ts"]}'
-    })
-    expect(JSON.parse(nativeText(excluded.result))).toMatchObject({ records: [] })
-    await control.handler('knowledge close', runner.createCommandContext())
     expect(fs.readFileSync(path.join(root, 'user-notes.txt'), 'utf8')).toBe('Pre-existing user notes')
     expect(fs.readFileSync(path.join(root, ' '), 'utf8')).toBe('Pre-existing whitespace-named file')
   } finally {

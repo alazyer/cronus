@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import cronus from '../src/v2.js'
-import { enablePlaybook, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { configurePolicy, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 import { NativeSession } from '@cronus/core/native'
 
 type Host = Parameters<typeof cronus.setup>[0]
@@ -342,7 +342,7 @@ it('correlates concurrent calls independently when exit and after arrive out of 
 
 it.each([false, true])('completes L1 with correlated evidence (missing baseline output: %s)', async missingBaselineOutput => {
   const f = await fixture()
-  if (missingBaselineOutput) enablePlaybook(f.root, 'performance-investigation')
+  if (missingBaselineOutput) configurePolicy(f.root, { requiredPlanSections: ['Metric', 'Change'] })
   await f.run('cronus_control', { command: 'start L1' })
   let status = await f.run('cronus_status', {})
   let denial = ''
@@ -373,7 +373,7 @@ it.each([false, true])('completes L1 with correlated evidence (missing baseline 
   status = await f.run('cronus_plan', {
     expectedRevision: status.revision,
     content: missingBaselineOutput
-      ? status.playbook.requiredPlanSections.map((section: string) => `## ${section}\nPlanned.`).join('\n')
+      ? '## Metric\nBaseline timing.\n## Change\nUpdate value and verify.'
       : 'Keep value 2 and verify AC1'
   })
   status = await f.run('cronus_control', { command: `approve ${status.revision}` })

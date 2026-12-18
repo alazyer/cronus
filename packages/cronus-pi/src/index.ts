@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, isRecord, nativeText, nativeTextAvailable, nativeToolAction, NativeDeliveryError
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, isRecord, nativeText, nativeTextAvailable, nativeToolAction, NativeDeliveryError
 } from '@cronus/core/native'
 
 export default function cronus(pi: ExtensionAPI): void {
@@ -24,16 +24,12 @@ export default function cronus(pi: ExtensionAPI): void {
     operationId: Type.Optional(Type.String())
   }
   const parameters = Type.Object(properties, { additionalProperties: false })
-  const planParameters = Type.Object({
-    ...properties,
-    advisoryNotes: Type.Optional(Type.String({ minLength: 1, maxLength: 200_000 }))
-  }, { additionalProperties: false })
   const implementedParameters = Type.Object({
     ...properties, baseline: Type.Optional(Type.Boolean())
   }, { additionalProperties: false })
 
   pi.registerCommand('cronus', {
-    description: 'Human Cronus controls: start L1|L2, status, approve <revision>, review, cancel, release, resume, knowledge',
+    description: 'Human Cronus controls: start L1|L2, status, approve <revision>, review, cancel, release, resume',
     handler: async (raw, ctx) => {
       const state = session(ctx.cwd, ctx.sessionManager.getSessionId()).humanCommand(raw)
       pi.sendMessage({ customType: 'cronus', content: JSON.stringify(state, null, 2), display: true })
@@ -45,30 +41,13 @@ export default function cronus(pi: ExtensionAPI): void {
       name: definition.name,
       label: definition.name,
       description: definition.description,
-      parameters: definition.name === 'cronus_plan' ? planParameters
-        : definition.name === 'cronus_implemented' ? implementedParameters : parameters,
+      parameters: definition.name === 'cronus_implemented' ? implementedParameters : parameters,
       execute: async (_callId, args, _signal, _update, ctx) => {
         const status = session(ctx.cwd, ctx.sessionManager.getSessionId()).tool(definition.name, args)
         return { content: [{ type: 'text', text: JSON.stringify(status) }], details: status }
       }
     })
   }
-
-  pi.registerTool({
-    name: KNOWLEDGE_TOOL.name,
-    label: KNOWLEDGE_TOOL.name,
-    description: KNOWLEDGE_TOOL.description,
-    parameters: Type.Object({
-      action: Type.Union([Type.Literal('propose'), Type.Literal('lookup')]),
-      content: Type.String({ minLength: 1, maxLength: 200_000 }),
-      expectedRevision: Type.Optional(Type.Integer({ minimum: 0 })),
-      operationId: Type.Optional(Type.String({ minLength: 1 }))
-    }, { additionalProperties: false }),
-    execute: async (_callId, args, _signal, _update, ctx) => {
-      const result = session(ctx.cwd, ctx.sessionManager.getSessionId()).knowledgeTool(args)
-      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }
-    }
-  })
 
   pi.on('before_agent_start', (event, ctx) => {
     if (sessions.get(ctx.sessionManager.getSessionId())?.active) {

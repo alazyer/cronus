@@ -1,8 +1,10 @@
+// Sole retained legacy compatibility shim for @opencode-ai/plugin 1.x hosts.
+// OpenCode >= 2.5.1 uses ./v2.ts (exported as @cronus/opencode/server).
 import { randomUUID, createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { tool, type Plugin, type Hooks } from '@opencode-ai/plugin'
 import {
-  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, KNOWLEDGE_TOOL, GUARD_BLOCK_PREFIX, isRecord,
+  NativeSession, NATIVE_TOOLS, NATIVE_WORKFLOW, GUARD_BLOCK_PREFIX, isRecord,
   nativeToolAction, previewNativeStart
 } from '@cronus/core/native'
 
@@ -71,24 +73,12 @@ export default async function cronus({ directory }: Pick<Parameters<Plugin>[0], 
     tools[definition.name] = tool({
       description: definition.description + (definition.name === 'cronus_status'
         ? '\nOpenCode: /cronus instructions below mean request cronus_control({command: "..."}), then obtain a native manual allow-once permission. Slash commands are not an authorization channel.\n' + NATIVE_WORKFLOW : ''),
-      args: definition.name === 'cronus_plan'
-        ? { ...args, advisoryNotes: tool.schema.string().min(1).max(200_000).optional() }
-        : definition.name === 'cronus_implemented'
-          ? { ...args, baseline: tool.schema.boolean().optional() }
+      args: definition.name === 'cronus_implemented'
+        ? { ...args, baseline: tool.schema.boolean().optional() }
         : args,
       execute: async (input, ctx) => JSON.stringify(session(ctx.sessionID).tool(definition.name, input))
     })
   }
-  tools[KNOWLEDGE_TOOL.name] = tool({
-    description: KNOWLEDGE_TOOL.description,
-    args: {
-      action: tool.schema.enum(['propose', 'lookup']),
-      content: tool.schema.string().min(1).max(200_000),
-      expectedRevision: tool.schema.number().int().nonnegative().optional(),
-      operationId: tool.schema.string().min(1).optional()
-    },
-    execute: async (input, ctx) => JSON.stringify(session(ctx.sessionID).knowledgeTool(input))
-  })
   tools.cronus_control = tool({
     description: 'Request human Cronus control through a native allow-once permission dialog. Agent text or automatic allow cannot authorize it.',
     args: { command: tool.schema.string().min(1) },

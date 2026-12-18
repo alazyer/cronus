@@ -8,7 +8,6 @@ import {
   GUARD_BLOCK_PREFIX,
   isDeliveryRunActive,
   isRecord,
-  KNOWLEDGE_TOOL,
   NATIVE_TOOLS,
   NATIVE_WORKFLOW,
   NativeSession,
@@ -99,7 +98,6 @@ const TOOL_PARAMETERS: Record<string, unknown> = {
 
 const ZERO_ARG_CONTROL_VERBS = new Set(['status', 's', 'resume', 'r', 'release', 'cancel', 'c', 'help', 'h'])
 const REVIEW_DIMENSIONS = new Set(['requirement', 'correctness', 'security'])
-const KNOWLEDGE_SUBCOMMANDS = new Set(['open', 'close', 'inspect', 'accept', 'reject', 'deprecate'])
 
 /**
  * Extracts a human `/cronus ...` control command from either a raw chat prompt
@@ -132,7 +130,6 @@ function isControlCommandSyntax(text: string): boolean {
   if (verb === 'review') {
     return tokens.length >= 5 && REVIEW_DIMENSIONS.has(a1 ?? '') && (a2 === 'pass' || a2 === 'fail') && /^\d+$/.test(a3 ?? '')
   }
-  if (verb === 'knowledge') return KNOWLEDGE_SUBCOMMANDS.has(a1 ?? '')
   return false
 }
 
@@ -184,52 +181,27 @@ export default function createCronusPlugin(directory: string): CronusPlugin {
     return managed
   }
 
-  const tools: McpToolDefinition[] = [
-    ...NATIVE_TOOLS.map(definition => ({
-      name: definition.name,
-      description: definition.description + (definition.name === 'cronus_status'
-        ? '\nCopilot CLI: /cronus commands are typed by the human directly into the chat input'
-          + ' (or via the Cronus plugin control CLI); the model cannot issue or authorize them.\n' + NATIVE_WORKFLOW
-        : definition.name === 'cronus_plan'
-          ? '\nNote: Submitting a plan transitions the run to waiting for human approval (/cronus approve <rev>).'
-          : definition.name === 'cronus_verify'
-            ? '\nNote: Run each pending check command using the native shell tool at the worktree root.'
-            : ''),
-      inputSchema: definition.name === 'cronus_plan' ? {
-        ...TOOL_PARAMETERS,
-        properties: {
-          ...(TOOL_PARAMETERS.properties as Record<string, unknown>),
-          advisoryNotes: { type: 'string', minLength: 1, maxLength: 200_000 }
-        }
-      } : definition.name === 'cronus_implemented' ? {
-        ...TOOL_PARAMETERS,
-        properties: {
-          ...(TOOL_PARAMETERS.properties as Record<string, unknown>),
-          baseline: { type: 'boolean' }
-        }
-      } : TOOL_PARAMETERS
-    })),
-    {
-      name: KNOWLEDGE_TOOL.name,
-      description: KNOWLEDGE_TOOL.description,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['propose', 'lookup'] },
-          content: { type: 'string', minLength: 1, maxLength: 200_000 },
-          expectedRevision: { type: 'integer', minimum: 0 },
-          operationId: { type: 'string', minLength: 1 }
-        },
-        required: ['action', 'content'],
-        additionalProperties: false
+  const tools: McpToolDefinition[] = NATIVE_TOOLS.map(definition => ({
+    name: definition.name,
+    description: definition.description + (definition.name === 'cronus_status'
+      ? '\nCopilot CLI: /cronus commands are typed by the human directly into the chat input'
+        + ' (or via the Cronus plugin control CLI); the model cannot issue or authorize them.\n' + NATIVE_WORKFLOW
+      : definition.name === 'cronus_plan'
+        ? '\nNote: Submitting a plan transitions the run to waiting for human approval (/cronus approve <rev>).'
+        : definition.name === 'cronus_verify'
+          ? '\nNote: Run each pending check command using the native shell tool at the worktree root.'
+          : ''),
+    inputSchema: definition.name === 'cronus_implemented' ? {
+      ...TOOL_PARAMETERS,
+      properties: {
+        ...(TOOL_PARAMETERS.properties as Record<string, unknown>),
+        baseline: { type: 'boolean' }
       }
-    }
-  ]
+    } : TOOL_PARAMETERS
+  }))
 
   function handleToolCall(name: string, args: Record<string, unknown> = {}, sessionId?: string): unknown {
-    const managed = getSession(sessionId)
-    if (name === KNOWLEDGE_TOOL.name) return managed.knowledgeTool(args as never)
-    return managed.tool(name, args as never)
+    return getSession(sessionId).tool(name, args as never)
   }
 
   function humanCommand(command: string, sessionId?: string, workspaceDir?: string): unknown {

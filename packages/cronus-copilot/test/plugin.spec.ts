@@ -24,36 +24,31 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(manifest.extensions).toBeUndefined()
   })
 
-  it('sources the cronus delivery skill from @cronus/skills with valid frontmatter and guide', () => {
+  it('sources the cronus delivery skill from @cronus/skills without legacy standalone CLI sections', () => {
     const skillPath = path.join(skillsSourceDir, 'cronus/SKILL.md')
     expect(fs.existsSync(skillPath)).toBe(true)
 
     const content = fs.readFileSync(skillPath, 'utf-8')
     expect(content).toContain('name: cronus')
     expect(content).toContain('description:')
-    expect(content).toContain('L1–L5 Delivery Autonomy')
-    expect(content).toContain('cronus ground')
-    expect(content).toContain('cronus verify')
     expect(content).toContain('cronus prd context')
     expect(content).toContain('cronus prd draft')
     expect(content).toContain('/cronus start L1|L2')
-    expect(content).toContain('cronus playbook list')
+    expect(content).toContain('cronus setup validate')
+    for (const legacy of ['cronus ground', 'cronus signoff', 'cronus fix', 'cronus run', 'cronus playbook']) {
+      expect(content, `legacy command "${legacy}" must not appear in cronus/SKILL.md`).not.toContain(legacy)
+    }
   })
 
-  it('sources the cronus-rsi self-evolution skill from @cronus/skills with valid frontmatter and guide', () => {
-    const skillPath = path.join(skillsSourceDir, 'cronus-rsi/SKILL.md')
-    expect(fs.existsSync(skillPath)).toBe(true)
+  it('bundles only the 2 core skills (cronus and cronus-setup) byte-identical to @cronus/skills', () => {
+    const bundled = fs
+      .readdirSync(path.join(pluginDir, 'skills'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort()
+    expect(bundled).toEqual(['cronus', 'cronus-setup'])
 
-    const content = fs.readFileSync(skillPath, 'utf-8')
-    expect(content).toContain('name: cronus-rsi')
-    expect(content).toContain('description:')
-    expect(content).toContain('Three-Phase Closed Loop')
-    expect(content).toContain('Triage (Signals)')
-    expect(content).toContain('Holdout Replay Verification')
-  })
-
-  it('regenerates plugin/skills from @cronus/skills at build time', () => {
-    for (const skill of ['cronus', 'cronus-rsi']) {
+    for (const skill of ['cronus', 'cronus-setup']) {
       const pluginSkill = path.join(pluginDir, 'skills', skill, 'SKILL.md')
       const sourceSkill = path.join(skillsSourceDir, skill, 'SKILL.md')
       expect(fs.existsSync(pluginSkill), `missing plugin/skills/${skill}/SKILL.md; run the @cronus/copilot build`).toBe(true)
@@ -61,10 +56,19 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     }
   })
 
-  it('excludes optional-tier skills from the bundled plugin/skills', () => {
-    for (const skill of ['grilling', 'tdd', 'code-review', 'handoff', 'wizard', 'writing-for-agents', 'commit-it', 'resolving-merge-conflicts', 'reframe', 'sharpen', 'correct', 'create-verification-skill']) {
+  it('excludes cronus-rsi and all 7 optional-tier skills from the bundled plugin/skills', () => {
+    for (const skill of [
+      'cronus-rsi',
+      'blast-radius',
+      'diagnosing-bugs',
+      'grilling',
+      'tdd',
+      'code-review',
+      'correct',
+      'create-verification-skill',
+    ]) {
       const pluginSkillDir = path.join(pluginDir, 'skills', skill)
-      expect(fs.existsSync(pluginSkillDir), `optional skill ${skill} must not be bundled into plugin/skills`).toBe(false)
+      expect(fs.existsSync(pluginSkillDir), `skill ${skill} must not be bundled into plugin/skills`).toBe(false)
     }
   })
 

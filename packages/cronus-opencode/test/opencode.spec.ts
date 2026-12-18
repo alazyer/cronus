@@ -4,9 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ToolContext } from '@opencode-ai/plugin'
 import cronus from '../src/index.js'
-import { isRecord, KnowledgeStore } from '@cronus/core/native'
+import { isRecord } from '@cronus/core/native'
 import type { NativeStatus } from '@cronus/core/native'
-import { enablePlaybook, enableTaste, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
+import { configurePolicy, inventoryOutput } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 const disposers: (() => Promise<void>)[] = []
@@ -16,7 +16,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
-async function fixture(knowledge = false) {
+async function fixture() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-opencode-')))
   roots.push(root)
   for (const dir of ['.git', 'src', 'test']) fs.mkdirSync(path.join(root, dir))
@@ -29,8 +29,7 @@ async function fixture(knowledge = false) {
   fs.writeFileSync(path.join(root, 'cronus.native.json'), JSON.stringify({
     requirements: 'SPEC.md', scope: ['src', 'test', 'package.json'], checkInputs: ['test', 'package.json'],
     checks: [{ id: 'value', description: 'AC1 value equals 2', command }],
-    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }],
-    ...(knowledge ? { knowledge: { mode: 'suggest' } } : {})
+    criteria: [{ id: 'AC1', description: 'Value equals 2', checkIds: ['value'] }]
   }))
   const hooks = await cronus({ directory: root })
   const event = async (type: string, properties: Record<string, unknown>) => {
@@ -65,8 +64,7 @@ async function fixture(knowledge = false) {
       const output = typeof result === 'string' ? result : result.output
       await hooks['tool.execute.after']?.({ tool: name, sessionID: 'session', callID, args }, { title: name, output, metadata: {} })
       const parsed = JSON.parse(output) as NativeStatus
-      if (!isRecord(parsed) || (typeof parsed.revision !== 'number' && name !== 'cronus_knowledge'
-        && !(typeof args.command === 'string' && args.command.startsWith('knowledge ')))) {
+      if (!isRecord(parsed) || typeof parsed.revision !== 'number') {
         throw new Error('Invalid Cronus response')
       }
       return parsed
@@ -106,12 +104,8 @@ async function fixture(knowledge = false) {
     }
     status = await run('cronus_status', {})
     status = await run('cronus_plan', {
-      expectedRevision: status.revision, content: 'Keep value 2 and verify AC1',
-      ...(status.taste ? { advisoryNotes: 'Prefer a localized diff; mandatory AC1 remains unchanged.' } : {})
+      expectedRevision: status.revision, content: 'Keep value 2 and verify AC1'
     })
-    if (status.taste) {
-      expect(JSON.parse(fs.readFileSync(path.join(root, status.plan!.artifact), 'utf8'))).toHaveProperty('advisoryNotes')
-    }
     status = await control(`approve ${status.revision}`)
     status = await run('cronus_implemented', { expectedRevision: status.revision })
     return run('cronus_verify', { expectedRevision: status.revision })
@@ -125,74 +119,16 @@ async function fixture(knowledge = false) {
   return { root, hooks, event, run, control, permission, ready, beforeBash, cwd, afterBash, command, dispose }
 }
 
-it.each([false, true])('allows controls only after a matching native manual-once receipt (taste: %s)', async taste => {
+it('allows controls only after a matching native manual-once receipt', async () => {
   const f = await fixture()
   expect(f.hooks.tool?.cronus_implemented?.args).toHaveProperty('baseline')
-  if (taste) enableTaste(f.root)
-  const before = await f.ready()
-  if (taste) expect(before).toMatchObject({ taste: { profileId: 'minimal-change' } })
-  else expect(before).not.toHaveProperty('taste')
+  await f.ready()
   await f.beforeBash()
   await f.cwd()
   await f.afterBash(0)
   const status = await f.run('cronus_status', {})
   const result = await f.run('cronus_finalize', { expectedRevision: status.revision })
   expect(result).toMatchObject({ success: true, achieved: 'local_verified' })
-  expect(result.taste).toEqual(before.taste)
-})
-
-async function knowledgeFixture() {
-  const f = await fixture(true)
-  await f.ready()
-  await f.beforeBash()
-  await f.cwd()
-  await f.afterBash(0)
-  let status = await f.run('cronus_status', {})
-  const content = JSON.stringify({
-    claim: 'Bind an OpenCode check to the resolved native cwd, not only the supplied workdir argument.',
-    reuseWhen: 'When diagnosing OpenCode verification after a workdir change.',
-    reasonToKeep: 'Avoids crediting a successful result from a different worktree.',
-    evidenceRefs: [status.checks[0]!.artifact], appliesTo: ['src/value.js']
-  })
-  await expect(f.run('cronus_knowledge', { action: 'accept', content })).rejects.toThrow('only propose or lookup')
-  const proposed = await f.run('cronus_knowledge', {
-    action: 'propose', content, expectedRevision: status.revision, operationId: 'opencode-knowledge'
-  })
-  if (!isRecord(proposed) || !isRecord(proposed.record) || typeof proposed.record.id !== 'string') {
-    throw new Error('Missing knowledge record')
-  }
-  status = await f.run('cronus_status', {})
-  await f.run('cronus_finalize', { expectedRevision: status.revision })
-  return { ...f, store: new KnowledgeStore(f.root), recordId: proposed.record.id, status, content }
-}
-
-it('approves knowledge only with a matching human-once receipt and supports explicit post-run lookup', async () => {
-  const f = await knowledgeFixture()
-  const preview = f.store.preview(f.recordId)
-  const command = `knowledge accept ${f.recordId} ${preview.revision} ${preview.digest}`
-  await expect(f.control(command, (request, callID, ctx) => f.permission(request, callID, ctx.messageID, 'always'))).rejects.toThrow('manual allow-once')
-  await expect(f.run('cronus_knowledge', { action: 'propose', content: f.content })).rejects.toThrow('explicit human')
-  expect((await f.control(command)).outcome).toBe('accepted')
-  await f.control(`knowledge open ${f.status.runId}`)
-  expect(await f.run('cronus_knowledge', {
-    action: 'lookup', content: '{"query":"resolved native cwd","paths":["src/value.js"]}'
-  })).toMatchObject({ outcome: 'found', records: [{ id: f.recordId }] })
-  const accepted = f.store.preview(f.recordId)
-  await f.control(`knowledge deprecate ${f.recordId} ${accepted.revision} ${accepted.digest}`)
-  expect(await f.run('cronus_knowledge', {
-    action: 'lookup', content: '{"query":"resolved native cwd","paths":["src/value.js"]}'
-  })).toMatchObject({ records: [] })
-  await f.control('knowledge close')
-})
-
-it('rejects knowledge approval when another human decision changes the target during the prompt', async () => {
-  const f = await knowledgeFixture()
-  const preview = f.store.preview(f.recordId)
-  await expect(f.control(`knowledge accept ${f.recordId} ${preview.revision} ${preview.digest}`, async (request, callID, ctx) => {
-    f.store.decide(f.recordId, 'reject', preview.revision, preview.digest, 'other-human-decision', 'human:other')
-    await f.permission(request, callID, ctx.messageID)
-  })).rejects.toThrow('scope/revision changed')
-  expect(f.store.preview(f.recordId).record.status).toBe('rejected')
 })
 
 it.each(['auto-allow', 'missing-asked', 'wrong-call', 'wrong-nonce', 'wrong-pattern', 'always', 'reject'])(
@@ -225,16 +161,6 @@ it.each(['SPEC.md', 'test/value.test.mjs'])('rejects approval if %s changes duri
   const f = await fixture()
   await expect(f.control('start L1', async (request, callID, ctx) => {
     fs.appendFileSync(path.join(f.root, filename), '\nDifferent approved input')
-    await f.permission(request, callID, ctx.messageID)
-  })).rejects.toThrow('scope/revision changed')
-  expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
-})
-
-it('rejects changed taste context while a native start permission is pending', async () => {
-  const f = await fixture()
-  enableTaste(f.root)
-  await expect(f.control('start L1', async (request, callID, ctx) => {
-    fs.appendFileSync(path.join(f.root, 'cronus.taste.json'), '\n')
     await f.permission(request, callID, ctx.messageID)
   })).rejects.toThrow('scope/revision changed')
   expect(fs.existsSync(path.join(f.root, '.cronus-evidence'))).toBe(false)
@@ -318,17 +244,17 @@ it('releases idle ownership on native disposal and does not hijack existing slas
   expect(owner.released).toBe(true)
 })
 
-it('binds playbook preview into OpenCode permission scope and rejects mid-approval playbook changes', async () => {
+it('binds minimal policy enforcement options into OpenCode permission scope', async () => {
   const f = await fixture()
-  enablePlaybook(f.root, 'bug-fix')
-  let seenPlaybook: unknown
+  configurePolicy(f.root, { readOnly: true, requiredPlanSections: ['Plan'], maxVerifyFailures: 2 })
+  let seenPolicy: unknown
   const started = await f.control('start L1', async (request, callID, ctx) => {
-    seenPlaybook = request.metadata?.scope && isRecord(request.metadata.scope)
-      ? request.metadata.scope.playbook : undefined
+    seenPolicy = request.metadata?.scope && isRecord(request.metadata.scope)
+      ? request.metadata.scope.policy : undefined
     await f.permission(request, callID, ctx.messageID)
   })
-  expect(seenPlaybook).toMatchObject({ id: 'bug-fix', source: 'builtin' })
-  expect(started.playbook).toMatchObject({ id: 'bug-fix', activeStage: 'understand' })
+  expect(seenPolicy).toMatchObject({ readOnly: true, requiredPlanSections: ['Plan'], maxVerifyFailures: 2 })
+  expect(started).toMatchObject({ stage: 'understand', outcome: 'active' })
 })
 
 it('handles whitespace-tokenized start/help previews, missing shell.env cwd, and session.deleted cleanup', async () => {
