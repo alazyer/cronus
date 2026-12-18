@@ -124,16 +124,6 @@ function layout(options: Options, cwd: string) {
   const root = options.scope === 'project'
     ? canonicalWorktree(path.resolve(cwd, options.project ?? '.'))
     : directory(path.resolve(cwd, options.configDir!))
-  if (options.host === 'copilot') {
-    const pluginDir = options.scope === 'project'
-      ? path.join(root, '.github/extensions/cronus')
-      : path.join(root, 'extensions/cronus')
-    const module = path.join(pluginDir, 'extension.mjs')
-    return {
-      module, patch: undefined, record: path.join(root, '.cronus/plugins/copilot/installation.json'),
-      targets: [module], activation: { executable: 'copilot', args: [], discovery: pluginDir }
-    }
-  }
   const pluginDir = options.scope === 'project'
     ? path.join(root, options.host === 'pi' ? '.pi/extensions' : '.opencode/plugins')
     : path.join(root, options.host === 'pi' ? 'extensions' : 'plugins')
@@ -265,7 +255,7 @@ function copilotPluginCommand(
     scope: 'user' as const,
     supportedHostVersion: versions.copilot[0],
     plugin: { name: asset.name, version: asset.version, directory: asset.directory },
-    activation: { executable: 'copilot', args: ['--experimental'] }
+    activation: { executable: 'copilot', args: [] }
   }
 
   if (action === 'install') {
@@ -319,7 +309,7 @@ function copilotPluginCommand(
   return {
     ...base, action: 'doctor' as const, ok: issues.length === 0, installed, updateAvailable,
     hostVersion: hostVersion ?? null, nodeVersion: process.versions.node,
-    assurance: 'Copilot plugin-manager state and exact CLI version; extension behavior is not probed',
+    assurance: 'Copilot plugin-manager state and exact CLI version; MCP server and hook behavior is not probed',
     issues, ...(remediation ? { remediation } : {})
   }
 }
