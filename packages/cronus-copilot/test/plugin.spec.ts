@@ -10,12 +10,13 @@ const skillsSourceDir = path.resolve(rootDir, '..', 'cronus-skills', 'skills')
 describe('Cronus Copilot CLI Plugin Package', () => {
   it('defines valid plugin.json metadata and component declarations', () => {
     const manifestPath = path.join(pluginDir, 'plugin.json')
+    const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8')) as { version: string }
     expect(fs.existsSync(manifestPath)).toBe(true)
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
     expect(manifest.$schema).toBe('https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
     expect(manifest.name).toBe('cronus')
-    expect(manifest.version).toBe('0.3.1')
+    expect(manifest.version).toBe(pkg.version)
     expect(manifest.author).toEqual({ name: 'Cronus Team' })
     expect(manifest.engines).toBeUndefined()
     expect(manifest.skills).toBeUndefined()
@@ -85,14 +86,41 @@ describe('Cronus Copilot CLI Plugin Package', () => {
     expect(reviewer).toContain('Security & Guard Policies')
   })
 
-  it('bundles the self-contained extension module inside plugin distribution', () => {
-    const extPath = path.join(pluginDir, 'com.github.copilot/extensions/cronus/extension.mjs')
-    expect(fs.existsSync(extPath)).toBe(true)
+  it('declares an Agent Plugins 1.0 MCP server and Copilot hooks without shipping a Copilot extension', () => {
+    const mcpPath = path.join(pluginDir, 'mcp.json')
+    expect(fs.existsSync(mcpPath)).toBe(true)
+    const mcp = JSON.parse(fs.readFileSync(mcpPath, 'utf-8'))
+    expect(mcp.$schema).toBe('https://agent-plugins.org/schemas/1.0.0/mcp.schema.json')
+    expect(mcp.mcpServers.cronus).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: ['${PLUGIN_ROOT}/server/index.mjs']
+    })
 
-    const content = fs.readFileSync(extPath, 'utf-8')
+    const hooksPath = path.join(pluginDir, 'com.github.copilot/hooks/hooks.json')
+    expect(fs.existsSync(hooksPath)).toBe(true)
+    const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf-8'))
+    expect(hooks.version).toBe(1)
+    expect(Object.keys(hooks.hooks).sort()).toEqual([
+      'postToolUse', 'postToolUseFailure', 'preToolUse', 'sessionEnd', 'userPromptSubmitted', 'userPromptTransformed'
+    ])
+    for (const [event, entries] of Object.entries(hooks.hooks)) {
+      expect(entries).toEqual([{
+        type: 'command',
+        bash: `exec node "\${PLUGIN_ROOT}/server/index.mjs" --hook ${event}`,
+        powershell: `node "\${PLUGIN_ROOT}/server/index.mjs" --hook ${event}`,
+        timeoutSec: expect.any(Number)
+      }])
+    }
+
+    const serverPath = path.join(pluginDir, 'server/index.mjs')
+    expect(fs.existsSync(serverPath)).toBe(true)
+    const content = fs.readFileSync(serverPath, 'utf-8')
     expect(content).toContain('cronus_status')
     expect(content).toContain('cronus_plan')
-    expect(content).toContain('onUserPromptSubmitted')
-    expect(content).toContain('onPreToolUse')
+    expect(content).toContain('userPromptSubmitted')
+    expect(content).toContain('preToolUse')
+
+    expect(fs.existsSync(path.join(pluginDir, 'com.github.copilot/extensions'))).toBe(false)
   })
 })

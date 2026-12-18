@@ -1,6 +1,10 @@
 // packages/cronus-copilot/src/index.ts
+import crypto from "node:crypto";
+import fs8 from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path9 from "node:path";
 import { fileURLToPath } from "node:url";
-import path8 from "node:path";
 
 // packages/cronus-core/dist/taste.js
 import { createHash as createHash2 } from "node:crypto";
@@ -1145,6 +1149,12 @@ function parseNativePolicy(value) {
       throw new NativeDeliveryError("INVALID_INPUT", "Knowledge policy requires mode off or suggest");
     }
     result.knowledge = { mode: value.knowledge.mode };
+  }
+  if (value.delivery !== void 0) {
+    if (!isRecord(value.delivery) || Object.keys(value.delivery).some((key) => key !== "mode") || value.delivery.mode !== "gated" && value.delivery.mode !== "autonomous") {
+      throw new NativeDeliveryError("INVALID_INPUT", "Delivery policy requires mode gated or autonomous");
+    }
+    result.delivery = { mode: value.delivery.mode };
   }
   return result;
 }
@@ -2901,21 +2911,47 @@ var NativeDelivery = class {
   checkDigest(policy) {
     return inputDigest(this.root, { ...policy, scope: policy.checkInputs });
   }
-  decision(state, kind, subjectDigest) {
+  decision(state, kind, subjectDigest, authority = "human") {
     state.decisions.push({
       kind,
       revision: state.revision,
       subjectDigest,
-      actor: `human:${state.host}:${state.sessionId}`,
+      actor: `${authority}:${state.host}:${state.sessionId}`,
       at: (/* @__PURE__ */ new Date()).toISOString(),
       ...state.taste ? { tasteDigest: state.taste.digest } : {},
       ...state.playbook ? { playbookDigest: state.playbook.digest } : {}
     });
   }
+  autonomous(state) {
+    return state.policy.delivery?.mode === "autonomous";
+  }
+  /** Autonomous policies re-approve changed check inputs as recorded agent decisions; gated policies demand a human. */
+  ensureApprovedChecks(state) {
+    if (this.checkDigest(state.policy) === state.approvedCheckDigest)
+      return;
+    if (!this.autonomous(state)) {
+      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check scripts/configuration changed; human /cronus approve-checks is required");
+    }
+    if (state.checks.some((c) => c.status === "running"))
+      throw new NativeDeliveryError("BUSY", "Checks are running");
+    state.approvedCheckDigest = this.checkDigest(state.policy);
+    this.decision(state, "approve-checks", state.approvedCheckDigest, "agent");
+    state.checks = [];
+    state.reviews = [];
+    delete state.verifiedInputDigest;
+  }
   reconciled(state) {
-    if (state.recoveryPending) {
+    if (!state.recoveryPending)
+      return;
+    if (!this.autonomous(state)) {
       throw new NativeDeliveryError("RECOVERY_REQUIRED", "Uncertain prior execution requires human /cronus reconcile <revision>; do not replay it automatically");
     }
+    this.decision(state, "reconcile-stopped-work-and-side-effects", inputDigest(this.root, state.policy), "agent");
+    state.recoveryPending = false;
+    state.blocker = "Prior execution reconciled autonomously; request fresh verification";
+    if (state.activation && !activationReady(state.activation))
+      state.outcome = "active";
+    this.save(state);
   }
   activated(state) {
     if (!activationReady(state.activation)) {
@@ -3172,9 +3208,21 @@ var NativeDelivery = class {
           approved: false,
           ...context
         };
-        state.stage = "plan";
-        state.outcome = "blocked";
-        state.blocker = "Human approval of the current plan is required";
+        if (this.autonomous(state)) {
+          state.plan.approved = true;
+          this.decision(state, "approve-plan", tasteSubject(state, "approve-plan"), "agent");
+          if (state.playbook) {
+            state.consecutiveVerifyFailures = 0;
+            state.verifyWaveFailed = false;
+          }
+          state.stage = "implement";
+          state.outcome = "active";
+          delete state.blocker;
+        } else {
+          state.stage = "plan";
+          state.outcome = "blocked";
+          state.blocker = "Human approval of the current plan is required";
+        }
         state.checks = [];
         state.reviews = [];
         if (state.baseline)
@@ -3315,9 +3363,7 @@ var NativeDelivery = class {
     }
     if (state.checks.some((c) => c.status === "running"))
       throw new NativeDeliveryError("BUSY", "A host check is still running");
-    if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
-      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check scripts/configuration changed; human /cronus approve-checks is required");
-    }
+    this.ensureApprovedChecks(state);
     if (state.baseline?.recording && (inputDigest(this.root, state.policy) !== state.baseline.inputDigest || inputDigest(this.root, { ...state.policy, checkInputs: [] }) !== state.baseline.productDigest)) {
       throw new NativeDeliveryError("INVALID_BASELINE", "Baseline inputs changed before measurement");
     }
@@ -3339,7 +3385,7 @@ var NativeDelivery = class {
       return void 0;
     if (action.kind === "cronus")
       return void 0;
-    if (state.recoveryPending && action.kind !== "read")
+    if (state.recoveryPending && action.kind !== "read" && !this.autonomous(state))
       return "Human reconciliation of uncertain execution is required";
     if (state.outcome === "cancelling")
       return "Cronus is waiting for cancellation of host-owned checks";
@@ -3362,7 +3408,7 @@ var NativeDelivery = class {
     if (action.kind === "shell") {
       if (action.background)
         return "Background shell execution cannot establish terminal Cronus check evidence";
-      if (this.checkDigest(state.policy) !== state.approvedCheckDigest)
+      if (this.checkDigest(state.policy) !== state.approvedCheckDigest && !this.autonomous(state))
         return "Check executable inputs changed; renewed human approval required";
       if (action.cwd && safeRealpath(action.cwd) !== this.root)
         return "Checks must run at the canonical worktree root";
@@ -3413,7 +3459,8 @@ var NativeDelivery = class {
     const state = this.load(true);
     this.fresh(state);
     if (this.checkDigest(state.policy) !== state.approvedCheckDigest) {
-      throw new NativeDeliveryError("CHECK_APPROVAL_REQUIRED", "Check executable inputs changed");
+      this.ensureApprovedChecks(state);
+      this.save(state);
     }
     if (!activationReady(state.activation) && state.activation) {
       this.reconciled(state);
@@ -3510,7 +3557,7 @@ var NativeDelivery = class {
           state.stage = "plan";
           state.outcome = "blocked";
           delete state.plan;
-          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan and obtain human /cronus approve`;
+          state.blocker = `Playbook "${state.playbook.id}" stop rule triggered after ${state.consecutiveVerifyFailures} consecutive failed verification waves; revise plan via cronus_plan${this.autonomous(state) ? "" : " and obtain human /cronus approve"}`;
         } else {
           state.outcome = "failed";
           state.blocker = `Check ${check.id} failed (${definition.command})`;
@@ -3902,8 +3949,9 @@ var NativeDelivery = class {
           next.push("Wait for running checks to finish before requesting fresh verification");
         }
       }
-      if (state.stage === "review")
-        next.push(`Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`);
+      if (state.stage === "review") {
+        next.push(this.autonomous(state) ? 'Submit current requirement, correctness and security reviews through the independent review bridge with provenance "independent-context"; three current reviews required' : `Human: /cronus review <requirement|correctness|security> <pass|fail> ${state.revision} <notes>; three current reviews required`);
+      }
       if (state.stage === "finalize" && !success) {
         const issue = state.baseline && state.baseline.planDigest === state.plan?.digest ? this.baselineIssue(state) : void 0;
         next.push(issue ? `${issue}; restore original inputs and retry with cronus_implemented baseline: true and cronus_verify, or submit a revised plan` : "Finalize current evidence with cronus_finalize");
@@ -3956,6 +4004,8 @@ var NativeDelivery = class {
 };
 
 // packages/cronus-core/dist/native/session.js
+import fs6 from "node:fs";
+import path7 from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
 var NATIVE_WORKFLOW = `Cronus managed delivery:
 1. Human activates /cronus start L1 or L2 using cronus.native.json.
@@ -3968,7 +4018,10 @@ var NATIVE_WORKFLOW = `Cronus managed delivery:
    testing and delivery, never check/permission authority. Submit factual scoped
    plan content with cronus_plan (including all playbook requiredPlanSections);
    put preference discussion in separate advisoryNotes, never functional evidence.
-3. Wait for human /cronus approve <revision>. Follow the selected playbook.
+3. In a gated policy, wait for human /cronus approve <revision>. In an
+   autonomous policy (delivery.mode autonomous in cronus.native.json), plan
+   submission self-approves and the decisions ledger records the agent decision.
+   Follow the selected playbook.
    The built-in read-only-investigation and runtime-trace-forensics playbooks
    forbid native file edits; other implementation uses scoped native file tools.
 4. Call cronus_implemented, then cronus_verify. A built-in performance or metric
@@ -3993,9 +4046,12 @@ var NATIVE_WORKFLOW = `Cronus managed delivery:
    bridge, not human review syntax. Digests prove supplied approved context, not
    subjective compliance. Never stamp unrelated results.
 6. Call cronus_finalize. Report completed only if its structured success=true.
-Use current revision from cronus_status for every transition. Changed executable
-inputs require human /cronus approve-checks. Explain blockers and wait for the
-named human action. Preserve unrelated work.`;
+Use current revision from cronus_status for every transition. In a gated policy,
+changed executable inputs require human /cronus approve-checks; in an autonomous
+policy the next cronus_verify re-approves them as a recorded agent decision, and
+uncertain prior execution auto-reconciles. Start, policy content and policy
+changes always remain human decisions. Explain blockers and wait for the named
+human action unless the policy is autonomous. Preserve unrelated work.`;
 var KNOWLEDGE_TOOL = {
   name: "cronus_knowledge",
   description: `Optional project knowledge, only when explicitly enabled. Use action
@@ -4025,7 +4081,7 @@ edgeCases, risks, openQuestions. Title is a string; user and problem are items
 or null; the rest are item arrays. Items have text and sourceIds from facts
 (or [] for proposals). Run cronus prd draft <brief.md> to validate an
 unapproved draft; human approval remains separate.`, transition: false },
-  { name: "cronus_plan", description: "Submit factual plan content; optional advisoryNotes holds taste discussion separately. Implementation waits for human approval of plan and supplied context.", transition: true },
+  { name: "cronus_plan", description: "Submit factual plan content; optional advisoryNotes holds taste discussion separately. Gated policies wait for human approval of plan and supplied context; autonomous policies self-approve.", transition: true },
   { name: "cronus_implemented", description: "Finish approved implementation and invalidate older evidence. For an initial performance or metric baseline only, pass baseline: true before edits.", transition: true },
   { name: "cronus_verify", description: "Queue exact checks for native host shell execution; does not spawn hidden processes.", transition: true },
   { name: "cronus_finalize", description: "Conclude delivery only with all required current evidence.", transition: true },
@@ -4391,10 +4447,21 @@ var NativeSession = class {
     this.managed = false;
   }
 };
+function isDeliveryRunActive(directory) {
+  try {
+    const ownerFile = path7.join(directory, ".cronus-evidence", "control", "writer", "owner.json");
+    if (fs6.existsSync(ownerFile)) {
+      const parsed = JSON.parse(fs6.readFileSync(ownerFile, "utf-8"));
+      return Boolean(parsed && !parsed.released);
+    }
+  } catch {
+  }
+  return false;
+}
 
 // packages/cronus-core/dist/native/tools.js
-import fs6 from "node:fs";
-import path7 from "node:path";
+import fs7 from "node:fs";
+import path8 from "node:path";
 var SINGLE_PATH_KEYS = ["path", "filePath", "file_path", "file"];
 var READ_PATH_KEYS = [...SINGLE_PATH_KEYS, "directory", "dir"];
 var SHELL_CWD_KEYS = ["workdir", "cwd", "directory", "dir"];
@@ -4478,7 +4545,7 @@ function nativeToolAction(name, value, directory) {
       const raw = nonEmptyString(args[key]);
       if (!raw || hasUnsafePathSyntax(raw))
         return { kind: "unknown" };
-      const candidate = path7.resolve(directory, raw);
+      const candidate = path8.resolve(directory, raw);
       if (resolvedCwd !== void 0 && resolvedCwd !== candidate)
         return { kind: "unknown" };
       resolvedCwd = candidate;
@@ -4492,12 +4559,12 @@ function nativeToolAction(name, value, directory) {
       ...background ? { background: true } : {}
     };
   }
-  const canonicalDirectory = fs6.realpathSync(directory);
+  const canonicalDirectory = fs7.realpathSync(directory);
   const normalize = (filename) => {
-    if (!path7.isAbsolute(filename))
-      return path7.resolve(canonicalDirectory, filename);
-    if (filename === directory || filename.startsWith(directory + path7.sep)) {
-      return path7.resolve(canonicalDirectory, path7.relative(directory, filename));
+    if (!path8.isAbsolute(filename))
+      return path8.resolve(canonicalDirectory, filename);
+    if (filename === directory || filename.startsWith(directory + path8.sep)) {
+      return path8.resolve(canonicalDirectory, path8.relative(directory, filename));
     }
     return filename;
   };
@@ -4585,6 +4652,7 @@ function nativeToolAction(name, value, directory) {
 }
 
 // packages/cronus-copilot/src/index.ts
+var PLUGIN_VERSION = "0.4.0";
 var TOOL_PARAMETERS = {
   type: "object",
   properties: {
@@ -4594,130 +4662,615 @@ var TOOL_PARAMETERS = {
   },
   additionalProperties: false
 };
-function createCronusExtension(directory) {
-  const sessions = /* @__PURE__ */ new Map();
-  const pendingShell = /* @__PURE__ */ new Map();
-  const session = (id) => {
-    let value = sessions.get(id);
-    if (!value) {
-      value = new NativeSession(directory, "copilot", id);
-      sessions.set(id, value);
-    }
-    return value;
-  };
-  const tools = NATIVE_TOOLS.map((definition) => ({
-    name: definition.name,
-    description: definition.description + (definition.name === "cronus_status" ? "\nCopilot CLI: /cronus commands are typed by the human directly into the chat input; the model cannot issue or authorize them.\n" + NATIVE_WORKFLOW : definition.name === "cronus_plan" ? "\nNote: Submitting a plan transitions the run to waiting for human approval (/cronus approve <rev>)." : definition.name === "cronus_verify" ? "\nNote: Run each pending check command using the native shell tool at the worktree root." : ""),
-    parameters: definition.name === "cronus_plan" ? {
-      ...TOOL_PARAMETERS,
-      properties: {
-        ...TOOL_PARAMETERS.properties,
-        advisoryNotes: { type: "string", minLength: 1, maxLength: 2e5 }
-      }
-    } : definition.name === "cronus_implemented" ? {
-      ...TOOL_PARAMETERS,
-      properties: { ...TOOL_PARAMETERS.properties, baseline: { type: "boolean" } }
-    } : TOOL_PARAMETERS,
-    skipPermission: true,
-    handler: (args, invocation) => session(invocation.sessionId).tool(definition.name, args)
-  }));
-  tools.push({
-    name: KNOWLEDGE_TOOL.name,
-    description: KNOWLEDGE_TOOL.description,
-    parameters: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["propose", "lookup"] },
-        content: { type: "string", minLength: 1, maxLength: 2e5 },
-        expectedRevision: { type: "integer", minimum: 0 },
-        operationId: { type: "string", minLength: 1 }
-      },
-      required: ["action", "content"],
-      additionalProperties: false
-    },
-    skipPermission: true,
-    handler: (args, invocation) => session(invocation.sessionId).knowledgeTool(args)
-  });
-  const onUserPromptSubmitted = (input) => {
-    const match = /^\s*\/cronus(?:\s+(.*))?$/su.exec(input.prompt);
-    if (!match) return void 0;
-    try {
-      const state = session(input.sessionId).humanCommand(match[1] ?? "");
-      return { decision: "block", reason: JSON.stringify(state, null, 2) };
-    } catch (error) {
-      return { decision: "block", reason: error instanceof Error ? error.message : String(error) };
-    }
-  };
-  const onPreToolUse = (input) => {
-    const managed = sessions.get(input.sessionId);
-    if (!managed?.active) return void 0;
-    try {
-      const action = nativeToolAction(input.toolName, input.toolArgs, input.workingDirectory || directory);
-      const invocationId = input.toolCallId ?? "";
-      const denied = managed.before(invocationId, action);
-      if (denied?.startsWith(GUARD_BLOCK_PREFIX)) {
-        managed.after(invocationId, { passed: false, output: denied, observedCommand: action.command });
-      } else if (!denied && action.kind === "shell" && action.command && input.toolCallId) {
-        pendingShell.set(input.toolCallId, { sessionId: input.sessionId, command: action.command });
-      }
-      return denied ? { permissionDecision: "deny", permissionDecisionReason: denied } : void 0;
-    } catch (error) {
-      return { permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) };
-    }
-  };
-  const onPostToolUseFailure = (input) => {
-    const toolCallId = input.toolCallId;
-    const pending = toolCallId ? pendingShell.get(toolCallId) : void 0;
-    if (!toolCallId || !pending) return void 0;
-    pendingShell.delete(toolCallId);
-    sessions.get(pending.sessionId)?.after(toolCallId, {
-      passed: false,
-      output: input.error,
-      outputAvailable: false,
-      observedCommand: pending.command
-    });
-    return void 0;
-  };
-  function attachSession(copilotSession) {
-    return copilotSession.on("tool.execution_complete", (event) => {
-      const toolCallId = event.data.toolCallId;
-      const pending = pendingShell.get(toolCallId);
-      if (!pending) return;
-      pendingShell.delete(toolCallId);
-      const passed = event.data.success && event.data.shellExecution?.exitCode === 0;
-      const captured = event.data.result?.detailedContent ?? event.data.result?.content;
-      const output = captured ?? event.data.error?.message ?? "Native shell result recorded";
-      sessions.get(pending.sessionId)?.after(toolCallId, {
-        passed,
-        output,
-        outputAvailable: typeof captured === "string",
-        observedCommand: pending.command
-      });
-    });
+var ZERO_ARG_CONTROL_VERBS = /* @__PURE__ */ new Set(["status", "s", "resume", "r", "release", "cancel", "c", "help", "h"]);
+var REVIEW_DIMENSIONS = /* @__PURE__ */ new Set(["requirement", "correctness", "security"]);
+var KNOWLEDGE_SUBCOMMANDS = /* @__PURE__ */ new Set(["open", "close", "inspect", "accept", "reject", "deprecate"]);
+function extractHumanCommand(prompt) {
+  const direct = /^\s*\/cronus(?:\s+(.*))?$/su.exec(prompt);
+  if (direct) return (direct[1] ?? "").trim();
+  if (!prompt.includes('<skill-context name="cronus">')) return void 0;
+  const skillBlock = /<skill-context name="cronus">([\s\S]*?)<\/skill-context>/u.exec(prompt);
+  if (!skillBlock) return void 0;
+  const argsMatch = /^\s*ARGUMENTS:\s*(.+?)\s*$/mu.exec(skillBlock[1]);
+  if (!argsMatch) return void 0;
+  const args = argsMatch[1].trim();
+  if (!args) return void 0;
+  return isControlCommandSyntax(args) ? args : void 0;
+}
+function isControlCommandSyntax(text2) {
+  const tokens = text2.trim().split(/\s+/);
+  const [verb = "", a1, a2, a3] = tokens;
+  if (ZERO_ARG_CONTROL_VERBS.has(verb)) return tokens.length === 1;
+  if (verb === "start") return (a1 === "L1" || a1 === "L2") && tokens.length <= 3;
+  if (verb === "approve" || verb === "a" || verb === "approve-checks" || verb === "reconcile") {
+    return tokens.length === 2 && /^\d+$/.test(a1 ?? "");
   }
-  const onSessionEnd = (input) => {
-    const managed = sessions.get(input.sessionId);
-    if (!managed) return void 0;
-    try {
-      managed.shutdown();
-    } finally {
-      sessions.delete(input.sessionId);
-      for (const [toolCallId, pending] of pendingShell) {
-        if (pending.sessionId === input.sessionId) pendingShell.delete(toolCallId);
+  if (verb === "review") {
+    return tokens.length >= 5 && REVIEW_DIMENSIONS.has(a1 ?? "") && (a2 === "pass" || a2 === "fail") && /^\d+$/.test(a3 ?? "");
+  }
+  if (verb === "knowledge") return KNOWLEDGE_SUBCOMMANDS.has(a1 ?? "");
+  return false;
+}
+function parseShellOutcome(toolResult) {
+  const captured = typeof toolResult?.textResultForLlm === "string" ? toolResult.textResultForLlm : void 0;
+  const output = captured ?? toolResult?.error ?? "Native shell result recorded";
+  if (toolResult?.resultType !== "success") {
+    return { passed: false, output, outputAvailable: captured !== void 0 };
+  }
+  if (typeof toolResult.shellExecution?.exitCode === "number") {
+    return { passed: toolResult.shellExecution.exitCode === 0, output, outputAvailable: captured !== void 0 };
+  }
+  const tail = captured ? captured.trimEnd().split(/\r?\n/).slice(-3).join("\n") : "";
+  const exitMatch = /(?:completed with exit code|exited with (?:error:\s*)?exit (?:status|code))\s+(\d+)/i.exec(tail);
+  if (exitMatch) {
+    return { passed: Number(exitMatch[1]) === 0, output, outputAvailable: captured !== void 0 };
+  }
+  return { passed: true, output, outputAvailable: captured !== void 0 };
+}
+function createCronusPlugin(directory) {
+  const defaultDir = canonicalDir(directory);
+  const sessions = /* @__PURE__ */ new Map();
+  const pendingShell = [];
+  const pendingPromptRewrite = /* @__PURE__ */ new Map();
+  let lastSessionId;
+  let lastWorkspaceDir = defaultDir;
+  const getSession = (id, workspaceDir) => {
+    const resolvedId = id || lastSessionId || "copilot-mcp";
+    const resolvedDir = workspaceDir ? canonicalDir(workspaceDir) : lastWorkspaceDir;
+    if (id) lastSessionId = id;
+    if (workspaceDir) lastWorkspaceDir = resolvedDir;
+    const existing = sessions.get(resolvedId);
+    if (existing && (existing.cwd === resolvedDir || existing.managed.active)) {
+      return existing.managed;
+    }
+    const managed = new NativeSession(resolvedDir, "copilot", resolvedId);
+    sessions.set(resolvedId, { managed, cwd: resolvedDir });
+    return managed;
+  };
+  const tools = [
+    ...NATIVE_TOOLS.map((definition) => ({
+      name: definition.name,
+      description: definition.description + (definition.name === "cronus_status" ? "\nCopilot CLI: /cronus commands are typed by the human directly into the chat input (or via the Cronus plugin control CLI); the model cannot issue or authorize them.\n" + NATIVE_WORKFLOW : definition.name === "cronus_plan" ? "\nNote: Submitting a plan transitions the run to waiting for human approval (/cronus approve <rev>)." : definition.name === "cronus_verify" ? "\nNote: Run each pending check command using the native shell tool at the worktree root." : ""),
+      inputSchema: definition.name === "cronus_plan" ? {
+        ...TOOL_PARAMETERS,
+        properties: {
+          ...TOOL_PARAMETERS.properties,
+          advisoryNotes: { type: "string", minLength: 1, maxLength: 2e5 }
+        }
+      } : definition.name === "cronus_implemented" ? {
+        ...TOOL_PARAMETERS,
+        properties: {
+          ...TOOL_PARAMETERS.properties,
+          baseline: { type: "boolean" }
+        }
+      } : TOOL_PARAMETERS
+    })),
+    {
+      name: KNOWLEDGE_TOOL.name,
+      description: KNOWLEDGE_TOOL.description,
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["propose", "lookup"] },
+          content: { type: "string", minLength: 1, maxLength: 2e5 },
+          expectedRevision: { type: "integer", minimum: 0 },
+          operationId: { type: "string", minLength: 1 }
+        },
+        required: ["action", "content"],
+        additionalProperties: false
       }
     }
+  ];
+  function handleToolCall(name, args = {}, sessionId) {
+    const managed = getSession(sessionId);
+    if (name === KNOWLEDGE_TOOL.name) return managed.knowledgeTool(args);
+    return managed.tool(name, args);
+  }
+  function humanCommand(command2, sessionId, workspaceDir) {
+    return getSession(sessionId, workspaceDir).humanCommand(command2);
+  }
+  function executeHumanPrompt(sessionId, command2, workspaceDir) {
+    try {
+      const state = getSession(sessionId, workspaceDir).humanCommand(command2);
+      return { command: command2, ok: true, payload: JSON.stringify(state, null, 2) };
+    } catch (error) {
+      return { command: command2, ok: false, payload: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  function formatPromptRewrite(entry) {
+    const label = `/cronus ${entry.command || "status"}`.trim();
+    return entry.ok ? `[Cronus human control executed: ${label}]
+Do not re-execute this command. Authoritative Cronus state:
+${entry.payload}` : `[Cronus human control error: ${label}]
+Report this Cronus error verbatim to the user:
+${entry.payload}`;
+  }
+  function takePendingShell(sessionId, toolCallId, command2) {
+    if (toolCallId) {
+      const index = pendingShell.findIndex((entry) => entry.toolCallId === toolCallId);
+      if (index !== -1) return pendingShell.splice(index, 1)[0];
+    }
+    if (command2 !== void 0) {
+      const index = pendingShell.findIndex((entry) => entry.sessionId === sessionId && entry.command === command2);
+      if (index !== -1) return pendingShell.splice(index, 1)[0];
+    }
+    const forSession = pendingShell.filter((entry) => entry.sessionId === sessionId);
+    if (forSession.length === 1) {
+      const index = pendingShell.indexOf(forSession[0]);
+      return pendingShell.splice(index, 1)[0];
+    }
     return void 0;
+  }
+  function handleHook(event, payload) {
+    const sessionId = payload.sessionId || lastSessionId || "copilot-mcp";
+    const workdir = payload.workingDirectory || payload.cwd || lastWorkspaceDir || defaultDir;
+    lastSessionId = sessionId;
+    if (payload.workingDirectory || payload.cwd) lastWorkspaceDir = canonicalDir(workdir);
+    switch (event) {
+      case "userPromptSubmitted": {
+        const command2 = typeof payload.prompt === "string" ? extractHumanCommand(payload.prompt) : void 0;
+        if (command2 === void 0) return void 0;
+        const outcome = executeHumanPrompt(sessionId, command2, workdir);
+        pendingPromptRewrite.set(sessionId, outcome);
+        return void 0;
+      }
+      case "userPromptTransformed": {
+        let outcome = pendingPromptRewrite.get(sessionId);
+        if (outcome) {
+          pendingPromptRewrite.delete(sessionId);
+        } else {
+          const candidate = typeof payload.transformedPrompt === "string" ? extractHumanCommand(payload.transformedPrompt) : typeof payload.prompt === "string" ? extractHumanCommand(payload.prompt) : void 0;
+          if (candidate !== void 0) outcome = executeHumanPrompt(sessionId, candidate, workdir);
+        }
+        return outcome ? { modifiedTransformedPrompt: formatPromptRewrite(outcome) } : void 0;
+      }
+      case "preToolUse": {
+        const managed = sessions.get(sessionId)?.managed;
+        if (!managed?.active || typeof payload.toolName !== "string") return void 0;
+        try {
+          const action = nativeToolAction(payload.toolName, payload.toolArgs, workdir);
+          const invocationId = payload.toolCallId || crypto.randomUUID();
+          const denied = managed.before(invocationId, action);
+          if (denied?.startsWith(GUARD_BLOCK_PREFIX)) {
+            managed.after(invocationId, { passed: false, output: denied, observedCommand: action.command });
+          } else if (!denied && action.kind === "shell" && action.command) {
+            pendingShell.push({ invocationId, sessionId, toolCallId: payload.toolCallId, command: action.command });
+          }
+          return denied ? { permissionDecision: "deny", permissionDecisionReason: denied } : void 0;
+        } catch (error) {
+          return { permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      case "postToolUse": {
+        const managed = sessions.get(sessionId)?.managed;
+        if (!managed?.active || typeof payload.toolName !== "string") return void 0;
+        const action = nativeToolAction(payload.toolName, payload.toolArgs, workdir);
+        if (action.kind !== "shell") return void 0;
+        const pending = takePendingShell(sessionId, payload.toolCallId, action.command);
+        if (!pending) return void 0;
+        const outcome = parseShellOutcome(payload.toolResult);
+        managed.after(pending.invocationId, {
+          passed: outcome.passed,
+          output: outcome.output,
+          outputAvailable: outcome.outputAvailable,
+          observedCommand: action.command ?? pending.command
+        });
+        return void 0;
+      }
+      case "postToolUseFailure": {
+        const managed = sessions.get(sessionId)?.managed;
+        if (!managed?.active || typeof payload.toolName !== "string") return void 0;
+        const action = nativeToolAction(payload.toolName, payload.toolArgs, workdir);
+        const pending = takePendingShell(sessionId, payload.toolCallId, action.command);
+        if (!pending) return void 0;
+        managed.after(pending.invocationId, {
+          passed: false,
+          output: typeof payload.error === "string" ? payload.error : "Native shell tool failed",
+          outputAvailable: false,
+          observedCommand: action.command ?? pending.command
+        });
+        return void 0;
+      }
+      case "sessionEnd": {
+        const entry = sessions.get(sessionId);
+        pendingPromptRewrite.delete(sessionId);
+        if (!entry) return void 0;
+        try {
+          entry.managed.shutdown();
+        } finally {
+          sessions.delete(sessionId);
+          for (let i = pendingShell.length - 1; i >= 0; i--) {
+            if (pendingShell[i].sessionId === sessionId) pendingShell.splice(i, 1);
+          }
+          if (lastSessionId === sessionId) lastSessionId = void 0;
+        }
+        return void 0;
+      }
+    }
+  }
+  function handleMcpMessage(message) {
+    const hasId = message.id !== void 0;
+    if (!hasId) return void 0;
+    const id = message.id ?? null;
+    switch (message.method) {
+      case "initialize":
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: typeof message.params?.protocolVersion === "string" ? message.params.protocolVersion : "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: "cronus", version: PLUGIN_VERSION }
+          }
+        };
+      case "ping":
+        return { jsonrpc: "2.0", id, result: {} };
+      case "tools/list":
+        return { jsonrpc: "2.0", id, result: { tools } };
+      case "tools/call": {
+        const params = isRecord(message.params) ? message.params : {};
+        const name = typeof params.name === "string" ? params.name : "";
+        const args = isRecord(params.arguments) ? params.arguments : {};
+        try {
+          const result = handleToolCall(name, args);
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] }
+          };
+        } catch (error) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }]
+            }
+          };
+        }
+      }
+      default:
+        return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${message.method}` } };
+    }
+  }
+  function shutdown() {
+    for (const [id, entry] of [...sessions]) {
+      try {
+        entry.managed.shutdown();
+      } catch {
+      } finally {
+        sessions.delete(id);
+      }
+    }
+    pendingShell.length = 0;
+    pendingPromptRewrite.clear();
+    lastSessionId = void 0;
+  }
+  return { tools, humanCommand, handleToolCall, handleHook, handleMcpMessage, shutdown };
+}
+function bridgeRoot() {
+  if (process.env.CRONUS_COPILOT_BRIDGE_DIR) return process.env.CRONUS_COPILOT_BRIDGE_DIR;
+  const pluginData = process.env.COPILOT_PLUGIN_DATA || process.env.PLUGIN_DATA;
+  if (pluginData) return path9.join(pluginData, "bridges");
+  return path9.join(os.tmpdir(), "cronus-copilot-bridges");
+}
+function canonicalDir(dir) {
+  try {
+    return fs8.realpathSync(dir);
+  } catch {
+    return path9.resolve(dir);
+  }
+}
+function dirHash(dir) {
+  return crypto.createHash("sha256").update(dir).digest("hex");
+}
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !(isRecord(error) && error.code === "ESRCH");
+  }
+}
+function tokensEqual(a, b) {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+function readBridgeRecord(file) {
+  if (!fs8.existsSync(file)) return void 0;
+  try {
+    const parsed = JSON.parse(fs8.readFileSync(file, "utf8"));
+    if (isRecord(parsed) && typeof parsed.port === "number" && parsed.port > 0 && typeof parsed.token === "string" && typeof parsed.pid === "number" && typeof parsed.cwd === "string" && pidAlive(parsed.pid)) {
+      return parsed;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function findBridgeForDirectory(cwd, hostPpid = process.ppid) {
+  const root = bridgeRoot();
+  const byHost = readBridgeRecord(path9.join(root, `host-${hostPpid}.json`));
+  if (byHost) return byHost;
+  let current = canonicalDir(cwd);
+  for (; ; ) {
+    const byDir = readBridgeRecord(path9.join(root, `${dirHash(current)}.json`));
+    if (byDir) return byDir;
+    const parent = path9.dirname(current);
+    if (parent === current) return void 0;
+    current = parent;
+  }
+}
+async function startBridge(directory, plugin) {
+  const root = bridgeRoot();
+  fs8.mkdirSync(root, { recursive: true, mode: 448 });
+  const cwd = canonicalDir(directory);
+  const hash4 = dirHash(cwd);
+  const token = crypto.randomBytes(32).toString("hex");
+  const recordPath = path9.join(root, `${hash4}.json`);
+  const hostRecordPath = path9.join(root, `host-${process.ppid}.json`);
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      const nl = buffer.indexOf("\n");
+      if (nl === -1) return;
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      try {
+        const req = JSON.parse(line);
+        if (!isRecord(req) || typeof req.token !== "string" || !tokensEqual(req.token, token)) {
+          socket.end(JSON.stringify({ ok: false, error: "Unauthorized bridge request" }) + "\n");
+          return;
+        }
+        const result = req.kind === "control" ? plugin.humanCommand(req.command ?? "", req.sessionId, req.cwd) : plugin.handleHook(req.event, req.payload ?? {});
+        socket.end(JSON.stringify({ ok: true, result: result ?? null }) + "\n");
+      } catch (error) {
+        socket.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }) + "\n");
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("Failed to bind Cronus Copilot bridge on 127.0.0.1");
+  }
+  const port = address.port;
+  const record3 = { port, token, pid: process.pid, ppid: process.ppid, cwd };
+  const writeRecord = (target) => {
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs8.writeFileSync(tmp, JSON.stringify(record3), { mode: 384 });
+    fs8.renameSync(tmp, target);
   };
-  return { tools, hooks: { onUserPromptSubmitted, onPreToolUse, onPostToolUseFailure, onSessionEnd }, attachSession };
+  writeRecord(recordPath);
+  writeRecord(hostRecordPath);
+  let closed = false;
+  return {
+    recordPath,
+    port,
+    async close() {
+      if (closed) return;
+      closed = true;
+      await new Promise((resolve) => server.close(() => resolve()));
+      for (const target of [recordPath, hostRecordPath]) {
+        try {
+          const current = JSON.parse(fs8.readFileSync(target, "utf8"));
+          if (isRecord(current) && current.pid === process.pid && current.port === port) {
+            fs8.unlinkSync(target);
+          }
+        } catch {
+        }
+      }
+    }
+  };
+}
+function sendBridgeRequest(record3, request, timeoutMs = 5e3) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port: record3.port });
+    let buffer = "";
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error("Cronus Copilot bridge request timed out")), timeoutMs);
+    socket.setEncoding("utf8");
+    socket.on("error", (err) => finish(err));
+    socket.on("connect", () => {
+      socket.write(JSON.stringify({ ...request, token: record3.token }) + "\n");
+    });
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      const nl = buffer.indexOf("\n");
+      if (nl === -1) return;
+      try {
+        finish(null, JSON.parse(buffer.slice(0, nl)));
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    socket.on("end", () => {
+      if (!settled) finish(new Error("Cronus Copilot bridge closed connection without response"));
+    });
+  });
+}
+async function runHookCli(event, rawInput) {
+  const payload = rawInput.trim() ? JSON.parse(rawInput) : {};
+  const cwd = payload.workingDirectory || payload.cwd || process.cwd();
+  const bridge = findBridgeForDirectory(cwd);
+  if (!bridge) {
+    if (event === "preToolUse" && isDeliveryRunActive(cwd)) {
+      return JSON.stringify({
+        permissionDecision: "deny",
+        permissionDecisionReason: "Cronus MCP bridge is unavailable for an active managed delivery run"
+      });
+    }
+    return "";
+  }
+  try {
+    const response = await sendBridgeRequest(bridge, { kind: "hook", event, payload });
+    if (!response.ok) {
+      if (event === "preToolUse") {
+        return JSON.stringify({
+          permissionDecision: "deny",
+          permissionDecisionReason: response.error || "Cronus hook bridge error"
+        });
+      }
+      return "";
+    }
+    return response.result ? JSON.stringify(response.result) : "";
+  } catch (error) {
+    if (event === "preToolUse" && isDeliveryRunActive(cwd)) {
+      return JSON.stringify({
+        permissionDecision: "deny",
+        permissionDecisionReason: `Cronus MCP bridge error: ${error instanceof Error ? error.message : String(error)}`
+      });
+    }
+    return "";
+  }
+}
+function startStdioMcpServer(plugin, onClose) {
+  let buffer = Buffer.alloc(0);
+  let framing = "unknown";
+  const writeResponse = (response) => {
+    const json = JSON.stringify(response);
+    if (framing === "content-length") {
+      const len = Buffer.byteLength(json, "utf8");
+      process.stdout.write(`Content-Length: ${len}\r
+\r
+${json}`);
+    } else {
+      process.stdout.write(`${json}
+`);
+    }
+  };
+  const dispatch = (raw) => {
+    if (!raw.trim()) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+    const response = plugin.handleMcpMessage(parsed);
+    if (response) writeResponse(response);
+  };
+  process.stdin.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    for (; ; ) {
+      if (framing === "unknown") {
+        const prefix = buffer.subarray(0, 32).toString("utf8").trimStart();
+        if (!prefix) break;
+        framing = prefix.toLowerCase().startsWith("content-length:") ? "content-length" : "ndjson";
+      }
+      if (framing === "content-length") {
+        const sep = buffer.indexOf("\r\n\r\n");
+        if (sep === -1) break;
+        const header = buffer.subarray(0, sep).toString("utf8");
+        const match = /content-length:\s*(\d+)/i.exec(header);
+        if (!match) {
+          buffer = buffer.subarray(sep + 4);
+          continue;
+        }
+        const length = Number(match[1]);
+        const bodyStart = sep + 4;
+        if (buffer.length < bodyStart + length) break;
+        const body = buffer.subarray(bodyStart, bodyStart + length).toString("utf8");
+        buffer = buffer.subarray(bodyStart + length);
+        dispatch(body);
+      } else {
+        const nl = buffer.indexOf(10);
+        if (nl === -1) break;
+        const line = buffer.subarray(0, nl).toString("utf8");
+        buffer = buffer.subarray(nl + 1);
+        dispatch(line);
+      }
+    }
+  });
+  let exiting = false;
+  const shutdownAll = async () => {
+    if (exiting) return;
+    exiting = true;
+    plugin.shutdown();
+    await onClose();
+    process.exit(0);
+  };
+  process.stdin.on("end", () => {
+    void shutdownAll();
+  });
+  process.stdin.on("close", () => {
+    void shutdownAll();
+  });
+  process.on("SIGINT", () => {
+    void shutdownAll();
+  });
+  process.on("SIGTERM", () => {
+    void shutdownAll();
+  });
+}
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 async function main() {
-  const { joinSession } = await import("@github/copilot-sdk/extension");
-  const extension = createCronusExtension(process.cwd());
-  const session = await joinSession({ tools: extension.tools, hooks: extension.hooks });
-  extension.attachSession(session);
+  const args = process.argv.slice(2);
+  if (args[0] === "--hook" && args[1]) {
+    const raw = await readStdin();
+    const output = await runHookCli(args[1], raw);
+    if (output) process.stdout.write(`${output}
+`);
+    return;
+  }
+  if (args[0] === "--control") {
+    const command2 = args.slice(1).join(" ");
+    const cwd2 = process.cwd();
+    const bridge2 = findBridgeForDirectory(cwd2);
+    if (bridge2) {
+      const response = await sendBridgeRequest(bridge2, { kind: "control", command: command2, cwd: cwd2 });
+      if (!response.ok) throw new Error(response.error || "Cronus control command failed");
+      process.stdout.write(`${JSON.stringify(response.result, null, 2)}
+`);
+      return;
+    }
+    const plugin2 = createCronusPlugin(cwd2);
+    const result = plugin2.humanCommand(command2);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}
+`);
+    return;
+  }
+  const cwd = process.cwd();
+  const plugin = createCronusPlugin(cwd);
+  const bridge = await startBridge(cwd, plugin);
+  startStdioMcpServer(plugin, () => bridge.close());
 }
-var invokedByHost = process.env.EXTENSION_PATH !== void 0 && fileURLToPath(import.meta.url) === path8.resolve(process.env.EXTENSION_PATH);
-if (invokedByHost) void main();
+var isEntrypoint = process.argv[1] !== void 0 && canonicalDir(fileURLToPath(import.meta.url)) === canonicalDir(process.argv[1]);
+if (isEntrypoint) {
+  main().catch((error) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}
+`);
+    process.exit(1);
+  });
+}
 export {
-  createCronusExtension as default
+  createCronusPlugin as default,
+  extractHumanCommand,
+  runHookCli,
+  sendBridgeRequest,
+  startBridge
 };

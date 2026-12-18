@@ -1,7 +1,7 @@
 {
   "name": "@cronus/copilot",
   "version": "0.4.0",
-  "description": "Copilot CLI Agent Plugin with manually attested Cronus controls",
+  "description": "Copilot CLI Agent Plugin (MCP server, hooks, agents, skills) for Cronus governance",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -12,7 +12,6 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@cronus/core": "workspace:*",
-    "@github/copilot-sdk": "1.0.32"
+    "@cronus/core": "workspace:*"
   }
 }

@@ -4,12 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import createCronusExtension from '../src/index.js'
+import createCronusPlugin, { extractHumanCommand, runHookCli, startBridge } from '../src/index.js'
 import { isRecord } from '@cronus/core/native'
 import { enablePlaybook, enableTaste } from '../../cronus-core/test/native-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
+  delete process.env.CRONUS_COPILOT_BRIDGE_DIR
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
@@ -35,129 +36,159 @@ function fixture() {
   return { root, command }
 }
 
-function parseBlockReason(output: ReturnType<ReturnType<typeof createCronusExtension>['hooks']['onUserPromptSubmitted']>): unknown {
-  if (!isRecord(output) || output.decision !== 'block' || typeof output.reason !== 'string') {
-    throw new Error('Expected a blocked /cronus prompt with a JSON reason')
-  }
-  return JSON.parse(output.reason)
+function submitHumanPrompt(
+  plugin: ReturnType<typeof createCronusPlugin>,
+  sessionId: string,
+  cwd: string,
+  prompt: string
+): Record<string, unknown> | undefined {
+  plugin.handleHook('userPromptSubmitted', { sessionId, timestamp: Date.now(), cwd, prompt })
+  return plugin.handleHook('userPromptTransformed', {
+    sessionId, timestamp: Date.now(), cwd, prompt, transformedPrompt: prompt
+  })
 }
 
-it('registers the six delivery tools and the optional knowledge tool as permission-skipped', () => {
-  const extension = createCronusExtension('/tmp/does-not-matter')
-  expect(extension.tools.map(tool => tool.name).sort()).toEqual([
+it('exposes the six delivery tools and optional knowledge tool over MCP JSON-RPC', () => {
+  const { root } = fixture()
+  const plugin = createCronusPlugin(root)
+  const init = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })
+  expect(init?.result).toMatchObject({ protocolVersion: '2024-11-05', serverInfo: { name: 'cronus' } })
+
+  expect(plugin.handleMcpMessage({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeUndefined()
+
+  const listed = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  const tools = (listed?.result as { tools: { name: string }[] }).tools
+  expect(tools.map(tool => tool.name).sort()).toEqual([
     'cronus_cancel', 'cronus_finalize', 'cronus_implemented', 'cronus_knowledge', 'cronus_plan', 'cronus_status', 'cronus_verify'
   ])
-  for (const tool of extension.tools) expect(tool.skipPermission, tool.name).toBe(true)
+
+  const noRunStatus = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'cronus_status', arguments: {} } })
+  const noRunResult = noRunStatus?.result as { isError?: boolean; content: { text: string }[] }
+  expect(noRunResult.isError).toBe(true)
+  expect(noRunResult.content[0]!.text.length).toBeGreaterThan(0)
+
+  plugin.humanCommand('start L1', 'mcp-session')
+  const activeStatus = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'cronus_status', arguments: {} } })
+  const activeResult = activeStatus?.result as { isError?: boolean; content: { text: string }[] }
+  expect(activeResult.isError).toBeUndefined()
+  expect(JSON.parse(activeResult.content[0]!.text)).toMatchObject({ outcome: 'active', level: 'L1' })
+
+  const unknown = plugin.handleMcpMessage({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'cronus_bogus', arguments: {} } })
+  expect((unknown?.result as { isError?: boolean }).isError).toBe(true)
 })
 
-it('intercepts /cronus prompts before the model sees them and passes through everything else', () => {
+it('extracts human /cronus control commands from raw prompts and skill-expanded envelopes without hijacking natural-language skill usage', () => {
+  expect(extractHumanCommand('/cronus start L1')).toBe('start L1')
+  expect(extractHumanCommand('/cronus')).toBe('')
+  expect(extractHumanCommand('Please fix src/value.ts')).toBeUndefined()
+
+  const skillEnvelope = (args: string) =>
+    `The user explicitly invoked the "/cronus" skill.\n<skill-context name="cronus">\n# Cronus\n\nARGUMENTS: ${args}\n</skill-context>`
+  expect(extractHumanCommand(skillEnvelope('start L1'))).toBe('start L1')
+  expect(extractHumanCommand(skillEnvelope('approve 4'))).toBe('approve 4')
+  expect(extractHumanCommand(skillEnvelope('resume'))).toBe('resume')
+  expect(extractHumanCommand(skillEnvelope('review security pass 6 looks good'))).toBe('review security pass 6 looks good')
+  expect(extractHumanCommand(skillEnvelope('what can i do to verify the old run?'))).toBeUndefined()
+  expect(extractHumanCommand(skillEnvelope('help me draft a PRD'))).toBeUndefined()
+})
+
+it('executes /cronus commands through userPromptSubmitted + userPromptTransformed and passes through normal prompts', () => {
   const { root } = fixture()
-  const extension = createCronusExtension(root)
-  extension.hooks.onUserPromptSubmitted({ sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1' })
-  const blocked = extension.hooks.onUserPromptSubmitted({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: '/cronus status'
-  })
-  const status = parseBlockReason(blocked)
-  expect(isRecord(status) && status.stage).toBe('understand')
-  const passthrough = extension.hooks.onUserPromptSubmitted({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: 'Please fix the bug in src/value.ts'
-  })
+  const plugin = createCronusPlugin(root)
+  const started = submitHumanPrompt(plugin, 's1', root, '/cronus start L1')
+  expect(String(started?.modifiedTransformedPrompt)).toContain('[Cronus human control executed: /cronus start L1]')
+  expect(String(started?.modifiedTransformedPrompt)).toContain('"stage": "understand"')
+
+  const skillStatus = `The user explicitly invoked the "/cronus" skill.\n<skill-context name="cronus">\nARGUMENTS: status\n</skill-context>`
+  const transformed = submitHumanPrompt(plugin, 's1', root, skillStatus)
+  expect(String(transformed?.modifiedTransformedPrompt)).toContain('[Cronus human control executed: /cronus status]')
+
+  const passthrough = submitHumanPrompt(plugin, 's1', root, 'Please fix the bug in src/value.ts')
   expect(passthrough).toBeUndefined()
 })
 
-it('loads a new investigation playbook from the packaged extension', async () => {
+it('loads a new investigation playbook from the packaged plugin server bundle', async () => {
   const { root } = fixture()
   enablePlaybook(root, 'read-only-investigation')
-  const filename = path.resolve('packages/cronus-copilot/plugin/com.github.copilot/extensions/cronus/extension.mjs')
+  const filename = path.resolve('packages/cronus-copilot/plugin/server/index.mjs')
   const packaged: typeof import('../src/index.js') = await import(pathToFileURL(filename).href)
-  const extension = packaged.default(root)
-  expect(extension.tools.find(tool => tool.name === 'cronus_implemented')?.parameters).toMatchObject({
+  const plugin = packaged.default(root)
+  expect(plugin.tools.find(tool => tool.name === 'cronus_implemented')?.inputSchema).toMatchObject({
     properties: { baseline: { type: 'boolean' } }
   })
-  const result = extension.hooks.onUserPromptSubmitted({
-    sessionId: 'packaged', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
-  })
-  expect(parseBlockReason(result)).toMatchObject({
+  const started = plugin.humanCommand('start L1', 'packaged')
+  expect(started).toMatchObject({
     playbook: { id: 'read-only-investigation', source: 'builtin' }
   })
 })
 
-it('blocks and reports an error for an invalid /cronus command instead of forwarding it to the model', () => {
+it('reports an error rewrite for an invalid /cronus command', () => {
   const { root } = fixture()
-  const extension = createCronusExtension(root)
-  const blocked = extension.hooks.onUserPromptSubmitted({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: '/cronus not-a-real-command'
-  })
-  expect(isRecord(blocked) && blocked.decision).toBe('block')
-  expect(isRecord(blocked) && typeof blocked.reason === 'string' && blocked.reason).toMatch(/Use start, status, approve/)
+  const plugin = createCronusPlugin(root)
+  const rewritten = submitHumanPrompt(plugin, 's1', root, '/cronus not-a-real-command')
+  expect(String(rewritten?.modifiedTransformedPrompt)).toContain('[Cronus human control error: /cronus not-a-real-command]')
+  expect(String(rewritten?.modifiedTransformedPrompt)).toMatch(/Use start, status, approve/)
 })
 
 it('does not guard tool calls before a human has started a managed run', () => {
   const { root } = fixture()
-  const extension = createCronusExtension(root)
-  const result = extension.hooks.onPreToolUse({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, toolCallId: 't1',
+  const plugin = createCronusPlugin(root)
+  const result = plugin.handleHook('preToolUse', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root, toolCallId: 't1',
     toolName: 'bash', toolArgs: { command: 'rm -rf /' }
   })
   expect(result).toBeUndefined()
 })
 
-it('denies an unrelated shell command once a run is managed, and settles a claimed probe through onPostToolUseFailure', () => {
+it('denies an unrelated shell command once a run is managed, and settles a claimed probe through postToolUseFailure', () => {
   const { root } = fixture()
-  const extension = createCronusExtension(root)
-  extension.hooks.onUserPromptSubmitted({ sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1' })
-  const denied = extension.hooks.onPreToolUse({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, toolCallId: 't-denied',
+  const plugin = createCronusPlugin(root)
+  submitHumanPrompt(plugin, 's1', root, '/cronus start L1')
+  const denied = plugin.handleHook('preToolUse', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root, toolCallId: 't-denied',
     toolName: 'bash', toolArgs: { command: 'echo unrelated' }
   })
   expect(isRecord(denied) && denied.permissionDecision).toBe('deny')
 
-  const statusTool = extension.tools.find(t => t.name === 'cronus_status')!
-  const status = statusTool.handler!({}, { sessionId: 's1', toolCallId: 'c1', toolName: 'cronus_status', arguments: {} }) as Record<string, unknown>
+  const status = plugin.handleToolCall('cronus_status', {}) as Record<string, unknown>
   const activation = status.activation as { probes: { id: string; command: string }[] }
   const guardProbe = activation.probes.find(p => p.id === 'activation-guard')!
   const inventoryProbe = activation.probes.find(p => p.id === 'activation-inventory')!
 
-  // The guard probe is denied and self-settles synchronously inside onPreToolUse.
-  const guardDecision = extension.hooks.onPreToolUse({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, toolCallId: 't-guard',
+  const guardDecision = plugin.handleHook('preToolUse', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root,
     toolName: 'bash', toolArgs: { command: guardProbe.command }
   })
   expect(isRecord(guardDecision) && guardDecision.permissionDecision).toBe('deny')
 
-  // The inventory probe is genuinely claimed (allowed); simulate the host's spawn failing
-  // before it ever produces a result, reaching onPostToolUseFailure instead of the shell
-  // success-correlation path.
-  const inventoryDecision = extension.hooks.onPreToolUse({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, toolCallId: 't-inventory',
+  const inventoryDecision = plugin.handleHook('preToolUse', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root,
     toolName: 'bash', toolArgs: { command: inventoryProbe.command }
   })
   expect(inventoryDecision).toBeUndefined()
-  const failureResult = extension.hooks.onPostToolUseFailure({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, toolCallId: 't-inventory',
+  const failureResult = plugin.handleHook('postToolUseFailure', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root,
     toolName: 'bash', toolArgs: { command: inventoryProbe.command }, error: 'spawn ENOENT'
   })
   expect(failureResult).toBeUndefined()
 
-  const after = statusTool.handler!({}, { sessionId: 's1', toolCallId: 'c2', toolName: 'cronus_status', arguments: {} }) as Record<string, unknown>
+  const after = plugin.handleToolCall('cronus_status', {}) as Record<string, unknown>
   const afterActivation = after.activation as { probes: { id: string; status: string }[] }
   expect(afterActivation.probes.find(p => p.id === 'activation-inventory')?.status).toBe('unverified')
 })
 
-it('releases ownership and forgets pending shell correlations on onSessionEnd', () => {
+it('releases ownership and forgets pending shell correlations on sessionEnd', () => {
   const { root } = fixture()
-  const extension = createCronusExtension(root)
-  extension.hooks.onUserPromptSubmitted({ sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1' })
-  extension.hooks.onPreToolUse({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, toolCallId: 't-pending',
+  const plugin = createCronusPlugin(root)
+  submitHumanPrompt(plugin, 's1', root, '/cronus start L1')
+  plugin.handleHook('preToolUse', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root, toolCallId: 't-pending',
     toolName: 'bash', toolArgs: { command: 'echo pending' }
   })
-  expect(() => extension.hooks.onSessionEnd({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, reason: 'user_exit'
+  expect(() => plugin.handleHook('sessionEnd', {
+    sessionId: 's1', timestamp: Date.now(), cwd: root, reason: 'user_exit'
   })).not.toThrow()
-  const status = parseBlockReason(extension.hooks.onUserPromptSubmitted({
-    sessionId: 's1', timestamp: new Date(), workingDirectory: root, prompt: '/cronus status'
-  }))
+  const status = plugin.humanCommand('status', 's1')
   expect(isRecord(status) && status.stage).toBe('understand')
 })
 
@@ -167,26 +198,21 @@ it.each([
   { taste: false, baseline: true, missingBaselineOutput: false, summarizedBaseline: false },
   { taste: false, baseline: true, missingBaselineOutput: true, summarizedBaseline: false },
   { taste: false, baseline: true, missingBaselineOutput: false, summarizedBaseline: true }
-])('runs a full L1 delivery through actual shell execution (%j)', ({ taste, baseline, missingBaselineOutput, summarizedBaseline }) => {
+])('runs a full L1 delivery through MCP tools + command hooks and real shell execution (%j)', ({ taste, baseline, missingBaselineOutput, summarizedBaseline }) => {
   const { root, command } = fixture()
   if (taste) enableTaste(root)
   if (baseline) enablePlaybook(root, 'performance-investigation')
-  const extension = createCronusExtension(root)
+  const plugin = createCronusPlugin(root)
   const sessionId = 'l1-session'
-  let completeHandler: ((event: { data: unknown }) => void) | undefined
-  const fakeSession = { on: (_type: string, handler: typeof completeHandler) => { completeHandler = handler; return () => {} } }
-  extension.attachSession(fakeSession as never)
 
-  const call = (name: string, args: Record<string, unknown> = {}): unknown => {
-    const tool = extension.tools.find(t => t.name === name)
-    if (!tool?.handler) throw new Error(`Missing tool handler: ${name}`)
-    const result = tool.handler(args, { sessionId, toolCallId: `call-${name}`, toolName: name, arguments: args })
+  const call = (name: string, args: Record<string, unknown> = {}): Record<string, unknown> => {
+    const result = plugin.handleToolCall(name, args)
     if (!isRecord(result) || typeof result.revision !== 'number') throw new Error('Invalid Cronus result')
     return result
   }
-  const runBash = (toolCallId: string, cmd: string, omitOutput = false, summarize = false): { denied: boolean } => {
-    const decision = extension.hooks.onPreToolUse({
-      sessionId, timestamp: new Date(), workingDirectory: root, toolCallId, toolName: 'bash', toolArgs: { command: cmd }
+  const runBash = (cmd: string, omitOutput = false, summarize = false): { denied: boolean } => {
+    const decision = plugin.handleHook('preToolUse', {
+      sessionId, timestamp: Date.now(), cwd: root, toolName: 'bash', toolArgs: { command: cmd }
     })
     if (isRecord(decision) && decision.permissionDecision === 'deny') return { denied: true }
     let exitCode = 0
@@ -197,28 +223,30 @@ it.each([
       exitCode = isRecord(error) && typeof error.status === 'number' ? error.status : 1
       output = isRecord(error) && typeof error.stdout === 'string' ? error.stdout : String(error)
     }
-    completeHandler?.({
-      data: {
-        toolCallId, success: true, shellExecution: { exitCode },
-        ...(!omitOutput ? { result: summarize
-          ? { content: 'summary only', detailedContent: `${output}\nfull-baseline-output` }
-          : { content: output } } : {})
+    const textResultForLlm = omitOutput
+      ? undefined
+      : `${output}${summarize ? '\nfull-baseline-output' : ''}\n<shellId: 1 completed with exit code ${exitCode}>`
+    plugin.handleHook('postToolUse', {
+      sessionId, timestamp: Date.now(), cwd: root, toolName: 'bash', toolArgs: { command: cmd },
+      toolResult: {
+        resultType: 'success',
+        ...(textResultForLlm !== undefined ? { textResultForLlm } : { shellExecution: { exitCode } })
       }
     })
     return { denied: false }
   }
 
-  extension.hooks.onUserPromptSubmitted({ sessionId, timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1' })
-  let status = call('cronus_status') as Record<string, unknown>
+  submitHumanPrompt(plugin, sessionId, root, '/cronus start L1')
+  let status = call('cronus_status')
   const tasteContext = status.taste
   if (taste) expect(tasteContext).toMatchObject({ profileId: 'minimal-change' })
   else expect(tasteContext).toBeUndefined()
   const activation = status.activation as { probes: { id: string; command: string }[] }
   for (const probe of activation.probes) {
-    const { denied } = runBash(`probe-${probe.id}`, probe.command)
+    const { denied } = runBash(probe.command)
     expect(denied, probe.id).toBe(probe.id === 'activation-guard')
   }
-  status = call('cronus_status') as Record<string, unknown>
+  status = call('cronus_status')
   const advisoryNotes = 'Prefer a localized diff; mandatory value check remains unchanged.'
   const plan = baseline
     ? '## Workload & Metric\nValue check.\n## Evidence & Hypothesis\nValue is wrong.\n## Change & Verification Plan\nChange value and run check.'
@@ -226,22 +254,20 @@ it.each([
   status = call('cronus_plan', {
     expectedRevision: status.revision, content: plan,
     ...(taste ? { advisoryNotes } : {})
-  }) as Record<string, unknown>
+  })
   if (taste) {
     if (!isRecord(status.plan) || typeof status.plan.artifact !== 'string') throw new Error('Missing plan')
     expect(JSON.parse(fs.readFileSync(path.join(root, status.plan.artifact), 'utf8'))).toMatchObject({ advisoryNotes })
   }
-  const planned = parseBlockReason(extension.hooks.onUserPromptSubmitted({
-    sessionId, timestamp: new Date(), workingDirectory: root, prompt: `/cronus approve ${status.revision}`
-  }))
-  expect(isRecord(planned) && planned.stage).not.toBe('planned')
+  submitHumanPrompt(plugin, sessionId, root, `/cronus approve ${status.revision}`)
+  status = call('cronus_status')
+  expect(status.stage).not.toBe('planned')
 
   if (baseline) {
-    status = call('cronus_status') as Record<string, unknown>
-    status = call('cronus_implemented', { expectedRevision: status.revision, baseline: true }) as Record<string, unknown>
-    status = call('cronus_verify', { expectedRevision: status.revision }) as Record<string, unknown>
-    expect(runBash('baseline-value', command, missingBaselineOutput, summarizedBaseline).denied).toBe(false)
-    status = call('cronus_status') as Record<string, unknown>
+    status = call('cronus_implemented', { expectedRevision: status.revision, baseline: true })
+    status = call('cronus_verify', { expectedRevision: status.revision })
+    expect(runBash(command, missingBaselineOutput, summarizedBaseline).denied).toBe(false)
+    status = call('cronus_status')
     expect(status.baseline).toMatchObject({ recording: true, checks: [{ status: 'failed' }] })
     if (summarizedBaseline) {
       expect(status.baseline).toMatchObject({ checks: [{ output: expect.stringContaining('full-baseline-output') }] })
@@ -249,99 +275,161 @@ it.each([
     if (missingBaselineOutput) {
       expect(status.baseline).toMatchObject({ checks: [{ outputUnavailable: true }] })
       expect(status.next).toEqual(expect.arrayContaining([expect.stringContaining('output unavailable')]))
-      const blockedWrite = extension.hooks.onPreToolUse({
-        sessionId, timestamp: new Date(), workingDirectory: root, toolCallId: 'blocked-write',
+      const blockedWrite = plugin.handleHook('preToolUse', {
+        sessionId, timestamp: Date.now(), cwd: root,
         toolName: 'edit', toolArgs: { path: path.join(root, 'src/value.ts') }
       })
       expect(blockedWrite).toMatchObject({ permissionDecision: 'deny' })
-      status = call('cronus_implemented', { expectedRevision: status.revision, baseline: true }) as Record<string, unknown>
-      status = call('cronus_verify', { expectedRevision: status.revision }) as Record<string, unknown>
-      expect(runBash('baseline-retry', command).denied).toBe(false)
-      status = call('cronus_status') as Record<string, unknown>
+      status = call('cronus_implemented', { expectedRevision: status.revision, baseline: true })
+      status = call('cronus_verify', { expectedRevision: status.revision })
+      expect(runBash(command).denied).toBe(false)
+      status = call('cronus_status')
       expect(status.baseline).toMatchObject({ checks: [{ outputUnavailable: false }] })
     }
     expect(() => call('cronus_finalize', { expectedRevision: status.revision })).toThrow('baseline alone')
   }
 
-  const writeDecision = extension.hooks.onPreToolUse({
-    sessionId, timestamp: new Date(), workingDirectory: root, toolCallId: 'write-1',
+  const writeDecision = plugin.handleHook('preToolUse', {
+    sessionId, timestamp: Date.now(), cwd: root,
     toolName: 'edit', toolArgs: { path: path.join(root, 'src/value.ts') }
   })
   expect(writeDecision).toBeUndefined()
   fs.writeFileSync(path.join(root, 'src/value.ts'), 'export const value: number = 2;')
 
-  status = call('cronus_status') as Record<string, unknown>
-  status = call('cronus_implemented', { expectedRevision: status.revision }) as Record<string, unknown>
+  status = call('cronus_status')
+  status = call('cronus_implemented', { expectedRevision: status.revision })
   if (baseline) expect(status.baseline).toMatchObject({ recording: false, checks: [{ status: 'failed' }] })
-  status = call('cronus_verify', { expectedRevision: status.revision }) as Record<string, unknown>
+  status = call('cronus_verify', { expectedRevision: status.revision })
 
-  const unapproved = runBash('post-verify-unclaimed', 'echo nope')
+  const unapproved = runBash('echo nope')
   expect(unapproved.denied).toBe(true)
-  const { denied: checkDenied } = runBash('check-value', command)
+  const { denied: checkDenied } = runBash(command)
   expect(checkDenied).toBe(false)
 
-  status = call('cronus_status') as Record<string, unknown>
-  status = call('cronus_finalize', { expectedRevision: status.revision }) as Record<string, unknown>
+  status = call('cronus_status')
+  status = call('cronus_finalize', { expectedRevision: status.revision })
   expect(status.success).toBe(true)
   expect(status.achieved).toBe('local_verified')
   expect(status.taste).toEqual(tasteContext)
 }, 15_000)
 
-it('enforces playbook minLevel and plan sections through the Copilot CLI extension hooks', () => {
+it('enforces playbook minLevel and plan sections through Copilot plugin hooks', () => {
   const { root } = fixture()
   enablePlaybook(root, 'risky-change')
-  const extension = createCronusExtension(root)
-  const blockedL1 = extension.hooks.onUserPromptSubmitted({
-    sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
-  })
-  expect(isRecord(blockedL1) && blockedL1.decision).toBe('block')
-  expect(isRecord(blockedL1) && String(blockedL1.reason)).toContain('requires delivery level L2')
+  const plugin = createCronusPlugin(root)
+  const blockedL1 = submitHumanPrompt(plugin, 's-pb', root, '/cronus start L1')
+  expect(String(blockedL1?.modifiedTransformedPrompt)).toContain('requires delivery level L2')
 
   enablePlaybook(root, 'bug-fix')
-  const started = parseBlockReason(extension.hooks.onUserPromptSubmitted({
-    sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
-  }))
-  expect(isRecord(started) && isRecord(started.playbook) && started.playbook.id).toBe('bug-fix')
-  extension.hooks.onSessionEnd({ sessionId: 's-pb', timestamp: new Date(), workingDirectory: root, reason: 'user_exit' })
+  const started = submitHumanPrompt(plugin, 's-pb', root, '/cronus start L1')
+  expect(String(started?.modifiedTransformedPrompt)).toContain('"id": "bug-fix"')
+  plugin.handleHook('sessionEnd', { sessionId: 's-pb', timestamp: Date.now(), cwd: root, reason: 'user_exit' })
 })
 
-it('denies async/detached shell, protected glob paths, and escaping paths gracefully in Copilot onPreToolUse', () => {
+it('denies async/detached shell, protected glob paths, and escaping paths gracefully in preToolUse', () => {
   const { root, command } = fixture()
-  const extension = createCronusExtension(root)
-  extension.hooks.onUserPromptSubmitted({
-    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, prompt: '/cronus start L1'
-  })
+  const plugin = createCronusPlugin(root)
+  submitHumanPrompt(plugin, 's-guard', root, '/cronus start L1')
 
-  const asyncDenied = extension.hooks.onPreToolUse({
-    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-async',
+  const asyncDenied = plugin.handleHook('preToolUse', {
+    sessionId: 's-guard', timestamp: Date.now(), cwd: root,
     toolName: 'bash', toolArgs: { command, mode: 'async' }
   })
   expect(isRecord(asyncDenied) && asyncDenied.permissionDecision).toBe('deny')
 
-  const detachDenied = extension.hooks.onPreToolUse({
-    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-detach',
+  const detachDenied = plugin.handleHook('preToolUse', {
+    sessionId: 's-guard', timestamp: Date.now(), cwd: root,
     toolName: 'bash', toolArgs: { command, detach: true }
   })
   expect(isRecord(detachDenied) && detachDenied.permissionDecision).toBe('deny')
 
-  const globDenied = extension.hooks.onPreToolUse({
-    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-glob',
+  const globDenied = plugin.handleHook('preToolUse', {
+    sessionId: 's-guard', timestamp: Date.now(), cwd: root,
     toolName: 'glob', toolArgs: { pattern: '*', paths: ['.env'] }
   })
   expect(isRecord(globDenied) && globDenied.permissionDecision).toBe('deny')
 
-  const escapeDenied = extension.hooks.onPreToolUse({
-    sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, toolCallId: 't-escape',
+  const escapeDenied = plugin.handleHook('preToolUse', {
+    sessionId: 's-guard', timestamp: Date.now(), cwd: root,
     toolName: 'view', toolArgs: { path: '../outside.txt' }
   })
   expect(isRecord(escapeDenied) && escapeDenied.permissionDecision).toBe('deny')
   expect(isRecord(escapeDenied) && String(escapeDenied.permissionDecisionReason)).toMatch(/escapes/i)
 
-  const subDirEscape = extension.hooks.onPreToolUse({
-    sessionId: 's-guard', timestamp: new Date(), workingDirectory: path.join(root, 'src'), toolCallId: 't-sub-env',
+  const subDirEscape = plugin.handleHook('preToolUse', {
+    sessionId: 's-guard', timestamp: Date.now(), cwd: path.join(root, 'src'),
     toolName: 'view', toolArgs: { path: '../.env' }
   })
   expect(isRecord(subDirEscape) && subDirEscape.permissionDecision).toBe('deny')
 
-  extension.hooks.onSessionEnd({ sessionId: 's-guard', timestamp: new Date(), workingDirectory: root, reason: 'user_exit' })
+  plugin.handleHook('sessionEnd', { sessionId: 's-guard', timestamp: Date.now(), cwd: root, reason: 'user_exit' })
+})
+
+it('routes command hooks to the live MCP server over the authenticated local IPC bridge and fails closed if bridge disappears during an active run', async () => {
+  const { root } = fixture()
+  const bridgeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-bridge-')))
+  roots.push(bridgeDir)
+  process.env.CRONUS_COPILOT_BRIDGE_DIR = bridgeDir
+
+  const idle = await runHookCli('preToolUse', JSON.stringify({
+    sessionId: 'b1', cwd: root, toolName: 'bash', toolArgs: { command: 'echo ok' }
+  }))
+  expect(idle).toBe('')
+
+  const plugin = createCronusPlugin(root)
+  const bridge = await startBridge(root, plugin)
+  try {
+    await runHookCli('userPromptSubmitted', JSON.stringify({
+      sessionId: 'b1', cwd: root, prompt: '/cronus start L1'
+    }))
+    const transformed = JSON.parse(await runHookCli('userPromptTransformed', JSON.stringify({
+      sessionId: 'b1', cwd: root, prompt: '/cronus start L1', transformedPrompt: '/cronus start L1'
+    }))) as { modifiedTransformedPrompt: string }
+    expect(transformed.modifiedTransformedPrompt).toContain('[Cronus human control executed: /cronus start L1]')
+
+    const denied = JSON.parse(await runHookCli('preToolUse', JSON.stringify({
+      sessionId: 'b1', cwd: path.join(root, 'src'), toolName: 'bash', toolArgs: { command: 'echo nope' }
+    }))) as { permissionDecision: string }
+    expect(denied.permissionDecision).toBe('deny')
+  } finally {
+    await bridge.close()
+  }
+
+  const failClosed = JSON.parse(await runHookCli('preToolUse', JSON.stringify({
+    sessionId: 'b1', cwd: root, toolName: 'bash', toolArgs: { command: 'echo nope' }
+  }))) as { permissionDecision: string; permissionDecisionReason: string }
+  expect(failClosed.permissionDecision).toBe('deny')
+  expect(failClosed.permissionDecisionReason).toContain('bridge is unavailable')
+
+  plugin.shutdown()
+})
+
+it('resolves workspace cwd from hook payloads when MCP server starts inside PLUGIN_ROOT', async () => {
+  const { root } = fixture()
+  const fakePluginRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-plugin-root-')))
+  const bridgeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cronus-bridge-host-')))
+  roots.push(fakePluginRoot, bridgeDir)
+  process.env.CRONUS_COPILOT_BRIDGE_DIR = bridgeDir
+
+  const plugin = createCronusPlugin(fakePluginRoot)
+  const bridge = await startBridge(fakePluginRoot, plugin)
+  try {
+    await runHookCli('userPromptSubmitted', JSON.stringify({
+      sessionId: 'host-cwd', cwd: root, prompt: '/cronus start L1'
+    }))
+    const transformed = JSON.parse(await runHookCli('userPromptTransformed', JSON.stringify({
+      sessionId: 'host-cwd', cwd: root, prompt: '/cronus start L1', transformedPrompt: '/cronus start L1'
+    }))) as { modifiedTransformedPrompt: string }
+    expect(transformed.modifiedTransformedPrompt).toContain('[Cronus human control executed: /cronus start L1]')
+
+    const mcpStatus = plugin.handleMcpMessage({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cronus_status', arguments: {} }
+    })
+    const statusResult = mcpStatus?.result as { isError?: boolean; content: { text: string }[] }
+    expect(statusResult.isError).toBeUndefined()
+    expect(JSON.parse(statusResult.content[0]!.text)).toMatchObject({ outcome: 'active', level: 'L1' })
+  } finally {
+    await bridge.close()
+    plugin.shutdown()
+  }
 })

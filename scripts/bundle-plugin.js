@@ -28,11 +28,7 @@ for (const variant of variants) {
     format: 'esm',
     metafile: true,
     legalComments: 'inline',
-    // Copilot CLI resolves its own SDK into extension child processes at
-    // runtime; only `import type` usages of it remain after bundling, so
-    // marking it external keeps its heavy native-binding dependencies
-    // (koffi/ws/zod) out of the emitted self-contained plugin entirely.
-    external: host === 'copilot' ? ['@github/copilot-sdk/extension'] : []
+    external: []
   })
   const notices = new Map()
   for (const input of Object.keys(built.metafile.inputs)) {
@@ -64,23 +60,15 @@ for (const variant of variants) {
   await fs.copyFile(outfile, coreAsset)
   if (host === 'copilot') {
     const pluginSrc = path.join(packageRoot, 'plugin')
-    const extDst = path.join(pluginSrc, 'com.github.copilot/extensions/cronus/extension.mjs')
-    await fs.mkdir(path.dirname(extDst), { recursive: true })
-    await fs.copyFile(outfile, extDst)
+    const serverDst = path.join(pluginSrc, 'server/index.mjs')
+    await fs.mkdir(path.dirname(serverDst), { recursive: true })
+    await fs.copyFile(outfile, serverDst)
+    await fs.rm(path.join(pluginSrc, 'com.github.copilot/extensions'), { recursive: true, force: true })
 
-    // One-time 0.2.x migration: built-in skills previously lived as loose
-    // files under plugin/skills. Seed @cronus/skills from that tree so the
-    // vendored content is byte-identical to what shipped, then treat
-    // plugin/skills as generated output refreshed from the package.
-    // TODO(remove): delete this migration block once 0.3.0 has shipped.
+    // Regenerate plugin/skills purely from @cronus/skills core tier.
     const skillsSource = path.join(root, 'packages/cronus-skills/skills')
-    const legacySkills = path.join(pluginSrc, 'skills')
-    if (existsSync(legacySkills)) {
-      await fs.cp(legacySkills, skillsSource, { recursive: true, force: true })
-      await fs.rm(legacySkills, { recursive: true, force: true })
-    }
-    // Bundle only core-tier skills: optional vendored skills ship via the
-    // skills distribution channel (PR 2), not inside the Copilot plugin.
+    const pluginSkills = path.join(pluginSrc, 'skills')
+    await fs.rm(pluginSkills, { recursive: true, force: true })
     const skillsManifest = JSON.parse(
       await fs.readFile(path.join(root, 'packages/cronus-skills/skills.json'), 'utf8')
     )
@@ -88,7 +76,7 @@ for (const variant of variants) {
       if (skill.tier !== 'core') continue
       await fs.cp(
         path.join(skillsSource, skill.id),
-        path.join(legacySkills, skill.id),
+        path.join(pluginSkills, skill.id),
         { recursive: true, force: true }
       )
     }

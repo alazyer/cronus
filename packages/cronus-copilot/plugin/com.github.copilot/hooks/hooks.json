@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "exec node \"${PLUGIN_ROOT}/server/index.mjs\" --hook userPromptSubmitted",
+        "powershell": "node \"${PLUGIN_ROOT}/server/index.mjs\" --hook userPromptSubmitted",
+        "timeoutSec": 15
+      }
+    ],
+    "userPromptTransformed": [
+      {
+        "type": "command",
+        "bash": "exec node \"${PLUGIN_ROOT}/server/index.mjs\" --hook userPromptTransformed",
+        "powershell": "node \"${PLUGIN_ROOT}/server/index.mjs\" --hook userPromptTransformed",
+        "timeoutSec": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "exec node \"${PLUGIN_ROOT}/server/index.mjs\" --hook preToolUse",
+        "powershell": "node \"${PLUGIN_ROOT}/server/index.mjs\" --hook preToolUse",
+        "timeoutSec": 15
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "exec node \"${PLUGIN_ROOT}/server/index.mjs\" --hook postToolUse",
+        "powershell": "node \"${PLUGIN_ROOT}/server/index.mjs\" --hook postToolUse",
+        "timeoutSec": 15
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "type": "command",
+        "bash": "exec node \"${PLUGIN_ROOT}/server/index.mjs\" --hook postToolUseFailure",
+        "powershell": "node \"${PLUGIN_ROOT}/server/index.mjs\" --hook postToolUseFailure",
+        "timeoutSec": 15
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "exec node \"${PLUGIN_ROOT}/server/index.mjs\" --hook sessionEnd",
+        "powershell": "node \"${PLUGIN_ROOT}/server/index.mjs\" --hook sessionEnd",
+        "timeoutSec": 15
+      }
+    ]
+  }
+}

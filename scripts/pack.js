@@ -200,7 +200,10 @@ else process.exit(2)
       assert.deepEqual(Object.keys(metadata.dependencies ?? {}), [], `${host} must not resolve private runtime dependencies`)
       if (host === 'copilot') {
         assert.equal(JSON.parse(fs.readFileSync(path.join(packageDir, 'plugin/plugin.json'), 'utf8')).name, 'cronus')
-        assert.ok(fs.existsSync(path.join(packageDir, 'plugin/com.github.copilot/extensions/cronus/extension.mjs')))
+        assert.ok(fs.existsSync(path.join(packageDir, 'plugin/mcp.json')))
+        assert.ok(fs.existsSync(path.join(packageDir, 'plugin/com.github.copilot/hooks/hooks.json')))
+        assert.ok(fs.existsSync(path.join(packageDir, 'plugin/server/index.mjs')))
+        assert.equal(fs.existsSync(path.join(packageDir, 'plugin/com.github.copilot/extensions')), false)
       }
       const module = await import(pathToFileURL(path.join(packageDir, 'dist/index.js')).href)
       assert.equal(typeof (host === 'dsh' ? module.apply : module.default), 'function')
